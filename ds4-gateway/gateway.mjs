@@ -35,7 +35,7 @@ import { RoutingShadow } from './routing-shadow.mjs';
 import {RoutingObservations,routingRequestMetadata,routingIdentity} from './routing-observations.mjs';
 import {LaneSpeeds,DEFAULT_SAMPLE_TTL_SECONDS,DEFAULT_MIN_PROMPT_TOKENS,DEFAULT_MIN_SAMPLE_SECONDS,DEFAULT_MAX_PLAUSIBLE_TPS,DEFAULT_MAX_PLAUSIBLE_DECODE_TPS,DEFAULT_PEER_RATIO,DEFAULT_SUSPECT_AFTER} from './routing-v2.mjs';
 import {EndpointTelemetry} from './endpoint-telemetry.mjs';
-import {KV_GATE_FIELDS,kvAdmissionHeadroom,kvGateSettings,promptTokensEstimateFromContentLength,resolveKvGate} from './kv-gate.mjs';
+import {KV_GATE_FIELDS,kvAdmissionHeadroom,kvGateSettings,promptTokensEstimateFromContentLength,promptTokensFromBody,resolveKvGate} from './kv-gate.mjs';
 import { GenerationFaultObserver, verifyGeneration } from './generation-health.mjs';
 import { workerConfig, workerConfigs, workerFields, assertUniqueWorker, sshTargets, replaceSshFallbacks } from './worker-config.mjs';
 import { powerWorkers } from './power-scripts.mjs';
@@ -1192,7 +1192,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     const settings=resolveKvGate(node.admission?.kv_gate);
     if(!settings.enabled)return null;
     const live=liveKvCacheUsage(node);
-    return {settings,live,decision:kvAdmissionHeadroom(settings,live.usage,job.promptTokensEstimate,job.requestedMaxTokens??null)};
+    return {settings,live,decision:kvAdmissionHeadroom(settings,live.usage,job.promptEstimateFromBody===true?job.promptTokensEstimate:null,job.requestedMaxTokens??null,job.promptEstimateFromBody===true)};
   }
   function recordKvDecision(job,gate){
     const decision=gate.decision;
@@ -1865,6 +1865,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     const job = { req, res, key, affinity, id:requestId,callId,watchId, sequence:sequence++,admissionMetadata,created: Date.now(), createdMono:performance.now(), cancelled: false,queueTimeoutMs:queueTimeoutMs(),
       trafficClass,geniePriority,genieFlexible,modelRoute,priority,
       promptTokensEstimate:promptTokensEstimateFromContentLength(req.headers['content-length']),
+      promptEstimateFromBody:false,
       kvBodySettled:true,kvBodyPending:false,requestedMaxTokens:null };
     job.previewFromRequest=req.headers['x-dsg-priority-intent']!=='off'&&trafficClass!=='genie'&&req.url==='/v1/chat/completions';
     const cancel = () => {
@@ -1918,7 +1919,13 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       job.kvBodySettled=false;
       job.queuedBody=new QueuedRequestBody(req,{budget:queuedBodyBudget,onBody:body=>{
         if(!job.cancelled&&job.previewFromRequest)observeJobPreview(job,requestUserExcerpt(body));
-        if(body&&typeof body==='object'&&!Array.isArray(body)&&Number.isSafeInteger(body.max_tokens))job.requestedMaxTokens=body.max_tokens;
+        if(body&&typeof body==='object'&&!Array.isArray(body)){
+          if(req.url==='/v1/chat/completions'){
+            job.promptTokensEstimate=promptTokensFromBody(body).tokens;
+            job.promptEstimateFromBody=true;
+          }
+          if(Number.isSafeInteger(body.max_tokens))job.requestedMaxTokens=body.max_tokens;
+        }
         observeRoutingBody(job,body);
       },onReady:()=>{bodySettled();releaseRoutingInput();}});
     }

@@ -70,7 +70,7 @@ run in ordinary FIFO order. If a worker becomes unavailable, the existing
 session/ownership checks govern reassignment or waiting.
 
 An optional per-worker KV admission gate can hold a request before dispatch when
-the worker's vLLM `kv_cache_usage_perc` gauge, the request's Content-Length
+the worker's vLLM `kv_cache_usage_perc` gauge, the request's text-and-image
 prompt estimate and its output/peer reserve would exceed the worker's token pool.
 The reserve follows the request's numeric `max_tokens` when known, so a large
 requested output waits longer rather than being refused. Held work stays in the

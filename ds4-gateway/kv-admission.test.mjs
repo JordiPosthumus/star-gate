@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import zlib from 'node:zlib';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -56,7 +57,7 @@ async function kvFixture(t,gate,{usage=0.9,kvMetric=true,controlSocket=null}={})
   const base=`http://127.0.0.1:${address.port}`;
   const post=(body,{headers={},signal}={})=>fetch(`${base}/v1/chat/completions`,{method:'POST',
     headers:{authorization:'Bearer fixture','content-type':'application/json',...headers},
-    body:typeof body==='string'?body:JSON.stringify(body),signal});
+    body:Buffer.isBuffer(body)?body:typeof body==='string'?body:JSON.stringify(body),signal});
   t.after(async()=>{
     await gateway.close();
     backend.server.closeAllConnections();
@@ -98,7 +99,7 @@ test('a small chat is dispatched at high KV usage and a large prompt is held, th
   assert.equal(job.kv_admission.own_reserve_tokens,4000);
   assert.equal(job.kv_admission.peer_reserve_tokens,50);
   assert.equal(job.kv_admission.reserve_tokens,4050,'the reserve follows the requested output');
-  assert.ok(job.kv_admission.prompt_tokens_estimate>850);
+  assert.equal(job.kv_admission.prompt_tokens_estimate,1100,'the estimate comes from the inspected body text');
   assert.ok(job.kv_admission.headroom_tokens<0);
 
   r.backend.usage=0.1;
@@ -118,23 +119,43 @@ test('the gate fails open when the worker has no KV metric',async t=>{
   assert.equal(r.gateway.stats().workers[0].admission.held_requests,0);
 });
 
-test('unknown Content-Length is admitted and recorded as unestimated',async t=>{
+test('a gzip body falls back to Content-Length and never becomes cannot_fit',async t=>{
+  const r=await kvFixture(t,gate({pool_tokens:10,output_reserve_tokens:1,peer_slots:1,output_discount:0}));
+  const raw=JSON.stringify({...chat('x'.repeat(4000)),max_tokens:1000});
+  const compressed=zlib.gzipSync(raw);
+  assert.ok(Math.ceil(compressed.length/4)>10,'fixture fallback must exceed the pool');
+  const response=await r.post(compressed,{headers:{'content-encoding':'gzip','content-type':'application/json'}});
+  assert.equal(response.status,200);await response.text();
+  assert.equal(r.backend.calls.length,1);
+  assert.equal(r.gateway.stats().continuity.recent_rejections.length,0);
+});
+
+test('an over-read-ahead body falls back and never becomes cannot_fit',async t=>{
+  const r=await kvFixture(t,gate({pool_tokens:10,output_reserve_tokens:1,peer_slots:1,output_discount:0}));
+  const raw=JSON.stringify({...chat('x'.repeat(8*1024*1024+1024)),max_tokens:32});
+  const response=await r.post(raw);
+  assert.equal(response.status,200);await response.text();
+  assert.equal(r.backend.calls.length,1);
+  assert.equal(r.backend.calls[0].body.length,Buffer.byteLength(raw),'oversized upload is forwarded unchanged');
+  assert.equal(r.gateway.stats().continuity.recent_rejections.length,0);
+});
+
+test('an unparseable chunked body fails open instead of cannot_fit',async t=>{
   const r=await kvFixture(t,gate());
-  await until(()=>r.gateway.stats().workers[0].admission.kv_cache_usage===0.9);
-  const body=JSON.stringify(chat('x'.repeat(4000)));
   const response=await new Promise((resolve,reject)=>{
     const req=http.request({host:'127.0.0.1',port:new URL(r.base).port,path:'/v1/chat/completions',method:'POST',
       headers:{authorization:'Bearer fixture','content-type':'application/json'}},res=>{
       const chunks=[];res.on('data',chunk=>chunks.push(chunk));
       res.on('end',()=>resolve({status:res.statusCode,body:Buffer.concat(chunks).toString()}));
     });
-    req.on('error',reject);req.write(body.slice(0,200));req.write(body.slice(200));req.end();
+    req.on('error',reject);req.write('not-json');req.end();
   });
   assert.equal(response.status,200);
   assert.equal(r.backend.calls.length,1);
   assert.equal(r.backend.calls[0].headers['content-length'],undefined);
   assert.equal(r.backend.calls[0].headers['transfer-encoding'],'chunked');
   assert.equal(r.gateway.stats().workers[0].admission.held_requests,0);
+  assert.equal(r.gateway.stats().continuity.recent_rejections.length,0);
 });
 
 test('an impossible request is refused before the queue instead of waiting forever',async t=>{

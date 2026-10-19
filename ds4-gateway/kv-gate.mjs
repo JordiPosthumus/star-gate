@@ -59,12 +59,71 @@ export function resolveKvGate(raw) {
 }
 
 // Content-Length is a byte count. Four bytes per token is a deliberately coarse
-// estimate, not tokenizer evidence; callers label it as such.
+// fallback, not tokenizer evidence; callers label it as such.
 export function promptTokensEstimateFromContentLength(value) {
   if (value === undefined || value === null || value === '') return null;
   const bytes = Number(value);
   if (!Number.isSafeInteger(bytes) || bytes < 0) return null;
   return Math.ceil(bytes / 4);
+}
+
+// Per-image allowance, not a measurement. It is intentionally a named constant
+// so it can be replaced by a configured or measured value when real traffic
+// shows the flat 1600-token charge is wrong.
+export const IMAGE_TOKENS = 1600;
+const serializedLength = value => {
+  if (value === undefined || value === null) return 0;
+  try {
+    const text = JSON.stringify(value);
+    return typeof text === 'string' ? text.length : 0;
+  } catch { return 0; }
+};
+
+// Estimate prompt text and images from an inspected chat-completions body.
+// Text is characters, not tokens. Image payloads (usually base64 data URLs) are
+// deliberately not measured: each image part is one flat IMAGE_TOKENS charge.
+// Tools, tool_choice, tool_calls and system/developer envelopes are serialized
+// text because they are part of the prompt, not request framing.
+export function promptTokensFromBody(parsedJson) {
+  let textChars = 0, images = 0;
+  if (object(parsedJson)) {
+    const messages = Array.isArray(parsedJson.messages) ? parsedJson.messages : [];
+    for (const message of messages) {
+      if (!object(message)) continue;
+      const content = message.content;
+      const systemLike = message.role === 'system' || message.role === 'developer';
+      if (systemLike && typeof content === 'string' && !message.tool_calls) {
+        // Serialise the whole system/developer message, including its role.
+        textChars += serializedLength(message);
+      } else {
+        if (typeof content === 'string') textChars += content.length;
+        else if (Array.isArray(content)) {
+          for (const part of content) {
+            if (!object(part)) continue;
+            if (part.type === 'image_url' || part.type === 'input_image') { images++; continue; }
+            if (typeof part.text === 'string') textChars += part.text.length;
+          }
+        }
+        textChars += serializedLength(message.tool_calls);
+        if (systemLike) {
+          const envelope = { role: message.role };
+          if (typeof message.name === 'string') envelope.name = message.name;
+          textChars += serializedLength(envelope);
+        }
+      }
+    }
+    textChars += serializedLength(parsedJson.tools);
+    textChars += serializedLength(parsedJson.tool_choice);
+    // Also accept top-level system/developer fields used by some callers.
+    textChars += serializedLength(parsedJson.system);
+    textChars += serializedLength(parsedJson.developer);
+    textChars += serializedLength(parsedJson.tool_calls);
+  }
+  return {
+    tokens: Math.ceil(textChars / 4 * 1.1) + images * IMAGE_TOKENS,
+    textChars,
+    images,
+  };
 }
 
 // The whole admission rule:
@@ -86,9 +145,13 @@ export function promptTokensEstimateFromContentLength(value) {
 //
 // `cannot_fit` is the only refusal: even an empty cache plus this request's
 // prompt and reserve exceeds the pool, so no amount of waiting can admit it.
-// It is skipped when the estimate is larger than the pool itself, because that
-// can only mean the byte/4 estimate was not measuring text (see below).
-export function kvAdmissionHeadroom(settings, kvUsage, promptTokensEstimate, requestedMaxTokens = null) {
+//
+// `promptEstimateFromBody` is false for the Content-Length fallback. A fallback
+// estimate may make a request wait, but it never proves impossibility because
+// bytes are not tokens (base64 images are the common failure). If the fallback
+// plus reserve does not fit, the prompt is treated as unknown and the request
+// fails open; only an inspected chat body can produce `cannot_fit`.
+export function kvAdmissionHeadroom(settings, kvUsage, promptTokensEstimate, requestedMaxTokens = null, promptEstimateFromBody = true) {
   const gate = resolveKvGate(settings);
   const requested = outputTokens(requestedMaxTokens);
   const result = {
@@ -121,16 +184,15 @@ export function kvAdmissionHeadroom(settings, kvUsage, promptTokensEstimate, req
     peer_reserve_tokens: peers,
     reserve_tokens: reserve,
   });
-  // An estimate that on its own exceeds the pool is not evidence of an
+  // A fallback estimate that cannot fit with the reserve is not proof of an
   // impossible request: Content-Length counts base64 images and other non-text
-  // payload that the tokenizer never sees, so the byte/4 estimate can be an
-  // order of magnitude high. Treat it as unestimated and let the engine decide.
-  if (prompt !== null && prompt > gate.pool_tokens) {
-    return { ...result, reason: 'prompt_unestimated' };
+  // payload the tokenizer never sees. Treat it as unestimated and fail open.
+  if (prompt !== null && prompt + reserve > gate.pool_tokens && !promptEstimateFromBody) {
+    return { ...result, reason: 'prompt_unestimated', prompt_tokens_estimate: null };
   }
-  // A prompt that cannot fit even with an empty cache can never be admitted.
-  // This is distinct from a temporary hold and is checked before metric
-  // availability so it does not depend on a scrape.
+  // A body-derived prompt that cannot fit even with an empty cache can never be
+  // admitted. This is distinct from a temporary hold and is checked before
+  // metric availability so it does not depend on a scrape.
   if (prompt !== null && prompt + reserve > gate.pool_tokens) {
     const needed = prompt + reserve;
     return {

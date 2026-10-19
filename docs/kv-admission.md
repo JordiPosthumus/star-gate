@@ -61,9 +61,11 @@ admit <=> kv_cache_usage * pool_tokens + prompt_tokens_estimate + reserve <= poo
 
 - `kv_cache_usage` is the engine's `vllm:kv_cache_usage_perc` gauge, a fraction
   from `0` to `1` scraped from the worker's `/metrics`.
-- `prompt_tokens_estimate` is `ceil(Content-Length / 4)`. It is a byte-based
-  approximation, labelled as an estimate everywhere it is exposed, not
-  tokenizer evidence.
+- `prompt_tokens_estimate` is computed from the inspected chat body. Text
+  characters (including system/developer content), serialized tools/tool_choice
+  and tool_calls are divided by four and padded by 10%; each `image_url` or
+  `input_image` part is charged one flat `IMAGE_TOKENS = 1600` allowance. It is
+  deliberately labelled an estimate, not tokenizer evidence.
 - `requested_max_tokens` is the numeric top-level `max_tokens` from the inspected
   JSON body when available. It can only raise the reserve, never reject by
   itself. When the body is not inspectable, the reserve falls back to
@@ -73,6 +75,13 @@ admit <=> kv_cache_usage * pool_tokens + prompt_tokens_estimate + reserve <= poo
   becomes `200000 + 298188.8 = 498188.8`, so the request waits longer. Admission
   uses the raw value; displayed headroom is floored to whole tokens. That
   rounding never changes an admission decision.
+
+Image payloads are never measured as text: a 1.5 MB base64 image costs the flat
+allowance, not hundreds of thousands of tokens. If the body is gzip-encoded, over
+the 8 MiB read-ahead, unparseable, or not chat-completions, the gateway falls
+back to `ceil(Content-Length / 4)`. That fallback can make a request wait but can
+never produce `cannot_fit`; if the fallback plus reserve does not fit, the prompt
+is treated as unknown and the request fails open.
 
 `headroom_tokens` is the slack left by the comparison. It is negative when a held
 request does not fit. `null` means the question could not be answered (gate
@@ -112,7 +121,7 @@ whose prompt plus reserve is larger than `pool_tokens` can therefore never be
 admitted, no matter how often telemetry refreshes. Holding it would consume a
 queue slot forever.
 
-When the prompt estimate is known and
+When the body-derived prompt estimate is known and
 `prompt_tokens_estimate + reserve > pool_tokens`, `kvAdmissionHeadroom` returns
 `admitted:false, reason:'cannot_fit'`. The dispatcher refuses that request before
 it enters the worker queue, with HTTP `400`, code `kv_cannot_fit`, and a message
@@ -128,20 +137,22 @@ parked in the queue and never retried.
 `cannot_fit` is checked even when the KV metric is missing; a known prompt is
 enough to prove impossibility.
 
-If the prompt length is unknown (chunked upload), impossibility cannot be proved;
-that request fails open as before. For a gated worker, the dispatcher waits for
-the body's bounded inspection (the existing 8 MiB read-ahead) before admission so
-the requested output is part of `reserve` and an impossible request can be
-refused before queue entry.
+If the body cannot be inspected or parsed, impossibility cannot be proved; that
+request fails open as before. For a gated worker, the dispatcher waits for the
+body's bounded inspection (the existing 8 MiB read-ahead) before admission so the
+requested output is part of `reserve` and an impossible request can be refused
+before queue entry.
 
 Fail-open is deliberate in three cases:
 
 1. **No metric.** The worker never exposed `vllm:kv_cache_usage_perc`, the last
    sample is disconnected or more than 15 seconds old, or the gauge is outside
    `0..1`. A missing measurement is not evidence of a full cache.
-2. **Unknown prompt length.** A chunked upload has no `Content-Length`; the gate
-   admits and records `prompt_unestimated`. It does not guess from bytes already
-   received.
+2. **Unknown prompt estimate.** A gzip body, an upload over the read-ahead, an
+   unparseable body, or a non-chat endpoint leaves no body-derived estimate. A
+   Content-Length fallback may still guide waiting, but it cannot prove
+   impossibility; otherwise the prompt is unknown. The gate admits and records
+   `prompt_unestimated`; it does not guess from partial bytes.
 3. **Gate disabled.** Behaviour is exactly the previous path: no hold, no
    rejection, no telemetry polling solely for this feature.
 
@@ -214,9 +225,10 @@ HTML control is included in this change.
   engine API (for example oMLX or TensorFold) have no `kv_cache_usage_perc` here;
   their gate stays fail-open and their status shows null. Extending the parser
   requires engine evidence, not a guessed field.
-- The prompt estimate is bytes divided by four. It is intentionally coarse and
-  can be wrong for non-English text, images or unusual JSON framing. It is not a
-  replacement for the engine's own context accounting.
+- The prompt estimate is a heuristic: characters divided by four and padded by
+  10%, plus a flat image allowance and serialized tool/system text, or
+  `Content-Length / 4` when the body cannot be inspected. It is intentionally
+  coarse and not a replacement for the engine's own context accounting.
 - The gate does not reserve memory on the worker. Peers outside Star Gate,
   requests already running, engine-internal reservations and blocks allocated
   between the scrape and dispatch can still change the real headroom. The

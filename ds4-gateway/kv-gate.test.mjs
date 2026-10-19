@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  kvAdmissionHeadroom, kvGateSettings,
-  promptTokensEstimateFromContentLength, resolveKvGate,
+  IMAGE_TOKENS, kvAdmissionHeadroom, kvGateSettings,
+  promptTokensEstimateFromContentLength, promptTokensFromBody, resolveKvGate,
 } from './kv-gate.mjs';
 import {workerConfig} from './worker-config.mjs';
 
@@ -114,6 +114,73 @@ test('Content-Length estimates prompt tokens at four bytes per token and stays u
   for (const value of [undefined, null, '', '-1', '1.5', 'not-a-number']) {
     assert.equal(promptTokensEstimateFromContentLength(value), null);
   }
+});
+
+test('chat text estimates are in a sane band and images cost a flat allowance', () => {
+  const text = promptTokensFromBody({messages: [{role: 'user', content: 'x'.repeat(4000)}]});
+  assert.equal(text.textChars, 4000);
+  assert.equal(text.images, 0);
+  assert.ok(text.tokens >= 1000 && text.tokens <= 1200);
+  assert.equal(text.tokens, 1100);
+
+  const textOnly = promptTokensFromBody({messages: [{role: 'user', content: 'hello world'}]});
+  const withImage = promptTokensFromBody({messages: [{role: 'user', content: [
+    {type: 'text', text: 'hello world'},
+    {type: 'image_url', image_url: {url: `data:image/png;base64,${'A'.repeat(1_500_000)}`}},
+  ]}]});
+  assert.equal(withImage.images, 1);
+  assert.equal(withImage.textChars, textOnly.textChars);
+  assert.equal(withImage.tokens - textOnly.tokens, IMAGE_TOKENS);
+});
+
+test('a 1.5 MB base64 image with 500 characters stays near 2,100 tokens, not millions', () => {
+  const estimate = promptTokensFromBody({messages: [{role: 'user', content: [
+    {type: 'text', text: 'x'.repeat(500)},
+    {type: 'image_url', image_url: {url: `data:image/png;base64,${'A'.repeat(1_500_000)}`}},
+  ]}]});
+  assert.equal(estimate.textChars, 500);
+  assert.equal(estimate.images, 1);
+  assert.equal(estimate.tokens, IMAGE_TOKENS + Math.ceil(500 / 4 * 1.1));
+  assert.ok(Math.abs(estimate.tokens - 2100) < 500, `expected roughly 2,100, got ${estimate.tokens}`);
+  assert.ok(estimate.tokens < 10_000, 'base64 length must not become a token count');
+});
+
+test('tools, tool_choice, tool_calls and system messages contribute prompt text', () => {
+  const toolCalls = [{id: 'c1', type: 'function', function: {name: 'weather', arguments: '{"city":"Paris"}'}}];
+  const tools = [{type: 'function', function: {name: 'weather', description: 'Look up weather', parameters: {type: 'object'}}}];
+  const system = {role: 'system', content: 'Be concise.'};
+  const estimate = promptTokensFromBody({
+    messages: [
+      system,
+      {role: 'user', content: 'Weather?'},
+      {role: 'assistant', content: null, tool_calls: toolCalls},
+      {role: 'tool', tool_call_id: 'c1', content: '{"temp":20}'},
+    ],
+    tools,
+    tool_choice: 'auto',
+  });
+  const jsonLength = value => JSON.stringify(value).length;
+  assert.equal(estimate.textChars,
+    jsonLength(system) + 'Weather?'.length + '{"temp":20}'.length +
+    jsonLength(toolCalls) + jsonLength(tools) + jsonLength('auto'));
+  assert.equal(estimate.tokens, Math.ceil(estimate.textChars / 4 * 1.1));
+  assert.equal(promptTokensFromBody({messages: [], system: 'sys', developer: 'dev'}).textChars,
+    jsonLength('sys') + jsonLength('dev'));
+});
+
+test('a Content-Length fallback never produces cannot_fit', () => {
+  const gate = {...settings, pool_tokens: 1000, output_reserve_tokens: 100, peer_slots: 1, output_discount: 0};
+  const fallback = kvAdmissionHeadroom(gate, 0.5, 5000, null, false);
+  assert.equal(fallback.admitted, true);
+  assert.equal(fallback.reason, 'prompt_unestimated');
+  assert.equal(fallback.prompt_tokens_estimate, null);
+  assert.equal(fallback.needed_tokens, null);
+  const near = kvAdmissionHeadroom(gate, 0.5, 950, null, false);
+  assert.equal(near.admitted, true);
+  assert.equal(near.reason, 'prompt_unestimated');
+  const fromBody = kvAdmissionHeadroom(gate, 0.5, 5000, null, true);
+  assert.equal(fromBody.admitted, false);
+  assert.equal(fromBody.reason, 'cannot_fit');
 });
 
 test('worker admission config is optional, off by default and strictly validated', () => {
