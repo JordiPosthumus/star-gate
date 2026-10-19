@@ -86,6 +86,8 @@ export function promptTokensEstimateFromContentLength(value) {
 //
 // `cannot_fit` is the only refusal: even an empty cache plus this request's
 // prompt and reserve exceeds the pool, so no amount of waiting can admit it.
+// It is skipped when the estimate is larger than the pool itself, because that
+// can only mean the byte/4 estimate was not measuring text (see below).
 export function kvAdmissionHeadroom(settings, kvUsage, promptTokensEstimate, requestedMaxTokens = null) {
   const gate = resolveKvGate(settings);
   const requested = outputTokens(requestedMaxTokens);
@@ -119,9 +121,16 @@ export function kvAdmissionHeadroom(settings, kvUsage, promptTokensEstimate, req
     peer_reserve_tokens: peers,
     reserve_tokens: reserve,
   });
-  // A known prompt that cannot fit with zero in-flight KV can never be
-  // admitted. This is distinct from a temporary hold and is checked before
-  // metric availability so it does not depend on a scrape.
+  // An estimate that on its own exceeds the pool is not evidence of an
+  // impossible request: Content-Length counts base64 images and other non-text
+  // payload that the tokenizer never sees, so the byte/4 estimate can be an
+  // order of magnitude high. Treat it as unestimated and let the engine decide.
+  if (prompt !== null && prompt > gate.pool_tokens) {
+    return { ...result, reason: 'prompt_unestimated' };
+  }
+  // A prompt that cannot fit even with an empty cache can never be admitted.
+  // This is distinct from a temporary hold and is checked before metric
+  // availability so it does not depend on a scrape.
   if (prompt !== null && prompt + reserve > gate.pool_tokens) {
     const needed = prompt + reserve;
     return {
