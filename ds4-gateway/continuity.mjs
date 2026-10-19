@@ -3,7 +3,7 @@ import {activeJobs} from './worker-activity.mjs';
 export const CALL_ID_HEADER='x-dsg-call-id';
 export const DISPATCH_HEADER='x-dsg-dispatch-state';
 export const validCallId=value=>typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value)?value.toLowerCase():null;
-const rejectionCodes=new Set(['draining','home_unavailable','no_healthy_workers','queue_full','queue_timeout','state_unavailable']);
+const rejectionCodes=new Set(['draining','home_unavailable','no_healthy_workers','queue_full','queue_timeout','state_unavailable','kv_cannot_fit']);
 function doorFailuresForDisplay(value){
   const classes=['inference','model_discovery','status','other'];
   const count=n=>Number.isSafeInteger(n)&&n>=0;
@@ -37,7 +37,7 @@ export function continuityForDisplay(value){
       genie_offers:(Array.isArray(value.relocation.genie_offers)?value.relocation.genie_offers:[]).slice(0,8).flatMap(o=>o?.schema===1&&validCallId(o.request_id)&&/^[a-f0-9]{64}$/.test(o.evidence_id??'')&&/^[\w-]{1,64}$/.test(o.source??'')&&/^[\w-]{1,64}$/.test(o.destination??'')&&Number.isFinite(o.waiting_seconds)&&o.waiting_seconds>=0&&o.destination_immediately_free===true?[{schema:1,evidence_id:o.evidence_id,request_id:o.request_id,source:o.source,destination:o.destination,waiting_seconds:o.waiting_seconds,source_queued:count(o.source_queued),trigger:['queue_pressure','wait_threshold'].includes(o.trigger)?o.trigger:null,source_active_seconds:Number.isFinite(o.source_active_seconds)&&o.source_active_seconds>=0?o.source_active_seconds:null,cache_locality:'unknown',destination_immediately_free:true}]:[])}:null,
     patient_wait:value.patient_wait===true,waiting:count(value.waiting),oldest_wait_seconds:Number.isFinite(value.oldest_wait_seconds)&&value.oldest_wait_seconds>=0?value.oldest_wait_seconds:null,
     waiting_reasons:Object.fromEntries(Object.entries(value.waiting_reasons??{}).filter(([r,n])=>rejectionReasons.has(r)&&count(n)>0)),
-    recent_rejections:(Array.isArray(value.recent_rejections)?value.recent_rejections:[]).slice(0,20).filter(r=>validCallId(r?.request_id)&&r.dispatch_state==='not_dispatched'&&rejectionReasons.has(r.reason)&&Number.isFinite(Date.parse(r.time))).map(r=>({time:r.time,request_id:r.request_id,node:typeof r.node==='string'&&/^[\w-]{1,64}$/.test(r.node)?r.node:null,...(rejectionCodes.has(r.code)?{code:r.code}:{}),reason:r.reason,dispatch_state:'not_dispatched',retry_class:r.reason==='affinity_write_failed'?'operator_required':'wait_then_retry'}))};
+    recent_rejections:(Array.isArray(value.recent_rejections)?value.recent_rejections:[]).slice(0,20).filter(r=>validCallId(r?.request_id)&&r.dispatch_state==='not_dispatched'&&rejectionReasons.has(r.reason)&&Number.isFinite(Date.parse(r.time))).map(r=>({time:r.time,request_id:r.request_id,node:typeof r.node==='string'&&/^[\w-]{1,64}$/.test(r.node)?r.node:null,...(rejectionCodes.has(r.code)?{code:r.code}:{}),reason:r.reason,dispatch_state:'not_dispatched',retry_class:['affinity_write_failed','cannot_fit'].includes(r.reason)?'operator_required':'wait_then_retry'}))};
 }
 const relocationReasons=new Set(['gateway_stopping','gateway_draining','source_not_active','cancelled_queue_head','already_dispatched','same_session_active','same_session_queued','same_session_waiting','no_idle_destination','durable_home_mismatch','offer_ready']);
 const relocationPolicyReasons=new Set([...relocationReasons,'automatic_ready','affinity_automatic_disabled','automatic_wait_threshold','affinity_requires_exact_offer','genie_disabled','genie_wait_threshold','genie_offer_ready']);
@@ -53,7 +53,7 @@ function relocationDiagnosticsForDisplay(value){
         automatic_reason:relocationPolicyReasons.has(row.automatic_reason)?row.automatic_reason:null,genie_reason:relocationPolicyReasons.has(row.genie_reason)?row.genie_reason:null}];
     }),truncated:value.truncated===true};
 }
-export const rejectionReasons=new Set(['gateway_draining','same_session_active','same_session_queued','worker_quarantined','worker_paused','worker_unhealthy','worker_connect_refused','no_ready_worker','queue_full','queue_deadline','affinity_write_failed']);
+export const rejectionReasons=new Set(['gateway_draining','same_session_active','same_session_queued','worker_quarantined','worker_paused','worker_unhealthy','worker_connect_refused','no_ready_worker','queue_full','queue_deadline','affinity_write_failed','cannot_fit']);
 export function unavailableReason(node){return node.quarantine?'worker_quarantined':node.drained?'worker_paused':'worker_unhealthy';}
 export function sessionWork(nodes,key){
   if(!key)return null;
@@ -64,5 +64,5 @@ export function sessionWork(nodes,key){
 export function rejectionReceipt({request_id,call_id=null,node=null,session=null,code,reason}){
   if(!validCallId(request_id)||!rejectionReasons.has(reason))throw new Error('Invalid rejection receipt');
   return {schema:1,request_id,call_id:validCallId(call_id),node,session,code,reason,
-    dispatch_state:'not_dispatched',retry_class:reason==='affinity_write_failed'?'operator_required':'wait_then_retry',retry_after_ms:5000};
+    dispatch_state:'not_dispatched',retry_class:['affinity_write_failed','cannot_fit'].includes(reason)?'operator_required':'wait_then_retry',retry_after_ms:5000};
 }

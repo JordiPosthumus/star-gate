@@ -69,6 +69,19 @@ Existing conversations prefer their assigned worker for cache locality. Requests
 run in ordinary FIFO order. If a worker becomes unavailable, the existing
 session/ownership checks govern reassignment or waiting.
 
+An optional per-worker KV admission gate can hold a request before dispatch when
+the worker's vLLM `kv_cache_usage_perc` gauge, the request's Content-Length
+prompt estimate and its output/peer reserve would exceed the worker's token pool.
+The reserve follows the request's numeric `max_tokens` when known, so a large
+requested output waits longer rather than being refused. Held work stays in the
+existing queue and is retried when telemetry refreshes or another request
+completes. Missing or stale metrics, unknown upload lengths and disabled gates
+fail open. Prefix-cache blocks count as free; the gate protects allocated
+in-flight KV, not the reusable prefix cache. The only refusal is a request whose
+prompt plus reserve cannot fit even in an empty pool; because the queue allowance
+is effectively unbounded, that refusal is immediate and happens before queue
+entry. See [per-worker KV admission](kv-admission.md).
+
 The core can move a safe undispatched queue head from a busy worker to a
 completely idle eligible worker. New or unaffined work can move immediately;
 established conversations have a five-minute affinity window by default

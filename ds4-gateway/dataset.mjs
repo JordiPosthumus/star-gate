@@ -23,8 +23,8 @@ export function evidence(kind, raw) {
     if(!row.source||!row.destination||!row.actor||!row.dispatch_state||row.body_replayed!==false||!row.deadline_preserved||row.waiting_ms===null)return null;
   }
   if(kind==='rejection'){
-    if(!rejectionReasons.has(raw.reason)||!['draining','home_unavailable','no_healthy_workers','queue_full','state_unavailable','queue_timeout'].includes(raw.code)||raw.dispatch_state!=='not_dispatched')return null;
-    Object.assign(row,{continuity_schema:1,call_id:validCallId(raw.call_id),code:raw.code,reason:raw.reason,dispatch_state:'not_dispatched',retry_class:raw.reason==='affinity_write_failed'?'operator_required':'wait_then_retry',retry_after_ms:5000});
+    if(!rejectionReasons.has(raw.reason)||!['draining','home_unavailable','no_healthy_workers','queue_full','state_unavailable','queue_timeout','kv_cannot_fit'].includes(raw.code)||raw.dispatch_state!=='not_dispatched')return null;
+    Object.assign(row,{continuity_schema:1,call_id:validCallId(raw.call_id),code:raw.code,reason:raw.reason,dispatch_state:'not_dispatched',retry_class:['affinity_write_failed','cannot_fit'].includes(raw.reason)?'operator_required':'wait_then_retry',retry_after_ms:5000});
   }
   if(kind==='decision'){row.client_metadata=safeClientMetadata(raw.client_metadata??{schema:1,status:'missing'});row.call_id=validCallId(raw.call_id);}
   for (const k of ['queue_ms','service_ms','total_ms','first_body_byte_ms','request_bytes','context_length','admission_wait_ms']) if (k in raw) row[k]=number(raw[k]);

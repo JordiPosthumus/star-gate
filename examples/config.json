@@ -19,7 +19,20 @@
   "max_queued_per_node": 128,
   "vision_compatibility": { "enabled": true, "transcoder": "auto" },
   "nodes": [
-    { "id": "spark1", "url": "http://127.0.0.1:38101", "ssh": "worker-a" },
+    {
+      "id": "spark1",
+      "url": "http://127.0.0.1:38101",
+      "ssh": "worker-a",
+      "admission": {
+        "kv_gate": {
+          "enabled": false,
+          "pool_tokens": 4765898,
+          "output_reserve_tokens": 65536,
+          "peer_slots": 7,
+          "output_discount": 0.65
+        }
+      }
+    },
     { "id": "spark2", "url": "http://127.0.0.1:38102", "ssh": "worker-b" }
   ]
 }

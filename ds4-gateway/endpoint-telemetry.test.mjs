@@ -1,6 +1,17 @@
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {test} from 'node:test';import assert from 'node:assert/strict';import {EndpointTelemetry,vllmSnapshot,omlxSnapshot,omlxActivity,tensorfoldSnapshot} from './endpoint-telemetry.mjs';
 const metrics=(tokens=100)=>`vllm:num_requests_running{engine="0"} 1\nvllm:num_requests_waiting{engine="0"} 2\nvllm:generation_tokens_total{engine="0"} ${tokens}\nvllm:request_generation_tokens_sum 100\nvllm:request_decode_time_seconds_sum 5\nvllm:request_prefill_kv_computed_tokens_sum 500\nvllm:request_prefill_time_seconds_sum 2\nvllm:request_generation_tokens_count 2\n`;
 test('vLLM separates session phase averages and live intervals, handles counter resets',()=>{const a=vllmSnapshot(metrics(),1000);assert.equal(a.prefill_tps,250);assert.equal(a.decode_tps,20);assert.equal(a.live_decode_tps,null);assert.equal(vllmSnapshot(metrics(140),3000,a).live_decode_tps,20);assert.equal(vllmSnapshot(metrics(1),3000,a).live_decode_tps,null);assert.throws(()=>vllmSnapshot('other 5',1));});
+test('vLLM KV cache usage is carried as a fraction and absence stays null',async()=>{
+  const withKv=metrics()+'\nvllm:kv_cache_usage_perc{model_name="fixture"} 0.42\n';
+  assert.equal(vllmSnapshot(withKv,1000).kv_cache_usage,0.42);
+  assert.equal(vllmSnapshot(metrics(),1000).kv_cache_usage,null);
+  assert.equal(vllmSnapshot(metrics()+'\nvllm:kv_cache_usage_perc 1.01\n',1000).kv_cache_usage,null);
+  const telemetry=new EndpointTelemetry({now:()=>1000,fetcher:async()=>new Response(withKv)});
+  const worker={id:'kv',backend:'openai',url:'http://127.0.0.1:1/v1'};
+  telemetry.sync([worker]);await telemetry.sample(worker);
+  assert.equal(telemetry.snapshot(worker.id).kv_cache_usage,0.42);
+  telemetry.close();
+});
 test('oMLX exposes server measurements without inventing live phase rates',()=>{const a=omlxSnapshot({status:'ok',total_requests:3,avg_prefill_tps:1020,avg_generation_tps:28,active_requests:1},1);assert.equal(a.prefill_tps,1020);assert.equal(a.decode_tps,28);assert.equal(a.live_decode_tps,null);assert.throws(()=>omlxSnapshot({},1));});
 test('only OpenAI workers are sampled; status fallback is read-only and credentials remain local',async()=>{let calls=[];const t=new EndpointTelemetry({now:()=>1000,fetcher:async(url,opts)=>{calls.push({url:String(url),opts});return String(url).endsWith('/metrics')?new Response('',{status:404}):Response.json({status:'ok',total_requests:1,avg_prefill_tps:400,avg_generation_tps:30});}});const dwarf={id:'dwarf',url:'http://127.0.0.1:8000'},m={id:'m3',backend:'openai',url:'http://127.0.0.1:8013/v1'};t.sync([dwarf,m]);assert.deepEqual(t.workers,[m]);await t.sample(m);assert.equal(calls.length,4);assert.equal(t.snapshot('m3').source,'omlx');assert.equal(t.snapshot('m3').decode_tps,30);assert.equal(t.snapshot('dwarf'),null);assert.ok(calls.every(c=>c.opts.method===undefined&&c.opts.redirect==='error'));t.close();});
 

@@ -2911,6 +2911,10 @@ test('simultaneous flexible arrivals reserve distinct slots and never exceed app
   try{
     for(let i=0;i<6;i++)holds.push(r.request(JSON.stringify({wait_for_release:true,label:i}),null,{headers:fixtureGenieHeaders.native}));
     await until(()=>r.gateway.stats().active===6);
+    // Gateway dispatch precedes the backend's own body parsing. Releasing in the
+    // finally before every fixture request has registered its release callback
+    // leaves the last arrivals waiting forever.
+    await until(()=>r.backends.reduce((sum,b)=>sum+b.records.length,0)===6);
     assert.deepEqual(r.backends.map(b=>b.active),[2,4]);assert.deepEqual(r.backends.map(b=>b.peak),[2,4]);
     assert.equal(new Set(r.backends.flatMap(b=>b.records.map(row=>row.payload.label))).size,6);
     assert.deepEqual(r.gateway.store.data.sessions,Object.fromEntries(Object.entries(r.gateway.store.data.sessions).filter(([,v])=>v.node==='spark2')));

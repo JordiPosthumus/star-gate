@@ -845,8 +845,8 @@ test('opt-in worker controls require same origin, JSON and a CSRF token; diagnos
   assert.equal((await post('/api/workers/context','{}',{'content-type':'application/json'})).status,403);
   assert.equal((await post('/api/workers/queue-timeout','{}',{'content-type':'application/json'})).status,403);
   assert.equal((await post('/api/workers/conversation-turns','{}',{'content-type':'application/json'})).status,403);
-  for(const action of ['add','endpoint','test','drain','resume','lock','unlock','remove','fallbacks','context','queue-timeout','routing-margin','conversation-turns','protection','relocate']) assert.equal((await post('/api/workers/'+action,JSON.stringify({id:'fake'}),valid)).status,200);
-  assert.deepEqual(calls.map(x=>x.action),['add','endpoint','test','drain','resume','lock','unlock','remove','fallbacks','context','queue-timeout','routing-margin','conversation-turns','protection','relocate']);
+  for(const action of ['add','endpoint','test','drain','resume','lock','unlock','remove','fallbacks','context','queue-timeout','routing-margin','conversation-turns','protection','relocate','kv-gate']) assert.equal((await post('/api/workers/'+action,JSON.stringify({id:'fake'}),valid)).status,200);
+  assert.deepEqual(calls.map(x=>x.action),['add','endpoint','test','drain','resume','lock','unlock','remove','fallbacks','context','queue-timeout','routing-margin','conversation-turns','protection','relocate','kv-gate']);
   assert.ok(!(await(await fetch(url+'/api/diagnostics')).text()).includes(init.csrf_token));
   const plain=await fixture(t);assert.deepEqual(await(await fetch(plain.url+'/api/workers')).json(),{enabled:false});
 });

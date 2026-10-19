@@ -22,8 +22,9 @@ dashboard that explains what the fleet is doing.
 - **Conversation affinity.** A stable session header keeps later turns on the
   same server so the engine's KV/prefix cache can be reused.
 - **Queues that stay honest.** Per-server capacity, FIFO admission, explicit
-  priority classes, ordered conversation turns, and a safe pre-dispatch handover
-  when another server becomes free.
+  priority classes, ordered conversation turns, a safe pre-dispatch handover
+  when another server becomes free, and an optional per-worker KV admission gate
+  for vLLM workers.
 - **Continuity Door.** A tiny front proxy holds new requests while the gateway
   core is restarted, then forwards each held request exactly once. It makes
   planned gateway maintenance uneventful; it is not crash recovery.
@@ -148,6 +149,7 @@ controls are off unless you set `ui_worker_management: true`.
 | --- | --- | --- |
 | Request forwarding, SSE passthrough, affinity | Stable | The core path; fixtures cover byte preservation and cancellation |
 | Queueing, priority, conversation turns, handover | Stable | Explicit policy; no automatic replay |
+| Per-worker KV admission gate | Opt-in | Holds new work when vLLM KV usage plus the prompt estimate and requested-output reserve would exceed the worker pool; only an impossible request is refused; fails open without a fresh metric |
 | Continuity Door | Stable | Planned-restart continuity only |
 | Dashboard + evidence views | Stable | Read-only by default |
 | Agent API (`agents.sh`) | Stable | Scoped drains; local-account trust boundary |
@@ -204,6 +206,7 @@ Start here:
 - [OpenAI-compatible workers](docs/openai-endpoints.md) — non-DS4 backends.
 - [Continuity Door contract](docs/continuity-door.md) — exactly what is held.
 - [Queued handover](docs/queued-handover.md) — when work may move.
+- [Per-worker KV admission](docs/kv-admission.md) — formula, fail-open choices, the one impossible-request refusal and control API.
 - [Client continuity](docs/client-continuity.md) — waiting, errors, no replay.
 - [Agent API](docs/agent-api.md) and [Agent Watch](docs/agent-watch.md).
 - [Worker recovery](docs/worker-recovery.md) — opt-in, guarded.

@@ -1,6 +1,7 @@
 import {endpointHeaders} from './endpoint.mjs';
 
 const finite=value=>Number.isFinite(value)&&value>=0?value:null;
+const fraction=value=>Number.isFinite(value)&&value>=0&&value<=1?value:null;
 const POLL_MS=2000,RETRY_MS=15000,HISTORY_MS=900000;
 const workerKey=worker=>JSON.stringify([worker.id,worker.url,worker.api_key_file??null]);
 class UnsupportedMetrics extends Error {}
@@ -134,6 +135,9 @@ export function vllmSnapshot(text,now,previous){
     prefill_tps:rate('request_prefill_kv_computed_tokens_sum','request_prefill_time_seconds_sum'),
     decode_tps:rate('request_generation_tokens_sum','request_decode_time_seconds_sum'),
     cached_tokens:get('prefix_cache_hits_total'),requests,scope:'engine_session_average',
+    // vLLM's KV gauge counts allocated (in-flight) blocks only; prefix-cache
+    // blocks are back on the free queue. Absent or out-of-range stays null.
+    kv_cache_usage:fraction(values['vllm:kv_cache_usage_perc']),
   };
 }
 

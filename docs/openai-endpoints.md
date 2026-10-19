@@ -119,7 +119,12 @@ backend `ds4` restores its existing configured DwarfStar telemetry source.
 
 Endpoint cards label engine-session averages explicitly. vLLM prefill uses
 computed KV-token totals divided by prefill seconds; decode uses generated-token
-totals divided by decode seconds. vLLM also displays an interval generation
+totals divided by decode seconds. The same `/metrics` read carries
+`vllm:kv_cache_usage_perc` for the optional per-worker KV admission gate. That
+gate counts only allocated in-flight blocks; prefix-cache blocks are free. It
+fails open when the metric is absent or stale. See
+[per-worker KV admission](kv-admission.md) for the formula and controls.
+vLLM also displays an interval generation
 rate, which includes idle time in that polling interval. oMLX additionally reads `/admin/api/activity` for live prefill progress and
 generation counts/rates (including reasoning). If needed it authenticates with
 the existing endpoint credential; the session cookie stays only in dashboard

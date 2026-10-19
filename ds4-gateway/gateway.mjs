@@ -35,6 +35,7 @@ import { RoutingShadow } from './routing-shadow.mjs';
 import {RoutingObservations,routingRequestMetadata,routingIdentity} from './routing-observations.mjs';
 import {LaneSpeeds,DEFAULT_SAMPLE_TTL_SECONDS,DEFAULT_MIN_PROMPT_TOKENS,DEFAULT_MIN_SAMPLE_SECONDS,DEFAULT_MAX_PLAUSIBLE_TPS,DEFAULT_MAX_PLAUSIBLE_DECODE_TPS,DEFAULT_PEER_RATIO,DEFAULT_SUSPECT_AFTER} from './routing-v2.mjs';
 import {EndpointTelemetry} from './endpoint-telemetry.mjs';
+import {KV_GATE_FIELDS,kvAdmissionHeadroom,kvGateSettings,promptTokensEstimateFromContentLength,resolveKvGate} from './kv-gate.mjs';
 import { GenerationFaultObserver, verifyGeneration } from './generation-health.mjs';
 import { workerConfig, workerConfigs, workerFields, assertUniqueWorker, sshTargets, replaceSshFallbacks } from './worker-config.mjs';
 import { powerWorkers } from './power-scripts.mjs';
@@ -444,7 +445,14 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   let routingV2Last=null;
   // v2 needs the engine's own rates, so it starts the poller even when
   // observation-only routing is off (the live config runs v1 with v2 measured).
-  const routingTelemetry=(routingObservations.enabled||config.routing_v2_enabled===true)?new EndpointTelemetry({includeLegacy:true,fetcher:routingFetcher,onSample:(id,value)=>{
+  // Telemetry is shared by routing observation, v2 measurement and the KV
+  // admission gate. Construct it lazily: an ordinary deployment that uses none
+  // of them keeps the previous no-polling behaviour, while enabling a gate at
+  // runtime starts the same collector without a process restart.
+  const KV_GATE_TELEMETRY_FRESH_MS=15000;
+  const kvGateEnabled=node=>node?.admission?.kv_gate?.enabled===true;
+  const telemetryWanted=()=>routingObservations.enabled||config.routing_v2_enabled===true||nodes.some(kvGateEnabled);
+  const makeRoutingTelemetry=()=>new EndpointTelemetry({includeLegacy:true,fetcher:routingFetcher,onSample:(id,value)=>{
     const node=nodes.find(node=>node.id===id);
     if(node&&routingObservations.enabled)routingObservations.observeNative(routingWorker(node),value,activeJobs(node));
     // Feed the engine's own decode/prefill rates into placement measurement.
@@ -454,9 +462,31 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     // Validated inside LaneSpeeds; a nonsense engine report is ignored.
     if(value?.connected!==false)
       laneSpeeds.observeEngine(id,{decodeTps:value?.decode_tps,prefillTps:value?.prefill_tps,at:value?.at});
-  }}):null;
+    // A fresh sample is the retry signal for work this gate held. No gate
+    // timer exists; the existing queue/dispatch evaluation runs here.
+    if(node&&kvGateEnabled(node)&&!shuttingDown)schedule(node);
+  }});
+  // Routing keeps its eager instance so pre-start status shape is unchanged.
+  let routingTelemetry=(routingObservations.enabled||config.routing_v2_enabled===true)?makeRoutingTelemetry():null;
+  function ensureRoutingTelemetry(){
+    if(!routingTelemetry)routingTelemetry=makeRoutingTelemetry();
+    routingTelemetry.sync(nodes);
+    return routingTelemetry;
+  }
   const observe = fn => {if(shadow.enabled)try{return fn();}catch{shadow.state.errors++;}};
   let draining = false, shuttingDown = false, healthTimer, recoveryTimer, waitingTimer, routingTimer;
+  function startRoutingTelemetry(){
+    if(shuttingDown)return;
+    const telemetry=ensureRoutingTelemetry();
+    if(routingTimer)return;
+    const poll=()=>{telemetry.sync(nodes);telemetry.poll();evaluateWaiting();};
+    poll();routingTimer=setInterval(poll,2000);routingTimer.unref?.();
+  }
+  function stopRoutingTelemetryIfUnused(){
+    if(telemetryWanted()||(!routingTimer&&!routingTelemetry))return;
+    clearInterval(routingTimer);routingTimer=null;
+    routingTelemetry?.close();routingTelemetry=null;
+  }
   const startup={barrier:continuityEnabled(config),complete:false,started_at:new Date().toISOString(),completed_at:null,unavailable:[]};
   // Undispatched HTTP requests only. Bodies remain on their original streams,
   // with backpressure; no prompt spool and no optimistic 200/SSE response.
@@ -491,7 +521,8 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       request_reason:job.dispatched?'Request is already running':job.waitReason??(job.node?.drained?'Routing is paused':!jobEligible(job)?'Worker or conversation is not eligible':null),
       waiting_ms:job.dispatched?Math.max(0,job.dispatchedMono-job.createdMono):Math.max(0,performance.now()-job.createdMono),
       running_ms:job.dispatched?Math.max(0,performance.now()-job.dispatchedMono):null,
-      routing_observation:job.routingObservation??null,routing_decision:job.routingDecision??null
+      routing_observation:job.routingObservation??null,routing_decision:job.routingDecision??null,
+      kv_admission:job.kvHold??job.kvAdmission??null
     })),jobs_truncated:jobs.length>512};
   }
   function setJobPriority(input){
@@ -594,6 +625,21 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   };
   const lastOperatorAction=id=>Object.hasOwn(store.data.operator_action_heads??{},id)?store.data.operator_action_heads[id]:[...(store.data.operator_actions??[])].reverse().find(action=>action.workers.includes(id))??null;
   const oldestQueued=queue=>queue.reduce((oldest,job)=>!oldest||job.createdMono<oldest.createdMono?job:oldest,null);
+  // A metric older than this is not evidence for a live admission decision. The
+  // collector normally refreshes every two seconds; a disconnected or stopped
+  // collector must fail open rather than starve a worker on a stale gauge.
+  const liveKvCacheUsage=node=>{
+    const metrics=routingTelemetry?.snapshot(node.id),now=Date.now();
+    if(metrics?.connected!==true||!Number.isFinite(metrics.at)||now<metrics.at||now-metrics.at>KV_GATE_TELEMETRY_FRESH_MS)return {usage:null,at:null};
+    const usage=Number.isFinite(metrics.kv_cache_usage)&&metrics.kv_cache_usage>=0&&metrics.kv_cache_usage<=1?metrics.kv_cache_usage:null;
+    return {usage,at:usage===null?null:metrics.at};
+  };
+  const kvGateStatus=node=>{
+    const settings=resolveKvGate(node.admission?.kv_gate),live=liveKvCacheUsage(node),decision=kvAdmissionHeadroom(settings,live.usage,0,null);
+    return {kv_gate:{...settings},kv_cache_usage:live.usage,headroom_tokens:decision.headroom_tokens,
+      reserve_tokens:decision.reserve_tokens,reason:decision.reason,telemetry_at:live.at,
+      held_requests:(node.queue??[]).filter(job=>job.kvHold?.held===true).length};
+  };
 
   const capabilityStatus=()=>genieCapabilities(store.data.genie_capabilities,config,recovery.state.automatic);
   const mediaHosts=createMediaHosts(serviceConfig,store,{workers:()=>registry().workers,enrollmentWorker:id=>{const n=nodes.find(n=>n.id===id);return n?definition(n):null;},binding:(id,c)=>recovery.binding(nodes.find(n=>n.id===id),c)});
@@ -602,7 +648,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const mediaSetup=mediaJobs?createMediaSetup(serviceConfig,store,{directory:path.join(path.dirname(config.state_file),'media-setup'),workers:()=>nodes.map(definition),binding:(id,c)=>{const n=nodes.find(n=>n.id===id);return !!n&&recovery.binding(n,c);},isEnabled:()=>!draining&&capabilityStatus().media,isInspectionEnabled:()=>capabilityStatus().inspection,isAllowed:mediaHosts.allowed}):null;
   const rebalanceEnabled=()=>capabilityStatus().rebalance;
   const allocationStatus=slot=>slot.turnAllocation?{turns_used:slot.turnAllocation.used,remaining:Math.max(0,conversationTurns()-slot.turnAllocation.used),waiting_for_next_turn:!slot.active&&slot.turnAllocation.until>performance.now(),idle_remaining_ms:Math.max(0,Math.ceil(slot.turnAllocation.until-performance.now()))}:null;
-  const stats = () => ({ version: 1, genie_capabilities:capabilityStatus(), genie_thinking:genieThinking(), serving_profiles:profiles, conversation_turns:conversationTurns(),conversation_turn_idle_ms:conversationTurnIdleMs, model_routes:routes?Object.fromEntries([...routes].map(([name,workers])=>[name,[...workers]])):null, agent_api_version:1, maintenance_lock_version:1,client_watch_version:1,client_watch:clientWatch.snapshot(), pi_client_version:1,pi_client:piClientForDisplay(piClientReports.snapshot()), model: config.model, context_length: contextLimit(), queue_timeout_ms:queueTimeoutMs(), request_timeout_ms:config.request_timeout_ms??360000000, direct_reserve:{enabled:directReserveEnabled(),release_ms:directReserveMs(),reserved:nodes.filter(n=>directReserved(n)).map(n=>n.id)}, draining,startup:{...startup}, dataset:dataset.snapshot(), routing_shadow:shadow.snapshot(),routing_metrics:routingTelemetry?nodes.map(node=>{const metrics=routingTelemetry.snapshot(node.id);if(!metrics)return {id:node.id,url:node.url,metrics:null};const {request_rows,...display}=metrics;return {id:node.id,url:node.url,metrics:display};}):null,routing_time:{...routingObservations.snapshot(),margin_seconds:routingMargin()},routing_v2:{...laneSpeeds.status(nodes.map(n=>n.id)),decisions_enabled:routingV2Enabled,shadow:routingV2Shadow,last:routingV2Last},recovery:{...recovery.status(),pair_enrollment:pairEnrollment.status(),omlx_enrollment:omlxEnrollment.status()},protections:visionProtection.status(),
+  const stats = () => ({ version: 1, genie_capabilities:capabilityStatus(), genie_thinking:genieThinking(), serving_profiles:profiles, conversation_turns:conversationTurns(),conversation_turn_idle_ms:conversationTurnIdleMs, model_routes:routes?Object.fromEntries([...routes].map(([name,workers])=>[name,[...workers]])):null, agent_api_version:1, maintenance_lock_version:1,client_watch_version:1,client_watch:clientWatch.snapshot(), pi_client_version:1,pi_client:piClientForDisplay(piClientReports.snapshot()), model: config.model, context_length: contextLimit(), queue_timeout_ms:queueTimeoutMs(), request_timeout_ms:config.request_timeout_ms??360000000, direct_reserve:{enabled:directReserveEnabled(),release_ms:directReserveMs(),reserved:nodes.filter(n=>directReserved(n)).map(n=>n.id)},kv_gate_control:true, draining,startup:{...startup}, dataset:dataset.snapshot(), routing_shadow:shadow.snapshot(),routing_metrics:routingTelemetry?nodes.map(node=>{const metrics=routingTelemetry.snapshot(node.id);if(!metrics)return {id:node.id,url:node.url,metrics:null};const {request_rows,...display}=metrics;return {id:node.id,url:node.url,metrics:display};}):null,routing_time:{...routingObservations.snapshot(),margin_seconds:routingMargin()},routing_v2:{...laneSpeeds.status(nodes.map(n=>n.id)),decisions_enabled:routingV2Enabled,shadow:routingV2Shadow,last:routingV2Last},recovery:{...recovery.status(),pair_enrollment:pairEnrollment.status(),omlx_enrollment:omlxEnrollment.status()},protections:visionProtection.status(),
     genie_admission_version:1,genie_flexible_assignment:true,placement_policy:timeRouting?(routingV2Enabled?'completion_time_v2':'completion_time_v1'):'live_load_v1',capacity_basis:'configured_gateway_admissions',continuity:{schema:1,recent_rejections:rejections.slice(0,20),safe_retry_contract:true,queued_relocation:true,automatic_relocation:true,automatic_relocation_scope:automaticRelocationScope,automatic_affinity_rebalance_min_wait_ms:automaticAffinityWait,patient_wait:true,
       relocation:{completed:relocation.completed,rejected:relocation.rejected,offers:relocationOffers().length,genie_enabled:rebalanceEnabled(),genie_offers:genieRelocationOffers(),diagnostics:relocationDiagnostics(),last:relocation.last},
       waiting:waiting.length,oldest_wait_seconds:waiting.length?Math.max(0,(performance.now()-oldestQueued(waiting).createdMono)/1000):null,
@@ -625,6 +671,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       context_length: n.contextLength ?? null,
       served_model: (n.effectiveModelAliases ?? n.model_aliases)?.[config.model] ?? null,
       direct_reserved: directReserved(n),
+      admission:kvGateStatus(n),
       health_probe_deferred:n.healthProbeDeferred,
       health_state_source:n.probeError==='busy_probe_deferred'?'recent_upstream_progress':'model_probe',
       management_path:{...n.managementPath},
@@ -1017,8 +1064,33 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     log('request_waiting',{request_id:job.id,node:job.fixedHome?.id??null,reason,dispatch_state:'not_dispatched'});
     dataset.record('waiting',{request_id:job.id,node:job.fixedHome?.id??null,reason,total_ms:performance.now()-job.createdMono});
   }
+  const cannotFitMessage=decision=>
+    `This request needs ${decision.needed_tokens} tokens of KV but the worker pool holds ${decision.pool_tokens}; it cannot be served at any point.`;
   function admit(job,node) {
     if(!allowsWorker(job.modelRoute,node))throw new Error("Model route does not allow this worker");
+    if(kvGateEnabled(node)){
+      // The body carries max_tokens and therefore the reserve. Do not enqueue
+      // until it has been inspected: an impossible request must be refused
+      // before it can sit in a queue that (with the default allowance) never
+      // expires.
+      if(job.queuedBody&&job.kvBodySettled!==true){
+        job.kvBodyPending=true;
+        park(job,node,'kv_body_inspection');
+        return;
+      }
+      const gate=kvGateDecision(node,job);
+      if(gate?.decision.reason==='cannot_fit'){
+        detach(job);
+        job.kvAdmission={...gate.decision,metric_at:gate.live.at,at:Date.now()};
+        log('request_kv_cannot_fit',{request_id:job.id,node:node.id,
+          needed_tokens:gate.decision.needed_tokens,pool_tokens:gate.decision.pool_tokens,
+          prompt_tokens_estimate:gate.decision.prompt_tokens_estimate,
+          requested_max_tokens:gate.decision.requested_max_tokens,
+          reserve_tokens:gate.decision.reserve_tokens});
+        reject(job.req,job.res,400,'kv_cannot_fit',cannotFitMessage(gate.decision),{...job,node,reason:'cannot_fit'});
+        job.cleanup();return;
+      }
+    }
     const home=job.key&&store.get(job.key);
     const wasAdmitted=job.recordedDecision===true;
     const candidates=job.recordedDecision?null:nodes.map(n=>candidate(n,job.key));
@@ -1057,6 +1129,8 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     for(const job of priorityOrder(waiting)){
       if(job.cancelled)continue;
       heartbeat(job);
+      // Body inspection owns the next step; its onReady callback pumps again.
+      if(job.kvBodyPending)continue;
       if(job.genieFlexible){const free=freeGenieNode(job.modelRoute,job.priority,job.sequence,job.geniePriority);if(free)admit(job,free);else job.waitReason='no_ready_worker';continue;}
       if(job.key&&waiting.some(j=>j!==job&&j.sequence<job.sequence&&j.key===job.key)){job.waitReason='same_session_queued';continue;}
       const home=job.key&&store.get(job.key),outstanding=sessionWork(nodes,job.key);
@@ -1114,6 +1188,46 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     const preview={...node,slots},pending=[...queue].sort((a,b)=>a.sequence-b.sequence);
     return slots.some((slot,index)=>index<dispatchCapacity(node)&&!slot.active&&queuedChoice(preview,slot,pending)===job);
   }
+  function kvGateDecision(node,job){
+    const settings=resolveKvGate(node.admission?.kv_gate);
+    if(!settings.enabled)return null;
+    const live=liveKvCacheUsage(node);
+    return {settings,live,decision:kvAdmissionHeadroom(settings,live.usage,job.promptTokensEstimate,job.requestedMaxTokens??null)};
+  }
+  function recordKvDecision(job,gate){
+    const decision=gate.decision;
+    job.kvAdmission={admitted:decision.admitted,reason:decision.reason,pool_tokens:decision.pool_tokens,
+      prompt_tokens_estimate:decision.prompt_tokens_estimate,requested_max_tokens:decision.requested_max_tokens,
+      own_reserve_tokens:decision.own_reserve_tokens,peer_reserve_tokens:decision.peer_reserve_tokens,
+      reserve_tokens:decision.reserve_tokens,kv_cache_usage:decision.kv_cache_usage,
+      used_tokens:decision.used_tokens,headroom_tokens:decision.headroom_tokens,
+      needed_tokens:decision.needed_tokens,metric_at:gate.live.at,at:Date.now()};
+  }
+  function holdForKvGate(job,node,gate){
+    const decision=gate.decision;
+    job.kvHold={held:true,reason:decision.reason,kv_cache_usage:decision.kv_cache_usage,
+      prompt_tokens_estimate:decision.prompt_tokens_estimate,requested_max_tokens:decision.requested_max_tokens,
+      own_reserve_tokens:decision.own_reserve_tokens,peer_reserve_tokens:decision.peer_reserve_tokens,
+      reserve_tokens:decision.reserve_tokens,headroom_tokens:decision.headroom_tokens,at:Date.now()};
+    if(!job.kvHeldLogged){
+      job.kvHeldLogged=true;job.waitReason='kv_admission';
+      log('request_kv_held',{request_id:job.id,node:node.id,reason:decision.reason,
+        kv_cache_usage:decision.kv_cache_usage,pool_tokens:decision.pool_tokens,
+        prompt_tokens_estimate:decision.prompt_tokens_estimate,
+        requested_max_tokens:decision.requested_max_tokens,
+        reserve_tokens:decision.reserve_tokens,headroom_tokens:decision.headroom_tokens});
+    }
+  }
+  function releaseForKvGate(job,node,reason){
+    if(!job.kvHold&&!job.kvHeldLogged)return;
+    job.kvHold=null;
+    if(job.waitReason==='kv_admission')job.waitReason=null;
+    if(job.kvHeldLogged){
+      job.kvHeldLogged=false;
+      log('request_kv_resumed',{request_id:job.id,node:node.id,reason,
+        wait_ms:performance.now()-job.createdMono});
+    }
+  }
   function schedule(node) {
     if(node.scheduling||!hasCapacity(node))return;
     node.scheduling=true;
@@ -1125,8 +1239,42 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         let job;
         while((job=queuedChoice(node,slot,node.queue))){
           if(timeRouting&&reconsiderRouting(job,'before_dispatch'))continue;
+          if(!node.healthy||node.quarantine||node.recovering){node.queue.splice(node.queue.indexOf(job),1);park(job,node,unavailableReason(node));continue;}
+          const gate=kvGateDecision(node,job);
+          if(gate){
+            recordKvDecision(job,gate);
+            if(gate.decision.reason==='cannot_fit'){
+              // Normally refused in admit() before the queue. This is the
+              // fallback for work that was already queued when a gate was
+              // enabled: never turn an impossible request into an endless hold.
+              node.queue.splice(node.queue.indexOf(job),1);
+              job.queueTimer?.cancel();
+              log('request_kv_cannot_fit',{request_id:job.id,node:node.id,
+                needed_tokens:gate.decision.needed_tokens,pool_tokens:gate.decision.pool_tokens,
+                prompt_tokens_estimate:gate.decision.prompt_tokens_estimate,
+                requested_max_tokens:gate.decision.requested_max_tokens,
+                reserve_tokens:gate.decision.reserve_tokens});
+              reject(job.req,job.res,400,'kv_cannot_fit',cannotFitMessage(gate.decision),{...job,node,reason:'cannot_fit'});
+              job.cleanup();continue;
+            }
+            // The body must settle first: max_tokens lives in the body, not in
+            // a header. Waiting for inspection is bounded by the existing
+            // 8 MiB read-ahead; a body that cannot be inspected fails open.
+            if(job.queuedBody&&job.kvBodySettled!==true){
+              job.kvHold={held:true,reason:'awaiting_body',at:Date.now()};
+              break;
+            }
+            if(!gate.decision.admitted){holdForKvGate(job,node,gate);break;}
+            releaseForKvGate(job,node,gate.decision.reason);
+            if(!job.kvFailOpenLogged&&['metric_unavailable','prompt_unestimated'].includes(gate.decision.reason)){
+              job.kvFailOpenLogged=true;
+              log('request_kv_fail_open',{request_id:job.id,node:node.id,reason:gate.decision.reason,
+                prompt_tokens_estimate:gate.decision.prompt_tokens_estimate,
+                requested_max_tokens:gate.decision.requested_max_tokens,
+                kv_cache_usage:gate.decision.kv_cache_usage,headroom_tokens:gate.decision.headroom_tokens});
+            }
+          }else releaseForKvGate(job,node,'gate_disabled');
           node.queue.splice(node.queue.indexOf(job),1);
-          if(!node.healthy||node.quarantine||node.recovering){park(job,node,unavailableReason(node));continue;}
           job.queueTimer?.cancel();clearTimeout(slot.turnTimer);slot.turnTimer=null;
           if(conversationTurns()>1&&job.key){
             if(slot.turnAllocation?.key!==job.key)slot.turnAllocation={key:job.key,priority:job.priority,used:0,until:0};
@@ -1715,7 +1863,9 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     }
     if ((node&&node.queue.length+parkedFor(node).length>=queueBound())||(!node&&waiting.length>=waitingBound()))return reject(req,res,429,'queue_full','DSG waiting capacity is full; request was not dispatched. Wait for capacity or use the patient client adapter.',{id:requestId,callId,key,node,reason:'queue_full'});
     const job = { req, res, key, affinity, id:requestId,callId,watchId, sequence:sequence++,admissionMetadata,created: Date.now(), createdMono:performance.now(), cancelled: false,queueTimeoutMs:queueTimeoutMs(),
-      trafficClass,geniePriority,genieFlexible,modelRoute,priority };
+      trafficClass,geniePriority,genieFlexible,modelRoute,priority,
+      promptTokensEstimate:promptTokensEstimateFromContentLength(req.headers['content-length']),
+      kvBodySettled:true,kvBodyPending:false,requestedMaxTokens:null };
     job.previewFromRequest=req.headers['x-dsg-priority-intent']!=='off'&&trafficClass!=='genie'&&req.url==='/v1/chat/completions';
     const cancel = () => {
       if (res.writableFinished) return;
@@ -1746,7 +1896,13 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       dataset.record('queue_timeout',{request_id:job.id,node:owner?.id??null,total_ms:performance.now()-job.createdMono});
       job.cleanup(); req.resume();pumpWaiting();
     }, job.queueTimeoutMs);
-    if((job.previewFromRequest||routingObservations.enabled)&&(!req.headers['content-encoding']||req.headers['content-encoding']==='identity')){
+    if((job.previewFromRequest||routingObservations.enabled||nodes.some(kvGateEnabled))&&(!req.headers['content-encoding']||req.headers['content-encoding']==='identity')){
+      const bodySettled=()=>{
+        job.kvBodySettled=true;job.kvBodyPending=false;
+        // Only the gate needs this retry; ordinary dispatch timing is unchanged.
+        if(job.node&&kvGateEnabled(job.node)&&!job.cancelled&&!job.dispatched&&!shuttingDown)schedule(job.node);
+        else if(job.fixedHome&&kvGateEnabled(job.fixedHome)&&!job.cancelled&&!job.dispatched&&!shuttingDown)pumpWaiting();
+      };
       const releaseRoutingInput=()=>{
         if(!job.routingInputPending)return;
         job.routingInputPending=false;clearTimeout(job.routingInputTimer);
@@ -1756,10 +1912,15 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         }});
       };
       if(timeRouting){job.routingInputPending=true;job.routingInputTimer=setTimeout(releaseRoutingInput,ROUTING_BODY_WAIT_MS);job.routingInputTimer.unref?.();}
+      // Bound the wait for body inspection before queue entry. Inspection is
+      // optional evidence: an oversized, encoded or malformed upload settles
+      // without a max_tokens value and the default output reserve applies.
+      job.kvBodySettled=false;
       job.queuedBody=new QueuedRequestBody(req,{budget:queuedBodyBudget,onBody:body=>{
         if(!job.cancelled&&job.previewFromRequest)observeJobPreview(job,requestUserExcerpt(body));
+        if(body&&typeof body==='object'&&!Array.isArray(body)&&Number.isSafeInteger(body.max_tokens))job.requestedMaxTokens=body.max_tokens;
         observeRoutingBody(job,body);
-      },onReady:releaseRoutingInput});
+      },onReady:()=>{bodySettled();releaseRoutingInput();}});
     }
     if(node)admit(job,node);else park(job,null,waitReason??'no_ready_worker');
   });
@@ -1837,7 +1998,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const startTunnel = node => {
     if (node.ssh) node.stopTunnel = tunnelFactory(node, () => shuttingDown || node.removed);
   };
-  const registry = () => ({ routing_capacity_control:true,routing_margin_control:true,routing_switching_margin_seconds:routingMargin(),routing_time_mode:timeRouting?'active':routingObservations.enabled?'observation_only':'off',spark_services_version:1,genie_capabilities:capabilityStatus(), model: config.model, minimum_context: contextLimit(), context_limit_control:true,concurrency_control_version:1,conditional_resume_version:1,media_maintenance_version:1,direct_reserve_control:true,direct_reserve_enabled:directReserveEnabled(),direct_reserve_release_ms:directReserveMs(),
+  const registry = () => ({ routing_capacity_control:true,routing_margin_control:true,routing_switching_margin_seconds:routingMargin(),routing_time_mode:timeRouting?'active':routingObservations.enabled?'observation_only':'off',spark_services_version:1,genie_capabilities:capabilityStatus(), model: config.model, minimum_context: contextLimit(), context_limit_control:true,concurrency_control_version:1,conditional_resume_version:1,media_maintenance_version:1,direct_reserve_control:true,kv_gate_control:true,direct_reserve_enabled:directReserveEnabled(),direct_reserve_release_ms:directReserveMs(),
     archived:[...new Set([...nodes.filter(n=>n.archived===true).map(n=>n.id),...Object.entries(store.data.archived??{}).filter(([,v])=>v===true).map(([id])=>id)])],
     genie_admission_version:1,genie_flexible_assignment:true,
     context_limit_source:store.data.pool_context_length === undefined ? 'config' : 'saved',
@@ -1925,6 +2086,30 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     agent.maxSockets=tlsAgent.maxSockets=Math.max(16,nodes.reduce((sum,worker)=>sum+requestCapacity(worker),0));
     observe(()=>shadow.reset(node.id));
     log('worker_request_capacity_changed',{node:node.id,before,after:requestCapacity(node),drained:true,engine_settings_changed:false});
+    return registry();
+  }
+  function setKvGate(input){
+    if(shuttingDown||draining)throw new Error('Gateway is draining');
+    if(!input||Array.isArray(input)||typeof input.id!=='string'||!input.id)throw new Error('Specify a worker ID and kv_gate settings');
+    const node=nodes.find(node=>node.id===input.id);if(!node)throw new Error('Unknown worker');
+    const supplied=Object.keys(input).filter(key=>key!=='id');
+    if(!supplied.length)throw new Error('Specify at least one kv_gate setting');
+    const unknown=supplied.find(key=>!KV_GATE_FIELDS.includes(key));
+    if(unknown)throw new Error(`Unknown kv_gate field: ${unknown}`);
+    const before={...(node.admission?.kv_gate??{enabled:false})};
+    const settings=kvGateSettings({...before,...Object.fromEntries(supplied.map(key=>[key,input[key]]))});
+    if(JSON.stringify(settings)===JSON.stringify(before))return registry();
+    if(fs.existsSync(store.filename)){const backup=`${store.filename}.kv-gate-${Date.now()}-${randomUUID()}.bak`;fs.copyFileSync(store.filename,backup,fs.constants.COPYFILE_EXCL);fs.chmodSync(backup,0o600);}
+    node.admission={...(node.admission??{}),kv_gate:settings};
+    store.save({...store.data,workers:nodes.map(definition)});
+    log('worker_kv_gate_changed',{node:node.id,enabled:settings.enabled,applies_to:'next_dispatch'});
+    if(settings.enabled){
+      startRoutingTelemetry();pumpWaiting();
+      for(const worker of nodes)schedule(worker);
+    }else{
+      stopRoutingTelemetryIfUnused();
+      for(const worker of nodes)schedule(worker);
+    }
     return registry();
   }
   const THINKING_LEVELS=['none','minimal','low','medium','high','xhigh','max'];
@@ -2017,6 +2202,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         applyServiceAddition(serviceConfig,binding);recovery.configs.set(node.id,binding.recovery);
       }else store.setWorkers([...nodes.map(definition), settings], { ...store.data.drained, [node.id]: true });
       nodes.push(node);
+      if(telemetryWanted())startRoutingTelemetry();
       const recoveryOwner=recovery.physicalOwner(node.id);
       if(recoveryOwner){node.recoveryOperationId=recoveryOwner;node.recovering=true;node.healthy=false;}
       agent.maxSockets=tlsAgent.maxSockets=Math.max(16,nodes.reduce((sum,worker)=>sum+requestCapacity(worker),0));
@@ -2107,6 +2293,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     store.save({...store.data,workers:next.map(definition),drained,agent_control:agentControl});
     nodes.splice(nodes.indexOf(node), 1);
     observe(()=>shadow.remove(id));
+    stopRoutingTelemetryIfUnused();
     node.removed = true; node.probeRequest?.destroy(); node.stopTunnel?.();
     // Keep session homes. Their next request can be durably reassigned normally.
     log('worker_removed', { node: id });
@@ -2178,7 +2365,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       let body='';req.on('data',chunk=>{body+=chunk;if(Buffer.byteLength(body)>2048)req.destroy();});req.on('error',()=>{});
       req.on('end',()=>{void serialize(async()=>{try{const input=JSON.parse(body);return json(res,202,await (req.url==='/genie-media-start'?mediaExecution.start(input):req.url==='/genie-media-setup'?mediaSetup.start(input):req.url==='/genie-media-repair'?mediaSetup.repair(input):req.url==='/genie-media-audit'?mediaSetup.audit(input):mediaSetup.finish(input)));}catch(e){return error(res,409,'media_start_failed',e.message);}});});return;
     }
-    if (req.method !== 'POST' || !['/set-genie-thinking','/media-host-eligibility','/drain-workers', '/resume-workers', '/maintenance-lock','/release-maintenance-lock','/maintenance-receipt','/add-worker', '/edit-endpoint', '/check-endpoint', '/remove-worker', '/archive-worker', '/set-ssh-fallbacks','/set-context-limit','/set-conversation-turns','/set-queue-timeout','/set-protection','/set-job-priority','/set-worker-concurrency','/set-execution-capacity','/set-routing-margin','/set-direct-reserve','/relocate-queued','/genie-relocate-queued','/genie-capability','/recovery-policy','/recovery-handback-policy','/recover-worker','/genie-recover-worker','/recovery-canary','/recovery-recheck','/recovery-pair-permit','/enroll-pair-recovery','/enroll-omlx-recovery','/qualify-omlx-recovery','/recovery-omlx-permit','/qualify-pair-recovery','/grant-agent','/revoke-agent','/release-agent-hold','/agent/v1/drain','/agent/v1/resume','/agent/v1/receipt'].includes(req.url)) return error(res, 404, 'not_found', 'Unknown control action');
+    if (req.method !== 'POST' || !['/set-genie-thinking','/media-host-eligibility','/drain-workers', '/resume-workers', '/maintenance-lock','/release-maintenance-lock','/maintenance-receipt','/add-worker', '/edit-endpoint', '/check-endpoint', '/remove-worker', '/archive-worker', '/set-ssh-fallbacks','/set-context-limit','/set-conversation-turns','/set-queue-timeout','/set-protection','/set-job-priority','/set-worker-concurrency','/set-kv-gate','/set-execution-capacity','/set-routing-margin','/set-direct-reserve','/relocate-queued','/genie-relocate-queued','/genie-capability','/recovery-policy','/recovery-handback-policy','/recover-worker','/genie-recover-worker','/recovery-canary','/recovery-recheck','/recovery-pair-permit','/enroll-pair-recovery','/enroll-omlx-recovery','/qualify-omlx-recovery','/recovery-omlx-permit','/qualify-pair-recovery','/grant-agent','/revoke-agent','/release-agent-hold','/agent/v1/drain','/agent/v1/resume','/agent/v1/receipt'].includes(req.url)) return error(res, 404, 'not_found', 'Unknown control action');
     let body = '';
     req.on('data', chunk => { body += chunk; if (Buffer.byteLength(body) > 4096) req.destroy(); });
     req.on('error', () => {});
@@ -2236,6 +2423,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
           if (req.url === '/add-worker') return json(res, 201, await addWorker(input.worker,input.services));
           if (req.url === '/set-ssh-fallbacks') return json(res, 200, setSshFallbacks(input));
           if (req.url === '/set-worker-concurrency') return json(res,200,setWorkerConcurrency(input));
+          if (req.url === '/set-kv-gate') return json(res,200,setKvGate(input));
           if (req.url === '/set-direct-reserve') return json(res,200,setDirectReserve(input));
           if (req.url === '/remove-worker') return json(res, 200, removeWorker(input.id));
           if (req.url === '/archive-worker') return json(res, 200, archiveWorker(input));
@@ -2326,10 +2514,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       }
       if(!startup.barrier){await Promise.all(nodes.map(probe));startup.complete=true;startup.completed_at=new Date().toISOString();startup.unavailable=nodes.filter(n=>!n.healthy&&!n.drained&&!n.quarantine).map(n=>n.id);}
       healthTimer = setInterval(() => { for (const n of nodes) void probe(n); }, config.health_interval_ms ?? 5000);
-      if(routingTelemetry){
-        const pollRouting=()=>{routingTelemetry.sync(nodes);routingTelemetry.poll();evaluateWaiting();};
-        pollRouting();routingTimer=setInterval(pollRouting,2000);routingTimer.unref?.();
-      }
+      if(telemetryWanted())startRoutingTelemetry();
       waitingTimer=setInterval(pumpWaiting,1000);waitingTimer.unref?.();
       void recovery.tick();pairEnrollment.tick();omlxEnrollment.tick();recoveryTimer=setInterval(()=>{void recovery.tick();pairEnrollment.tick();omlxEnrollment.tick();},30000);
       return server.address();
@@ -2340,7 +2525,14 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       shuttingDown = true; draining = true;
       for(const node of nodes)releaseTurns(node);
       clearInterval(waitingTimer);
-      clearInterval(routingTimer);routingTelemetry?.close();
+      clearInterval(routingTimer);routingTimer=null;routingTelemetry?.close();routingTelemetry=null;
+      // A gate-held request has no active slot and would otherwise never receive
+      // the shutdown signal that active/waiting work gets.
+      for(const node of nodes)for(const job of [...node.queue])if(job.kvHold){
+        detach(job);
+        reject(job.req,job.res,503,'draining','Gateway is stopping; the KV-held request was not dispatched. A compatible patient client may retry after DSG returns.',{...job,node,reason:'gateway_draining'});
+        job.cleanup();
+      }
       for(const job of [...waiting]){detach(job);reject(job.req,job.res,503,'draining','Gateway is stopping; the waiting request was not dispatched. A compatible patient client may retry after DSG returns.',{...job,node:job.fixedHome,reason:'gateway_draining'});job.cleanup();}
       clearInterval(recoveryTimer);pairEnrollment.close();omlxEnrollment.close();await Promise.all([pairEnrollment.idle(),omlxEnrollment.idle(),laneSpeeds.close().catch(()=>{})]);await recovery.close();
       if (control) await new Promise(resolve => control.close(resolve));
