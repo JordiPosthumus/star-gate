@@ -36,6 +36,7 @@ import {RoutingObservations,routingRequestMetadata,routingIdentity} from './rout
 import {LaneSpeeds,DEFAULT_SAMPLE_TTL_SECONDS,DEFAULT_MIN_PROMPT_TOKENS,DEFAULT_MIN_SAMPLE_SECONDS,DEFAULT_MAX_PLAUSIBLE_TPS,DEFAULT_MAX_PLAUSIBLE_DECODE_TPS,DEFAULT_PEER_RATIO,DEFAULT_SUSPECT_AFTER} from './routing-v2.mjs';
 import {EndpointTelemetry} from './endpoint-telemetry.mjs';
 import {KV_GATE_FIELDS,kvAdmissionHeadroom,kvGateSettings,promptTokensEstimateFromContentLength,promptTokensFromBody,resolveKvGate} from './kv-gate.mjs';
+import {LONG_CHAT_FIELDS,countInFlightLong,longChatAdmission,longChatSettings,resolveLongChat} from './long-chat.mjs';
 import { GenerationFaultObserver, verifyGeneration } from './generation-health.mjs';
 import { workerConfig, workerConfigs, workerFields, assertUniqueWorker, sshTargets, replaceSshFallbacks } from './worker-config.mjs';
 import { powerWorkers } from './power-scripts.mjs';
@@ -451,7 +452,8 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   // runtime starts the same collector without a process restart.
   const KV_GATE_TELEMETRY_FRESH_MS=15000;
   const kvGateEnabled=node=>node?.admission?.kv_gate?.enabled===true;
-  const telemetryWanted=()=>routingObservations.enabled||config.routing_v2_enabled===true||nodes.some(kvGateEnabled);
+  const longChatEnabled=node=>node?.admission?.long_chat?.enabled===true;
+  const telemetryWanted=()=>routingObservations.enabled||config.routing_v2_enabled===true||nodes.some(kvGateEnabled)||nodes.some(longChatEnabled);
   const makeRoutingTelemetry=()=>new EndpointTelemetry({includeLegacy:true,fetcher:routingFetcher,onSample:(id,value)=>{
     const node=nodes.find(node=>node.id===id);
     if(node&&routingObservations.enabled)routingObservations.observeNative(routingWorker(node),value,activeJobs(node));
@@ -638,7 +640,16 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     const settings=resolveKvGate(node.admission?.kv_gate),live=liveKvCacheUsage(node),decision=kvAdmissionHeadroom(settings,live.usage,0,null);
     return {kv_gate:{...settings},kv_cache_usage:live.usage,headroom_tokens:decision.headroom_tokens,
       reserve_tokens:decision.reserve_tokens,reason:decision.reason,telemetry_at:live.at,
-      held_requests:(node.queue??[]).filter(job=>job.kvHold?.held===true).length};
+      held_requests:(node.queue??[]).filter(job=>job.kvHold?.held===true).length,
+      long_chat:longChatStatus(node)};
+  };
+  // LongChat is reported beside the KV gate so an operator can see, without
+  // reading logs, whether long prompts are running, waiting, or being held.
+  const longChatStatus=node=>{
+    const settings=resolveLongChat(node.admission?.long_chat);
+    const inFlight=countInFlightLong(activeJobs(node),settings);
+    return {...settings,in_flight:inFlight,
+      held_requests:(node.queue??[]).filter(job=>job.longChatHold?.held===true).length};
   };
 
   const capabilityStatus=()=>genieCapabilities(store.data.genie_capabilities,config,recovery.state.automatic);
@@ -1091,6 +1102,27 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         job.cleanup();return;
       }
     }
+    if(longChatEnabled(node)){
+      // Same discipline as the KV gate: only a body-derived estimate may block.
+      // A byte-count fallback is labelled unknown and never gates.
+      if(job.queuedBody&&job.kvBodySettled!==true){
+        job.longChatBodyPending=true;
+        park(job,node,'long_chat_body_inspection');
+        return;
+      }
+      const gate=longChatDecision(node,job);
+      if(gate&&!gate.decision.admitted){
+        job.longChat={...gate.decision,at:Date.now()};
+        holdForLongChat(job,node,gate);
+        park(job,node,'long_chat');
+        return;
+      }
+      if(gate){
+        releaseForLongChat(job,node,'admitted');
+        if(gate.decision.prompt_tokens!==null)job.longChat={...gate.decision,at:Date.now()};
+      }
+      job.longChatBodyPending=false;
+    }
     const home=job.key&&store.get(job.key);
     const wasAdmitted=job.recordedDecision===true;
     const candidates=job.recordedDecision?null:nodes.map(n=>candidate(n,job.key));
@@ -1187,6 +1219,38 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     if(slots.length<dispatchCapacity(node))slots.push({});
     const preview={...node,slots},pending=[...queue].sort((a,b)=>a.sequence-b.sequence);
     return slots.some((slot,index)=>index<dispatchCapacity(node)&&!slot.active&&queuedChoice(preview,slot,pending)===job);
+  }
+  // LongChat counts the long prompts already running on a node so a burst of
+  // 300K-token chats cannot outrun host memory. It is a slot count, not a
+  // memory measurement: the engine dies before its own KV gauge helps.
+  function longChatDecision(node,job){
+    const settings=resolveLongChat(node.admission?.long_chat);
+    if(!settings.enabled)return null;
+    const estimate=job.promptEstimateFromBody===true?job.promptTokensEstimate:null;
+    const inFlight=countInFlightLong(activeJobs(node),settings);
+    return {settings,in_flight:inFlight,decision:longChatAdmission(settings,inFlight,estimate)};
+  }
+  function holdForLongChat(job,node,gate){
+    job.longChatHold={held:true,reason:gate.decision.reason,slots:gate.decision.slots,
+      in_flight:gate.decision.in_flight,min_prompt_tokens:gate.decision.min_prompt_tokens,
+      prompt_tokens:gate.decision.prompt_tokens,at:Date.now()};
+    if(!job.longChatHeldLogged){
+      job.longChatHeldLogged=true;job.waitReason='long_chat';
+      log('request_long_chat_held',{request_id:job.id,node:node.id,slots:gate.decision.slots,
+        in_flight:gate.decision.in_flight,prompt_tokens:gate.decision.prompt_tokens});
+      dataset.record('long_chat_held',{request_id:job.id,node:node.id,
+        prompt_tokens:gate.decision.prompt_tokens,slots:gate.decision.slots});
+    }
+  }
+  function releaseForLongChat(job,node,reason){
+    if(!job.longChatHold&&!job.longChatHeldLogged)return;
+    job.longChatHold=null;
+    if(job.waitReason==='long_chat')job.waitReason=null;
+    if(job.longChatHeldLogged){
+      job.longChatHeldLogged=false;
+      log('request_long_chat_resumed',{request_id:job.id,node:node.id,reason,
+        wait_ms:performance.now()-job.createdMono});
+    }
   }
   function kvGateDecision(node,job){
     const settings=resolveKvGate(node.admission?.kv_gate);
@@ -1897,12 +1961,12 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       dataset.record('queue_timeout',{request_id:job.id,node:owner?.id??null,total_ms:performance.now()-job.createdMono});
       job.cleanup(); req.resume();pumpWaiting();
     }, job.queueTimeoutMs);
-    if((job.previewFromRequest||routingObservations.enabled||nodes.some(kvGateEnabled))&&(!req.headers['content-encoding']||req.headers['content-encoding']==='identity')){
+    if((job.previewFromRequest||routingObservations.enabled||nodes.some(kvGateEnabled)||nodes.some(longChatEnabled))&&(!req.headers['content-encoding']||req.headers['content-encoding']==='identity')){
       const bodySettled=()=>{
         job.kvBodySettled=true;job.kvBodyPending=false;
         // Only the gate needs this retry; ordinary dispatch timing is unchanged.
-        if(job.node&&kvGateEnabled(job.node)&&!job.cancelled&&!job.dispatched&&!shuttingDown)schedule(job.node);
-        else if(job.fixedHome&&kvGateEnabled(job.fixedHome)&&!job.cancelled&&!job.dispatched&&!shuttingDown)pumpWaiting();
+        if(job.node&&(kvGateEnabled(job.node)||longChatEnabled(job.node))&&!job.cancelled&&!job.dispatched&&!shuttingDown)schedule(job.node);
+        else if(job.fixedHome&&(kvGateEnabled(job.fixedHome)||longChatEnabled(job.fixedHome))&&!job.cancelled&&!job.dispatched&&!shuttingDown)pumpWaiting();
       };
       const releaseRoutingInput=()=>{
         if(!job.routingInputPending)return;
@@ -2117,6 +2181,34 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       stopRoutingTelemetryIfUnused();
       for(const worker of nodes)schedule(worker);
     }
+    return registry();
+  }
+  // LongChat is one switch: disable it and the node returns to plain
+  // slot-count dispatch on the next request. No restart, no state migration.
+  function setLongChat(input){
+    if(shuttingDown||draining)throw new Error('Gateway is draining');
+    if(!input||Array.isArray(input)||typeof input.id!=='string'||!input.id)throw new Error('Specify a worker ID and long_chat settings');
+    const node=nodes.find(node=>node.id===input.id);if(!node)throw new Error('Unknown worker');
+    const supplied=Object.keys(input).filter(key=>key!=='id');
+    if(!supplied.length)throw new Error('Specify at least one long_chat setting');
+    const unknown=supplied.find(key=>!LONG_CHAT_FIELDS.includes(key));
+    if(unknown)throw new Error(`Unknown long_chat field: ${unknown}`);
+    const before={...(node.admission?.long_chat??{enabled:false})};
+    const settings=longChatSettings({...before,...Object.fromEntries(supplied.map(key=>[key,input[key]]))});
+    if(JSON.stringify(settings)===JSON.stringify(before))return registry();
+    if(fs.existsSync(store.filename)){const backup=`${store.filename}.long-chat-${Date.now()}-${randomUUID()}.bak`;fs.copyFileSync(store.filename,backup,fs.constants.COPYFILE_EXCL);fs.chmodSync(backup,0o600);}
+    node.admission={...(node.admission??{}),long_chat:settings};
+    store.save({...store.data,workers:nodes.map(definition)});
+    log('worker_long_chat_changed',{node:node.id,enabled:settings.enabled,
+      min_prompt_tokens:settings.min_prompt_tokens??null,slots:settings.slots??null,applies_to:'next_dispatch'});
+    // Disabling lifts any hold immediately; enabling may release waiters whose
+    // queue position was decided before the switch flipped.
+    for(const worker of nodes)for(const job of [...worker.queue])if(job.longChatHold?.held===true&&!longChatEnabled(worker)){
+      detach(job);job.longChatHold=null;job.waitReason=null;waiting.push(job);waiting.sort((a,b)=>a.sequence-b.sequence);
+    }
+    if(settings.enabled)startRoutingTelemetry();
+    pumpWaiting();
+    for(const worker of nodes)schedule(worker);
     return registry();
   }
   const THINKING_LEVELS=['none','minimal','low','medium','high','xhigh','max'];
@@ -2372,7 +2464,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       let body='';req.on('data',chunk=>{body+=chunk;if(Buffer.byteLength(body)>2048)req.destroy();});req.on('error',()=>{});
       req.on('end',()=>{void serialize(async()=>{try{const input=JSON.parse(body);return json(res,202,await (req.url==='/genie-media-start'?mediaExecution.start(input):req.url==='/genie-media-setup'?mediaSetup.start(input):req.url==='/genie-media-repair'?mediaSetup.repair(input):req.url==='/genie-media-audit'?mediaSetup.audit(input):mediaSetup.finish(input)));}catch(e){return error(res,409,'media_start_failed',e.message);}});});return;
     }
-    if (req.method !== 'POST' || !['/set-genie-thinking','/media-host-eligibility','/drain-workers', '/resume-workers', '/maintenance-lock','/release-maintenance-lock','/maintenance-receipt','/add-worker', '/edit-endpoint', '/check-endpoint', '/remove-worker', '/archive-worker', '/set-ssh-fallbacks','/set-context-limit','/set-conversation-turns','/set-queue-timeout','/set-protection','/set-job-priority','/set-worker-concurrency','/set-kv-gate','/set-execution-capacity','/set-routing-margin','/set-direct-reserve','/relocate-queued','/genie-relocate-queued','/genie-capability','/recovery-policy','/recovery-handback-policy','/recover-worker','/genie-recover-worker','/recovery-canary','/recovery-recheck','/recovery-pair-permit','/enroll-pair-recovery','/enroll-omlx-recovery','/qualify-omlx-recovery','/recovery-omlx-permit','/qualify-pair-recovery','/grant-agent','/revoke-agent','/release-agent-hold','/agent/v1/drain','/agent/v1/resume','/agent/v1/receipt'].includes(req.url)) return error(res, 404, 'not_found', 'Unknown control action');
+    if (req.method !== 'POST' || !['/set-genie-thinking','/media-host-eligibility','/drain-workers', '/resume-workers', '/maintenance-lock','/release-maintenance-lock','/maintenance-receipt','/add-worker', '/edit-endpoint', '/check-endpoint', '/remove-worker', '/archive-worker', '/set-ssh-fallbacks','/set-context-limit','/set-conversation-turns','/set-queue-timeout','/set-protection','/set-job-priority','/set-worker-concurrency','/set-kv-gate','/set-long-chat','/set-execution-capacity','/set-routing-margin','/set-direct-reserve','/relocate-queued','/genie-relocate-queued','/genie-capability','/recovery-policy','/recovery-handback-policy','/recover-worker','/genie-recover-worker','/recovery-canary','/recovery-recheck','/recovery-pair-permit','/enroll-pair-recovery','/enroll-omlx-recovery','/qualify-omlx-recovery','/recovery-omlx-permit','/qualify-pair-recovery','/grant-agent','/revoke-agent','/release-agent-hold','/agent/v1/drain','/agent/v1/resume','/agent/v1/receipt'].includes(req.url)) return error(res, 404, 'not_found', 'Unknown control action');
     let body = '';
     req.on('data', chunk => { body += chunk; if (Buffer.byteLength(body) > 4096) req.destroy(); });
     req.on('error', () => {});
@@ -2431,6 +2523,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
           if (req.url === '/set-ssh-fallbacks') return json(res, 200, setSshFallbacks(input));
           if (req.url === '/set-worker-concurrency') return json(res,200,setWorkerConcurrency(input));
           if (req.url === '/set-kv-gate') return json(res,200,setKvGate(input));
+          if (req.url === '/set-long-chat') return json(res,200,setLongChat(input));
           if (req.url === '/set-direct-reserve') return json(res,200,setDirectReserve(input));
           if (req.url === '/remove-worker') return json(res, 200, removeWorker(input.id));
           if (req.url === '/archive-worker') return json(res, 200, archiveWorker(input));
@@ -2535,9 +2628,9 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       clearInterval(routingTimer);routingTimer=null;routingTelemetry?.close();routingTelemetry=null;
       // A gate-held request has no active slot and would otherwise never receive
       // the shutdown signal that active/waiting work gets.
-      for(const node of nodes)for(const job of [...node.queue])if(job.kvHold){
+      for(const node of nodes)for(const job of [...node.queue])if(job.kvHold||job.longChatHold){
         detach(job);
-        reject(job.req,job.res,503,'draining','Gateway is stopping; the KV-held request was not dispatched. A compatible patient client may retry after DSG returns.',{...job,node,reason:'gateway_draining'});
+        reject(job.req,job.res,503,'draining','Gateway is stopping; the admission-held request was not dispatched. A compatible patient client may retry after DSG returns.',{...job,node,reason:'gateway_draining'});
         job.cleanup();
       }
       for(const job of [...waiting]){detach(job);reject(job.req,job.res,503,'draining','Gateway is stopping; the waiting request was not dispatched. A compatible patient client may retry after DSG returns.',{...job,node:job.fixedHome,reason:'gateway_draining'});job.cleanup();}

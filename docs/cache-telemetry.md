@@ -90,17 +90,22 @@ traffic and hits accumulate.
 
 ## Restart procedure (one ring at a time)
 
-1. Drain the ring so in-flight work finishes instead of failing:
-   `./workers.sh drain ds41f-ring`
+1. Drain the ring so in-flight work finishes instead of failing. There is no
+   `workers.sh`; drain and resume go through the control socket, e.g.
+   `workerControl('<runtime>/control.sock','/drain-workers',{workers:['ds41f-ring']},{channel:'operator'})`
+   and the same call with `/resume-workers`.
 2. Wait until no `request_finished` for that node has appeared for ~30 seconds.
 3. Patch the site config. **Put backups outside the repository**
    (`~/dsg-config-backups/`): `cluster start` refuses a dirty repo, and a file
    named `*.local.json.bak-*` is not matched by the `*.local.json` ignore rule.
 4. Dry-run and confirm the flag appears once per node (3 for a TP3 ring):
-   `./bin/spark --cluster-config config/site-ring1.local.json cluster start --replace`
-5. Apply: append `--apply`. The CLI stops the old containers, launches the new
-   command, waits for API readiness and rolls back automatically on failure.
-6. Resume routing: `./workers.sh resume ds41f-ring`
+   `./bin/spark --cluster-config config/site-ring1-r6x.local.json cluster start --change-shape --verbose | grep -c enable-prompt-tokens-details`.
+   Note the live configs are the `-r6x` files; the plain `site-ring*.local.json`
+   names may hold a different image's settings.
+5. Apply: `cluster start --apply --change-shape --replace`. The CLI stops the old
+   containers, launches the new command, waits for API readiness and rolls back
+   automatically on failure.
+6. Resume routing with `/resume-workers`.
 7. Verify the warm pair and the first gateway records; re-run the fleet check
    after the cold-cache window has passed.
 

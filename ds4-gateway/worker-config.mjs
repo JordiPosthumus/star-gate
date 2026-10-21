@@ -1,6 +1,7 @@
 // Operator-supplied routing endpoints only. No model launch commands or settings.
 import path from 'node:path';
 import {kvGateSettings} from './kv-gate.mjs';
+import {longChatSettings} from './long-chat.mjs';
 export const workerFields = ['id', 'url', 'ssh', 'ssh_fallbacks', 'remote_port', 'telemetry_service', 'backend', 'context_length', 'api_key_file', 'model_aliases', 'max_concurrent_requests', 'route_only', 'admission'];
 const keys = new Set(workerFields);
 const validSshAlias=value=>typeof value==='string'&&/^[a-zA-Z0-9][\w.@-]{0,252}$/.test(value);
@@ -32,10 +33,11 @@ export function workerConfig(raw, { registration = false } = {}) {
   if(raw.admission!==undefined){
     if(!raw.admission||typeof raw.admission!=='object'||Array.isArray(raw.admission))
       throw new Error('admission must contain kv_gate settings');
-    const unknown=Object.keys(raw.admission).find(key=>key!=='kv_gate');
+    const unknown=Object.keys(raw.admission).find(key=>key!=='kv_gate'&&key!=='long_chat');
     if(unknown)throw new Error(`Unsupported admission field: ${unknown}`);
     if(!Object.hasOwn(raw.admission,'kv_gate'))throw new Error('admission must contain kv_gate settings');
     result.admission={kv_gate:kvGateSettings(raw.admission.kv_gate)};
+    if(Object.hasOwn(raw.admission,'long_chat'))result.admission.long_chat=longChatSettings(raw.admission.long_chat);
   }
   if (raw.context_length !== undefined) {
     if (!Number.isSafeInteger(raw.context_length) || raw.context_length < 1) throw new Error('Worker context length must be a positive whole token count');

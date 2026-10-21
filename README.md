@@ -207,6 +207,7 @@ Start here:
 - [Continuity Door contract](docs/continuity-door.md) — exactly what is held.
 - [Queued handover](docs/queued-handover.md) — when work may move.
 - [Per-worker KV admission](docs/kv-admission.md) — formula, fail-open choices, the one impossible-request refusal and control API.
+- [LongChat admission](docs/long-chat.md) — capping concurrent long prompts per worker, why the KV gate could not see this failure, and the one-call reversal.
 - [Client continuity](docs/client-continuity.md) — waiting, errors, no replay.
 - [Agent API](docs/agent-api.md) and [Agent Watch](docs/agent-watch.md).
 - [Worker recovery](docs/worker-recovery.md) — opt-in, guarded.
