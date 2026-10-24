@@ -31,13 +31,15 @@ export function evidence(kind, raw) {
   if (['new','existing','none','reassigned'].includes(raw.affinity)) row.affinity=raw.affinity;
   if (['genie','unclassified'].includes(raw.traffic_class)) row.traffic_class=raw.traffic_class;
   if (typeof raw.session==='string' && /^[a-f0-9]{64}$/.test(raw.session)) row.session=raw.session;
-  if (['complete','client_cancelled','upstream_error','upstream_stream_error','upstream_aborted','upstream_http_error','upstream_engine_error','incomplete_sse','sse_observation_limited','connection_closed','timeout','reasoning_loop'].includes(raw.outcome)) row.outcome=raw.outcome;
+  if (['complete','client_cancelled','upstream_error','upstream_stream_error','upstream_aborted','upstream_http_error','upstream_engine_error','upstream_stalled','incomplete_sse','sse_observation_limited','connection_closed','timeout','reasoning_loop'].includes(raw.outcome)) row.outcome=raw.outcome;
   if (raw.usage) row.usage=Object.fromEntries(['prompt_tokens','completion_tokens','cached_tokens'].map(k=>[k,number(raw.usage[k])]));
   if(kind==='finish')row.finish_reason=['stop','length','tool_calls','function_call','content_filter'].includes(raw.finish_reason)?raw.finish_reason:null;
   if(kind==='finish'){
     row.route=['/v1/chat/completions','/v1/completions','/v1/responses','/v1/messages'].includes(raw.route)?raw.route:null;
     row.response_format=['sse','json','other','no_response'].includes(raw.response_format)?raw.response_format:null;
     row.http_status=Number.isInteger(raw.http_status)&&raw.http_status>=100&&raw.http_status<=599?raw.http_status:null;
+    if(typeof raw.client==='string'&&/^[a-z][a-z0-9_-]{0,23}$/.test(raw.client))row.client=raw.client;
+    if(['hit','miss','unknown'].includes(raw.cache_state))row.cache_state=raw.cache_state;
     row.usage_observation=['observed','partial','not_reported','json_capture_limit','unsupported_format','invalid_json','unsupported_route','encoded_body'].includes(raw.usage_observation)?raw.usage_observation:null;
     for(const k of ['request_stream','requested_usage'])row[k]=typeof raw[k]==='boolean'?raw[k]:null;
     row.stream_end=['terminal','terminal_without_done','terminal_without_finish_reason','terminal_reason_unobserved','engine_error','clean_eof_no_terminal','partial_sse_event','observation_limited','encoded_unobserved'].includes(raw.stream_end)?raw.stream_end:null;
@@ -69,19 +71,54 @@ export function evidence(kind, raw) {
   return row;
 }
 
+const FILE_PATTERN=/^routing-\d{4}-\d{2}-\d{2}\.jsonl$/;
+const dayFile=()=>`routing-${new Date().toISOString().slice(0,10)}.jsonl`;
+
 export class Dataset {
   constructor(directory, {enabled=false, maxBytes=1024**3, maxPending=512}={}) {
+    if(!Number.isSafeInteger(maxBytes)||maxBytes<1)throw new Error('Dataset maxBytes must be a positive whole number');
     this.directory=directory; this.enabled=enabled; this.maxBytes=maxBytes; this.maxPending=maxPending;
     this.run=randomUUID(); this.queue=[]; this.writing=null; this.closed=false;
+    this.files=[];this.fileBytes=new Map();
     this.state={enabled,run_id:this.run,written:0,dropped:0,bytes:0,last_write:null,error:null,
-      schema:1,raw_text:false,retention:'No automatic deletion',finished:0,missing_usage:0,truncated:0,failed_or_cancelled:0,observation_limited:0,reasoning_loops:0};
+      schema:1,raw_text:false,retention:'Rolling daily files; oldest files pruned at the byte budget',max_bytes:maxBytes,
+      paused:false,paused_reason:null,pruned_files:0,last_write_age_ms:null,
+      finished:0,missing_usage:0,truncated:0,failed_or_cancelled:0,observation_limited:0,reasoning_loops:0};
     this.ready=enabled ? this.initialize() : Promise.resolve();
   }
   async initialize() {
     try {
       await fs.mkdir(this.directory,{recursive:true,mode:0o700});
-      for (const file of await fs.readdir(this.directory)) if (/^routing-\d{4}-\d{2}-\d{2}\.jsonl$/.test(file)) this.state.bytes+=(await fs.stat(path.join(this.directory,file))).size;
+      const files=(await fs.readdir(this.directory)).filter(file=>FILE_PATTERN.test(file)).sort();
+      for (const file of files) {
+        const size=(await fs.stat(path.join(this.directory,file))).size;
+        this.files.push(file);this.fileBytes.set(file,size);this.state.bytes+=size;
+      }
+      await this.prune();
+      if(this.state.bytes>this.maxBytes)this.pauseForBudget();
     } catch {this.state.error='Dataset directory unavailable';}
+  }
+  pauseForBudget(){
+    this.state.paused=true;this.state.paused_reason='storage_budget';
+    this.state.error='Dataset storage budget reached; collection paused, inference unchanged';
+  }
+  // Retention is a rolling byte budget across daily files. The current day is
+  // never deleted: if it alone exceeds the budget, collection pauses visibly
+  // instead of silently discarding today's evidence or prior days.
+  async prune(neededBytes=0) {
+    const today=dayFile();
+    while(this.state.bytes+neededBytes>this.maxBytes&&this.files.length){
+      const oldest=this.files[0];
+      if(oldest===today)break;
+      try{await fs.unlink(path.join(this.directory,oldest));}
+      catch{if(this.state.error===null)this.state.error='Dataset retention delete failed';break;}
+      this.state.bytes-=this.fileBytes.get(oldest)??0;
+      this.fileBytes.delete(oldest);this.files.shift();this.state.pruned_files++;
+    }
+    if(this.state.bytes<=this.maxBytes&&this.state.paused_reason==='storage_budget'){
+      this.state.paused=false;this.state.paused_reason=null;
+      if(this.state.error==='Dataset storage budget reached; collection paused, inference unchanged')this.state.error=null;
+    }
   }
   record(kind, raw) {
     if (!this.enabled || this.closed) return;
@@ -99,14 +136,19 @@ export class Dataset {
       await this.ready;
       while(this.queue.length) {
         const lines=this.queue.splice(0,32), body=lines.join(''), bytes=Buffer.byteLength(body);
-        if(this.state.error || this.state.bytes+bytes>this.maxBytes) {
-          this.state.error ||= 'Dataset storage budget reached; collection paused, inference unchanged'; this.state.dropped+=lines.length; continue;
+        if(this.state.bytes+bytes>this.maxBytes)await this.prune(bytes);
+        if(this.state.bytes+bytes>this.maxBytes) {
+          this.pauseForBudget(); this.state.dropped+=lines.length; continue;
         }
         let handle;
         try {
-          handle=await fs.open(path.join(this.directory,`routing-${new Date().toISOString().slice(0,10)}.jsonl`),'a',0o600);
+          const file=dayFile();
+          if(!this.files.includes(file)){this.files.push(file);this.fileBytes.set(file,0);}
+          handle=await fs.open(path.join(this.directory,file),'a',0o600);
           await handle.writeFile(body); await handle.sync();
-          this.state.bytes+=bytes;this.state.written+=lines.length;this.state.last_write=Date.now();
+          this.state.bytes+=bytes;this.fileBytes.set(file,(this.fileBytes.get(file)??0)+bytes);
+          this.state.written+=lines.length;this.state.last_write=Date.now();
+          if(this.state.paused_reason==='storage_budget'){this.state.paused=false;this.state.paused_reason=null;if(this.state.error==='Dataset storage budget reached; collection paused, inference unchanged')this.state.error=null;}
           for(const line of lines){const row=JSON.parse(line);if(row.kind==='finish'){
             this.state.finished++;if(row.usage?.prompt_tokens==null||row.usage?.completion_tokens==null)this.state.missing_usage++;
             if(row.finish_reason==='length')this.state.truncated++;
@@ -119,6 +161,6 @@ export class Dataset {
       }
     })().catch(()=>{this.state.error='Dataset writer failed';}).finally(()=>{this.writing=null;if(this.queue.length)this.flush();});
   }
-  snapshot() {return {...this.state,pending:this.queue.length};}
+  snapshot() {return {...this.state,last_write_age_ms:this.state.last_write===null?null:Math.max(0,Date.now()-this.state.last_write),pending:this.queue.length};}
   async close() {this.closed=true;await this.ready;while(this.writing)await this.writing;}
 }

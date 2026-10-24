@@ -123,3 +123,14 @@ test('capacity counts configured concurrent slots and retains serial defaults',(
 test('capacity excludes quarantine even if a last readiness check remains healthy',()=>{
  assert.deepEqual(capacity({workers:[{is_healthy:true,drained:false,quarantine:{reason:'fault'},load:1,max_concurrent_requests:2}]}),{eligible:0,occupied:0,free:0,percent:null});
 });
+
+test('dataset prunes older daily files at the rolling budget and pauses visibly when today cannot fit',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'dsg-dataset-rotation-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const old=path.join(dir,'routing-2000-01-01.jsonl');await fs.writeFile(old,'x'.repeat(1100));
+  const d=new Dataset(dir,{enabled:true,maxBytes:1200});
+  d.record('decision',{request_id:'abc',node:'one',candidates:[]});await d.close();
+  assert.equal(d.snapshot().pruned_files,1);await assert.rejects(fs.stat(old),/ENOENT/);
+  const today=path.join(dir,`routing-${new Date().toISOString().slice(0,10)}.jsonl`);const before=await fs.readFile(today,'utf8');
+  const tight=new Dataset(dir,{enabled:true,maxBytes:1});tight.record('finish',{request_id:'abc',node:'one'});await tight.close();
+  const snapshot=tight.snapshot();assert.equal(snapshot.paused,true);assert.equal(snapshot.paused_reason,'storage_budget');assert.match(snapshot.error,/budget/);assert.equal(await fs.readFile(today,'utf8'),before);
+});

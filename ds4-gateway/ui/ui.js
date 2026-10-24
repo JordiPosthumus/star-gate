@@ -558,16 +558,21 @@ function renderRoutingMath(s,now){
   const mode=rt.mode==='active'?'active':rt.enabled?'observation only':'off';
   status.textContent=`Placement is ${esc(g?.placement_policy??'time-based routing')} · ${mode}${Number.isFinite(rt.errors)&&rt.errors>0?` · ${fmt(rt.errors)} internal error${rt.errors===1?'':'s'}`:''}.`;
 
-  // 1. Placement: the rule v2 actually applies, not the legacy margin rule.
+  // 1. Placement: describe the rule that is actually deciding. v2 is gated by
+  // routing_time_enabled, so routing_v2_enabled alone can leave it inert.
   const fit=rt.fit;
   const fitLine=fit&&Number.isFinite(fit.mu)
     ?`Fitted output length: mean ${num(fit.mu)} tokens · sigma ${num(fit.sigma)} · ${fmt(fit.sampleCount)} completed samples`
     :'Fitted output length: not enough completed samples yet';
+  const measuredDecisions=v2?.decisions_enabled===true;
+  const placementRule=measuredDecisions
+    ?`Every queued request is priced on every eligible lane: <b>predicted finish = prompt ÷ prefill speed + expected output ÷ decode speed</b>, with the solo blend standing in where a phase class is not trusted yet. The warm home keeps the request unless another lane finishes it sooner by more than the cost of re-prefilling the conversation there; an armed unmeasured lane earns one bounded probe.`
+    :`Placement is <b>${esc(g?.placement_policy??'live_load_v1')}</b>. Eligible workers are ranked by free capacity, then by current active + queued work per slot, then rotated so two equally loaded servers alternate instead of one keeping every keyless request. Durable conversations keep their home worker. Measured-speed (v2) decisions are disabled in this run, so the finish estimate below is not steering placement.`;
   $('lb-parameters').innerHTML=panel('Placement — the rule the router obeys now',
-    `<p class="routing-math-rule">Every queued request is priced on every eligible lane: <b>predicted finish = prompt ÷ prefill speed + expected output ÷ decode speed</b>, with the solo blend standing in where a phase class is not trusted yet. The warm home keeps the request unless another lane finishes it sooner by more than the cost of re-prefilling the conversation there; an armed unmeasured lane earns one bounded probe.</p>
+    `<p class="routing-math-rule">${placementRule}</p>
 <p class="routing-math-line">Placement <b>${esc(g?.placement_policy??'—')}</b>${g?.capacity_basis?` · capacity basis <b>${esc(g.capacity_basis)}</b>`:''}${v2&&Number.isFinite(v2.hysteresis_seconds)?` · stickiness margin ${fmt(v2.hysteresis_seconds)}s`:''}${v2&&Number.isFinite(v2.sample_ttl_seconds)?` · samples expire after ${fmt(v2.sample_ttl_seconds)}s`:''}</p>
 <ul class="routing-math-counters">${[
-      stat('Placement',g?.placement_policy??'—','completion_time_v2: the measured-speed planner below makes every placement decision.'),
+      stat('Placement',g?.placement_policy??'—',measuredDecisions?'completion_time_v2: the measured-speed planner below makes every placement decision.':'live_load_v1: capacity, then current load, then fair rotation.'),
       stat('Decisions',v2?.decisions_enabled?'enabled':'disabled','Whether the planner may move queued work, not only score it.'),
       stat('Stickiness margin',v2&&Number.isFinite(v2.hysteresis_seconds)?`${fmt(v2.hysteresis_seconds)}s`:'—','Minimum extra predicted saving a move must promise beyond the re-prefill cost.'),
       stat('Fleet output median',v2&&Number.isFinite(v2.fleet_output_median_tokens)?`${fmt(Math.round(v2.fleet_output_median_tokens))} tok`:'—','Expected output length used to weight decode time when pricing a request.'),
@@ -1026,7 +1031,7 @@ let requestEvents=[],requestFilter='all';
 function renderRequests(events) {
   const recent=events.filter(e=>e.event==='request_finished').reverse();
   const rows=recent.filter(e=>requestFilter==='problems'?!['complete','vision_guidance'].includes(e.outcome):requestFilter==='slow'?e.elapsed_ms>=300000||e.queue_ms>=60000:true).slice(0,12);
-  $('requests').innerHTML = rows.length ? rows.map(e => `<tr><td>${e.time ? clock(e.time) : '—'}</td><td>${esc(e.node)}</td><td class="${e.outcome === 'complete' ? 'success' : e.outcome === 'vision_guidance' ? 'protected' : e.outcome === 'client_cancelled' ? 'cancelled' : 'failure'}">${esc(e.outcome?.replaceAll('_',' ') || 'unknown')}</td><td>${fmt(e.elapsed_ms / 1000)}s</td><td>${fmt(e.queue_ms)}ms</td><td>${fmt(e.usage?.cached_tokens)} / ${fmt(e.usage?.prompt_tokens)}</td><td>${fmt(e.usage?.completion_tokens)}</td><td class="mono" title="${esc(e.request_id)}">${esc(e.request_id?.slice(0,8))}</td></tr>`).join('') : `<tr><td colspan="8" class="muted">No ${requestFilter==='all'?'request completions in the observed log tail':requestFilter} requests match the current filter.</td></tr>`;
+  $('requests').innerHTML = rows.length ? rows.map(e => `<tr><td>${e.time ? clock(e.time) : '—'}</td><td>${esc(e.node)}</td><td class="${e.outcome === 'complete' ? 'success' : e.outcome === 'vision_guidance' ? 'protected' : e.outcome === 'client_cancelled' ? 'cancelled' : 'failure'}">${esc(e.outcome?.replaceAll('_',' ') || 'unknown')}</td><td>${fmt(e.elapsed_ms / 1000)}s</td><td>${fmt(e.queue_ms)}ms</td><td>${fmt(e.usage?.cached_tokens)} / ${fmt(e.usage?.prompt_tokens)}</td><td>${fmt(e.usage?.completion_tokens)}</td><td class="mono" title="${esc(e.request_id)}">${esc(e.request_id?.slice(0,8))}</td></tr>`).join('') : `<tr><td colspan="8" class="muted">No requests match the current filter${requestFilter==='all'?' in the observed log tail':''}.</td></tr>`;
 }
 function configurationRows(row){
   const fields=[['Runtime','runtime.name'],['Runtime version','runtime.version'],['Build','runtime.build'],['Model','model.name'],['Quantization','model.quantization'],

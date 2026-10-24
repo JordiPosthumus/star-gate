@@ -56,6 +56,20 @@ import {JsonUsageObserver} from './json-usage.mjs';
 // completed request clears the streak.
 const QUARANTINE_FAILURE_THRESHOLD = 20;
 
+// Attribution is deliberately coarse: a bounded class, never a raw header.
+// DSH's live llm-pi-ai route does not send a unique client header, so
+// User-Agent is the only signal available without changing the client.
+function clientLabel(headers) {
+  const explicit=String(headers['x-dsg-client']??'').toLowerCase();
+  if(/^[a-z][a-z0-9_-]{0,23}$/.test(explicit))return explicit;
+  const ua=String(headers['user-agent']??'').toLowerCase();
+  if(ua.includes('deepseek')||ua.includes('dsh'))return 'dsh';
+  if(ua.includes('hermes'))return 'hermes';
+  if(ua.includes('pi-ai')||ua.includes('pi_client'))return 'pi';
+  if(!ua)return 'unknown';
+  return 'other';
+}
+
 // Transport failures are NOT engine evidence and must never advance the
 // quarantine counter. A dead ssh tunnel and a dying engine produce identical
 // request outcomes (ECONNRESET/EPIPE) from identical call sites, so the outcome
@@ -360,6 +374,15 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   if(!Number.isSafeInteger(conversationTurnIdleMs)||conversationTurnIdleMs<0||conversationTurnIdleMs>2147483647)throw new Error('conversation_turn_idle_ms must be a whole millisecond count from 0 to 2147483647');
   if(config.routing_time_enabled!==undefined&&typeof config.routing_time_enabled!=='boolean')throw new Error('routing_time_enabled must be boolean');
   const timeRouting=config.routing_time_enabled===true;
+  // Bounded clocks for work the gateway owns. These are intentionally shorter
+  // than the old 100-hour request timer: a stuck stream must release its slot.
+  const firstByteTimeoutMs=config.first_byte_timeout_ms??900000;
+  const streamIdleTimeoutMs=config.stream_idle_timeout_ms??1800000;
+  const bodyReadTimeoutMs=config.body_read_timeout_ms??300000;
+  const shutdownDrainMs=config.shutdown_drain_ms??300000;
+  const maxInferenceBodyBytes=config.max_inference_body_bytes??32*1024*1024;
+  for(const [name,value,min,max] of [['first_byte_timeout_ms',firstByteTimeoutMs,1,86400000],['stream_idle_timeout_ms',streamIdleTimeoutMs,1,86400000],['body_read_timeout_ms',bodyReadTimeoutMs,1,86400000],['shutdown_drain_ms',shutdownDrainMs,1,86400000],['max_inference_body_bytes',maxInferenceBodyBytes,1,256*1024*1024]])
+    if(!Number.isSafeInteger(value)||value<min||value>max)throw new Error(`${name} must be a whole number from ${min} to ${max}`);
   const configuredFastWorkers=config.routing_fast_workers??[];
   // Legacy-planner-only input: under routing_v2_enabled the measured ranking
   // replaces the hand-typed fast list, and this setting is silently inert.
@@ -376,7 +399,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   // Like registered workers, an explicit UI setting survives process restarts.
   const contextLimit = () => store.data.pool_context_length ?? config.context_length;
   const requiredContext = node => node.route_only ? node.context_length : contextLimit();
-  const makeNode = n => ({ ...n, drained: store.data.drained?.[n.id] === true, archived: store.data.archived?.[n.id] === true, quarantine:store.data.quarantined?.[n.id] ?? null, inferenceFailures:0, transportFailures:0, healthy: false, failures: 0, slots: [{}], get active(){return oldestActive(this);}, queue: [], completed: 0, failed: 0, protected:0, observationLimited:0, probing: false, healthProbeDeferred:0,
+  const makeNode = n => ({ ...n, drained: store.data.drained?.[n.id] === true, archived: store.data.archived?.[n.id] === true, quarantine:store.data.quarantined?.[n.id] ?? null, inferenceFailures:0, transportFailures:0, healthy: false, failures: 0, slots: [{}], get active(){return oldestActive(this);}, queue: [], placementSeq: 0, completed: 0, failed: 0, protected:0, observationLimited:0, probing: false, healthProbeDeferred:0,
     managementPath:n.ssh?{transport:'ssh_tunnel',state:'pending',reason:null,attempts:0,route_count:sshTargets(n).length,changed_at:new Date().toISOString(),last_verified_at:null}:{transport:'local',state:'local',reason:null,attempts:0,route_count:0,changed_at:new Date().toISOString(),last_verified_at:null} });
   let definitions;
   try {
@@ -394,7 +417,23 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   let profiles;try{profiles=servingProfiles(config.serving_profiles,definitions,registryOptions);}catch(e){store.close();throw e;}
   const nodes = definitions.map(makeNode);
   let routes;try{routes=modelRoutes(config.model_routes,definitions,registryOptions);}catch(e){store.close();throw e;}
-  const dataset = new Dataset(path.join(path.dirname(config.state_file),'requests'),{enabled:config.dataset_enabled===true});
+  // State and config can disagree after a restore. Surface the disagreement at
+  // boot instead of letting the saved value silently win for another day.
+  const configuredNodeIds=initial.map(worker=>worker.id).sort();
+  const savedNodeIds=store.data.workers===undefined?null:definitions.map(worker=>worker.id).sort();
+  if(savedNodeIds&&JSON.stringify(configuredNodeIds)!==JSON.stringify(savedNodeIds))
+    log('config_divergence',{field:'worker_catalogue',source:'saved_workers_wins',config_count:configuredNodeIds.length,saved_count:savedNodeIds.length,config_only:configuredNodeIds.filter(id=>!savedNodeIds.includes(id)),saved_only:savedNodeIds.filter(id=>!configuredNodeIds.includes(id))});
+  if(store.data.pool_context_length!==undefined&&store.data.pool_context_length!==config.context_length)
+    log('config_divergence',{field:'pool_context_length',source:'saved_state_wins',saved:store.data.pool_context_length,config:config.context_length,workers:definitions.map(worker=>({id:worker.id,context:worker.context_length??null}))});
+  if(store.data.queue_timeout_ms!==undefined&&store.data.queue_timeout_ms!==configuredQueueTimeout)
+    log('config_divergence',{field:'queue_timeout_ms',source:'saved_state_wins',saved:store.data.queue_timeout_ms,config:configuredQueueTimeout});
+  if(store.data.queue_timeout_ms===undefined&&config.queue_timeout_ms===undefined)
+    log('config_divergence',{field:'queue_timeout_ms',source:'library_default',value:configuredQueueTimeout,note:'no queue allowance configured; set one to avoid the long default'});
+  if(store.data.conversation_turns!==undefined&&store.data.conversation_turns!==configuredConversationTurns)
+    log('config_divergence',{field:'conversation_turns',source:'saved_state_wins',saved:store.data.conversation_turns,config:configuredConversationTurns});
+  const deadRoutes=[...(routes??new Map())].filter(([,members])=>![...members].some(id=>{const node=nodes.find(n=>n.id===id);return node&&!node.drained&&!node.removed;})).map(([name])=>name);
+  if(deadRoutes.length)log('config_divergence',{field:'model_routes',source:'no_live_member',routes:deadRoutes});
+  const dataset = new Dataset(path.join(path.dirname(config.state_file),'requests'),{enabled:config.dataset_enabled===true,maxBytes:Number.isSafeInteger(config.dataset_max_bytes)&&config.dataset_max_bytes>0?config.dataset_max_bytes:1024**3});
   const shadow = new RoutingShadow({enabled:config.routing_shadow_enabled===true && config.dataset_enabled===true});
   const routingObservations=new RoutingObservations({enabled:timeRouting||config.routing_time_observe===true,mode:timeRouting?'active':'observation_only',
     filename:path.join(path.dirname(config.state_file),'routing-estimates.json')});
@@ -494,6 +533,11 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   // with backpressure; no prompt spool and no optimistic 200/SSE response.
   const waiting=[];
   let sequence=0;
+  // Fair-rotation cursor for equally loaded workers. This is live placement
+  // state, not durable history: a node that has not been chosen recently sorts
+  // first on a tie, so two idle equal-capacity workers alternate instead of one
+  // keeping every keyless request forever.
+  let placementSequence=0;
   const relocation={completed:0,rejected:0,last:null};
   // This may influence only genuinely new/unaffined work, where no established
   // cache home exists. It still abstains unless every tied worker has fresh
@@ -659,7 +703,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const mediaSetup=mediaJobs?createMediaSetup(serviceConfig,store,{directory:path.join(path.dirname(config.state_file),'media-setup'),workers:()=>nodes.map(definition),binding:(id,c)=>{const n=nodes.find(n=>n.id===id);return !!n&&recovery.binding(n,c);},isEnabled:()=>!draining&&capabilityStatus().media,isInspectionEnabled:()=>capabilityStatus().inspection,isAllowed:mediaHosts.allowed}):null;
   const rebalanceEnabled=()=>capabilityStatus().rebalance;
   const allocationStatus=slot=>slot.turnAllocation?{turns_used:slot.turnAllocation.used,remaining:Math.max(0,conversationTurns()-slot.turnAllocation.used),waiting_for_next_turn:!slot.active&&slot.turnAllocation.until>performance.now(),idle_remaining_ms:Math.max(0,Math.ceil(slot.turnAllocation.until-performance.now()))}:null;
-  const stats = () => ({ version: 1, genie_capabilities:capabilityStatus(), genie_thinking:genieThinking(), serving_profiles:profiles, conversation_turns:conversationTurns(),conversation_turn_idle_ms:conversationTurnIdleMs, model_routes:routes?Object.fromEntries([...routes].map(([name,workers])=>[name,[...workers]])):null, agent_api_version:1, maintenance_lock_version:1,client_watch_version:1,client_watch:clientWatch.snapshot(), pi_client_version:1,pi_client:piClientForDisplay(piClientReports.snapshot()), model: config.model, context_length: contextLimit(), queue_timeout_ms:queueTimeoutMs(), request_timeout_ms:config.request_timeout_ms??360000000, direct_reserve:{enabled:directReserveEnabled(),release_ms:directReserveMs(),reserved:nodes.filter(n=>directReserved(n)).map(n=>n.id)},kv_gate_control:true, draining,startup:{...startup}, dataset:dataset.snapshot(), routing_shadow:shadow.snapshot(),routing_metrics:routingTelemetry?nodes.map(node=>{const metrics=routingTelemetry.snapshot(node.id);if(!metrics)return {id:node.id,url:node.url,metrics:null};const {request_rows,...display}=metrics;return {id:node.id,url:node.url,metrics:display};}):null,routing_time:{...routingObservations.snapshot(),margin_seconds:routingMargin()},routing_v2:{...laneSpeeds.status(nodes.map(n=>n.id)),decisions_enabled:routingV2Enabled,shadow:routingV2Shadow,last:routingV2Last},recovery:{...recovery.status(),pair_enrollment:pairEnrollment.status(),omlx_enrollment:omlxEnrollment.status()},protections:visionProtection.status(),
+  const stats = () => ({ version: 1, genie_capabilities:capabilityStatus(), genie_thinking:genieThinking(), serving_profiles:profiles, conversation_turns:conversationTurns(),conversation_turn_idle_ms:conversationTurnIdleMs, model_routes:routes?Object.fromEntries([...routes].map(([name,workers])=>[name,[...workers]])):null, agent_api_version:1, maintenance_lock_version:1,client_watch_version:1,client_watch:clientWatch.snapshot(), pi_client_version:1,pi_client:piClientForDisplay(piClientReports.snapshot()), model: config.model, context_length: contextLimit(), queue_timeout_ms:queueTimeoutMs(), request_timeout_ms:config.request_timeout_ms??14400000, direct_reserve:{enabled:directReserveEnabled(),release_ms:directReserveMs(),reserved:nodes.filter(n=>directReserved(n)).map(n=>n.id)},kv_gate_control:true, draining,startup:{...startup}, dataset:dataset.snapshot(), routing_shadow:shadow.snapshot(),routing_metrics:routingTelemetry?nodes.map(node=>{const metrics=routingTelemetry.snapshot(node.id);if(!metrics)return {id:node.id,url:node.url,metrics:null};const {request_rows,...display}=metrics;return {id:node.id,url:node.url,metrics:display};}):null,routing_time:{...routingObservations.snapshot(),margin_seconds:routingMargin()},routing_v2:{...laneSpeeds.status(nodes.map(n=>n.id)),decisions_enabled:routingV2Enabled,shadow:routingV2Shadow,last:routingV2Last},recovery:{...recovery.status(),pair_enrollment:pairEnrollment.status(),omlx_enrollment:omlxEnrollment.status()},protections:visionProtection.status(),
     genie_admission_version:1,genie_flexible_assignment:true,placement_policy:timeRouting?(routingV2Enabled?'completion_time_v2':'completion_time_v1'):'live_load_v1',capacity_basis:'configured_gateway_admissions',continuity:{schema:1,recent_rejections:rejections.slice(0,20),safe_retry_contract:true,queued_relocation:true,automatic_relocation:true,automatic_relocation_scope:automaticRelocationScope,automatic_affinity_rebalance_min_wait_ms:automaticAffinityWait,patient_wait:true,
       relocation:{completed:relocation.completed,rejected:relocation.rejected,offers:relocationOffers().length,genie_enabled:rebalanceEnabled(),genie_offers:genieRelocationOffers(),diagnostics:relocationDiagnostics(),last:relocation.last},
       waiting:waiting.length,oldest_wait_seconds:waiting.length?Math.max(0,(performance.now()-oldestQueued(waiting).createdMono)/1000):null,
@@ -673,7 +717,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       max_concurrent_requests:requestCapacity(n),execution_capacity:routingCapacity(n),
       turn_allocation:requestCapacity(n)===1?allocationStatus(n.slots[0]):null,
       turn_allocations:n.slots.map(allocationStatus).filter(Boolean),
-      queued: n.queue.length, recovery_waiting:parkedFor(n).length, assigned_sessions: store.count(n.id), completed: n.completed, failed: n.failed, protected:n.protected, observation_limited:n.observationLimited,
+      queued: n.queue.length, recovery_waiting:parkedFor(n).length, assigned_sessions: store.count(n.id), completed: n.completed, failed: n.failed, protected:n.protected, observation_limited:n.observationLimited, usage_missing_cache:n.usageMissingCache??0,
       oldest_queue_seconds:n.queue.length?Math.max(0,(performance.now()-oldestQueued(n.queue).createdMono)/1000):null,
       oldest_queue_remaining_seconds:n.queue.length?Math.max(0,(oldestQueued(n.queue).queueTimeoutMs-(performance.now()-oldestQueued(n.queue).createdMono))/1000):null,
       active_seconds: n.active ? Math.round((Date.now() - n.active.dispatched) / 1000) : 0,
@@ -1020,9 +1064,14 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     // Direct-reserve is soft: a worker in active owner use is deprioritized, not
     // excluded. If every eligible worker is reserved, the pool still serves.
     const preferred=eligible.filter(n=>!directReserved(n));
+    // Current load comes first. On a tie, rotate: the worker least recently
+    // chosen for an admission sorts first. Lifetime session counts are only a
+    // last-resort tiebreak before the stable id order; they used to decide the
+    // tie directly, which pinned keyless traffic to one worker for days.
     return (preferred.length?preferred:eligible).sort((a, b) =>
       Number(!hasCapacity(a))-Number(!hasCapacity(b)) ||
       (activeCount(a)+a.queue.length)/requestCapacity(a)-(activeCount(b)+b.queue.length)/requestCapacity(b) ||
+      (a.placementSeq??0) - (b.placementSeq??0) ||
       store.count(a.id) - store.count(b.id) || a.id.localeCompare(b.id))[0];
   }
   // A worker whose engine reports active work while the gate has no dispatched
@@ -1067,13 +1116,20 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     detach(job);
     // Previously admitted work keeps its home. No cache migration or replay.
     if(node)job.fixedHome=node;
+    const firstWait=job.waitLogged!==true||job.waitReason!==reason;
     job.node=null;job.waitReason=reason;
     if(shuttingDown){reject(job.req,job.res,503,'draining','Gateway is stopping; the recovery-waiting request was not dispatched.',{...job,node:job.fixedHome,reason:'gateway_draining'});job.cleanup();return;}
     waiting.push(job);waiting.sort((a,b)=>a.sequence-b.sequence);
     clientWatch.observeRequest(job.watchId,job.id,'queued');
     heartbeat(job);
-    log('request_waiting',{request_id:job.id,node:job.fixedHome?.id??null,reason,dispatch_state:'not_dispatched'});
-    dataset.record('waiting',{request_id:job.id,node:job.fixedHome?.id??null,reason,total_ms:performance.now()-job.createdMono});
+    // park() is re-entered on every pump. One row per wait episode/reason
+    // change keeps the queue evidence readable and stops the O(waits) log cost
+    // exactly when the queue is deepest.
+    if(firstWait){
+      log('request_waiting',{request_id:job.id,node:job.fixedHome?.id??null,reason,dispatch_state:'not_dispatched'});
+      dataset.record('waiting',{request_id:job.id,node:job.fixedHome?.id??null,reason,total_ms:performance.now()-job.createdMono});
+      job.waitLogged=true;
+    }
   }
   const cannotFitMessage=decision=>
     `This request needs ${decision.needed_tokens} tokens of KV but the worker pool holds ${decision.pool_tokens}; it cannot be served at any point.`;
@@ -1133,12 +1189,13 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     }
     detach(job);job.node=node;
     if(!job.recordedDecision){
+      node.placementSeq=++placementSequence;
       dataset.record('decision',{request_id:job.id,call_id:job.callId,node:node.id,session:job.key,affinity:job.affinity,context_length:contextLimit(),candidates,
         traffic_class:job.trafficClass,client_metadata:job.admissionMetadata,admission_wait_ms:performance.now()-job.createdMono});
       job.recordedDecision=true;job.admissionMetadata=null;
     }
     if(job.waitReason)log('request_wait_resumed',{request_id:job.id,node:node.id,wait_ms:performance.now()-job.createdMono});
-    job.waitReason=null;
+    job.waitReason=null;job.waitLogged=false;
     node.queue.push(job);node.queue.sort((a,b)=>a.sequence-b.sequence);
     clientWatch.observeRequest(job.watchId,job.id,'queued');
     evaluateShadow(node,job,wasAdmitted?'worker_free':'admission');evaluateRoutingTime(node,job,'admission');
@@ -1168,8 +1225,21 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       const home=job.key&&store.get(job.key),outstanding=sessionWork(nodes,job.key);
       let node=job.fixedHome??(home&&nodes.find(n=>n.id===home.node));
       if(job.fixedHome){
-        if(node.removed||!node.healthy||node.drained||node.quarantine||node.recovering){job.waitReason=unavailableReason(node);continue;}
-        if(outstanding&&outstanding.node!==node){job.waitReason=outstanding.reason;continue;}
+        const fixed=job.fixedHome;
+        const releasable=!job.key||fixed.removed;
+        if(fixed.removed||!fixed.healthy||fixed.drained||fixed.quarantine||fixed.recovering){
+          // A pinned admission gate must not strand an unaffined request on a
+          // home that failed while it waited. Keyed conversations retain their
+          // home: same-session ordering across quarantine/manual pause is a
+          // deliberate contract, and moving them would defeat cache locality.
+          if(!releasable){job.waitReason=unavailableReason(fixed);continue;}
+          job.fixedHome=null;
+          log('request_wait_home_released',{request_id:job.id,node:fixed.id,reason:unavailableReason(fixed)});
+          if(outstanding){job.waitReason=outstanding.reason;continue;}
+          node=pick(fixed.id,job.modelRoute);
+          if(!node){job.waitReason='no_ready_worker';continue;}
+          job.affinity='reassigned';
+        } else if(outstanding&&outstanding.node!==fixed){job.waitReason=outstanding.reason;continue;}
       }else{
         if(node&&(!allowsWorker(job.modelRoute,node)||!node.healthy||node.drained||node.quarantine||node.recovering)){
           if(outstanding){job.waitReason=outstanding.reason;continue;}
@@ -1185,7 +1255,13 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         // Already-accepted waiting work can occupy the newly free active slot;
         // it need not wait for a lower-priority queued request to consume it.
         // Admission immediately dispatches this job, so queue capacity is retained.
-        if(!takesFreeSlot){job.waitReason='queue_full';continue;}
+        if(!takesFreeSlot){
+          const alternative=!job.key?pick(node.id,job.modelRoute):null;
+          if(alternative&&hasCapacity(alternative)){
+            log('request_wait_home_released',{request_id:job.id,node:node.id,reason:'queue_bound',destination:alternative.id});
+            job.fixedHome=null;node=alternative;job.affinity='reassigned';
+          } else {job.waitReason='queue_full';continue;}
+        }
       }
       admit(job,node);
     }
@@ -1471,7 +1547,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
           if(++node.inferenceFailures>=QUARANTINE_FAILURE_THRESHOLD)quarantine(node,'repeated_inference_failures',job.id);
         }
       } else if(outcome==='complete'){node.inferenceFailures=0;node.transportFailures=0;node.lastFailureClass='complete';}
-      clearTimeout(job.deadline);
+      clearTimeout(job.deadline);clearTimeout(job.firstByteTimer);clearTimeout(job.streamIdleTimer);
       requestBody.off('data', observeBody);requestBody.off('end',bodyEnded);req.off('aborted',bodyAborted);requestBody.off('error',bodyAborted);job.thinking.dispose();
       captureChunks=[];finishCapture(null);
       node.lastThinking = job.thinking.result; node.lastFinishedAt = new Date().toISOString();
@@ -1486,10 +1562,14 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         else if(!['vision_guidance','client_cancelled'].includes(outcome))visionProtection.record('failed',{reason:'normalized_retry_failed',node:node.id});
       }
       log('request_finished', { request_id: job.id, node: node.id, session: job.key?.slice(0, 12), outcome,
+        route:job.route, client:job.client, http_status:clientStatus??response?.statusCode??null,
+        priority:job.priority, traffic_class:job.trafficClass,
+        cache_state:Number.isSafeInteger(observer.usage?.cached_tokens)?(observer.usage.cached_tokens>0?'hit':'miss'):'unknown',
         queue_ms: job.dispatched - job.created, elapsed_ms: Date.now() - job.dispatched,
         usage: observer.usage, sse_done: observer.done, stream_end:streamEnd, requested_thinking: job.thinking.result, detail });
       dataset.record('finish',{request_id:job.id,node:node.id,outcome,queue_ms:job.dispatchedMono-job.createdMono,
-        route:req.url,response_format:responseFormat,http_status:clientStatus??response?.statusCode,usage_observation:usageObservation,request_stream:job.requestStream,requested_usage:job.requestedUsage,traffic_class:job.trafficClass,
+        route:job.route,client:job.client,cache_state:Number.isSafeInteger(observer.usage?.cached_tokens)?(observer.usage.cached_tokens>0?'hit':'miss'):'unknown',
+        response_format:responseFormat,http_status:clientStatus??response?.statusCode,usage_observation:usageObservation,request_stream:job.requestStream,requested_usage:job.requestedUsage,traffic_class:job.trafficClass,
         service_ms:performance.now()-job.dispatchedMono,total_ms:performance.now()-job.createdMono,first_body_byte_ms:firstBodyByte,
         request_bytes:requestBytes,usage:observer.usage,finish_reason:observer.finish_reason,stream_end:streamEnd,requested_thinking:job.thinking.result,
         generation:jsonMetadata?.generation??(responseFormat==='sse'&&!responseEncoded?{thinking_characters:observer.thinkingCharacters,answer_characters:observer.answerCharacters,tool_characters:observer.toolCharacters,output_present:observer.outputPresent,observation_complete:observer.shapeComplete&&!observer.limited&&!observer.reasonEofAmbiguous&&observer.singleChoiceFinish,first_semantic_ms:observer.firstSemanticAt===null?null:observer.firstSemanticAt-job.dispatchedMono}:null)});
@@ -1508,11 +1588,25 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       // were dragging lanes toward "broken" at full EWMA weight.
       if(outcome==='complete'&&Number.isSafeInteger(observer.usage?.prompt_tokens)&&Number.isSafeInteger(observer.usage?.completion_tokens)
         &&observer.usage.prompt_tokens+observer.usage.completion_tokens>0){
-        const cached=Math.min(Number.isSafeInteger(observer.usage.cached_tokens)?observer.usage.cached_tokens:0,observer.usage.prompt_tokens);
+        // A missing cache field is missing evidence, not a 0% cache hit. Booking
+        // it as compute poisoned the lane speed table for ~82 h; skip the sample
+        // and count the omission so it is visible instead of silently averaged.
+        const cached=Number.isSafeInteger(observer.usage.cached_tokens)?Math.min(observer.usage.cached_tokens,observer.usage.prompt_tokens):null;
         const completionTokens=observer.usage.completion_tokens;
-        laneSpeeds.record({worker:routingWorker(node),tokens:Math.max(0,observer.usage.prompt_tokens-cached)+completionTokens,
-          promptTokens:observer.usage.prompt_tokens,outputTokens:completionTokens,seconds:(performance.now()-job.dispatchedMono)/1000,
-          concurrency:Math.max(job.startConcurrency??1,activeCount(node))});
+        if(cached===null){
+          node.usageMissingCache=(node.usageMissingCache??0)+1;
+          // Keep the lane fresh with the one honest number left: completion
+          // tokens over the gateway stopwatch. The sampler records it as decode
+          // evidence only, never as a blended compute rate.
+          if(completionTokens>0)laneSpeeds.record({worker:routingWorker(node),tokens:completionTokens,
+            promptTokens:null,outputTokens:completionTokens,seconds:(performance.now()-job.dispatchedMono)/1000,
+            concurrency:Math.max(job.startConcurrency??1,activeCount(node)),cacheKnown:false});
+        }
+        else {
+          laneSpeeds.record({worker:routingWorker(node),tokens:Math.max(0,observer.usage.prompt_tokens-cached)+completionTokens,
+            promptTokens:observer.usage.prompt_tokens,outputTokens:completionTokens,seconds:(performance.now()-job.dispatchedMono)/1000,
+            concurrency:Math.max(job.startConcurrency??1,activeCount(node))});
+        }
       }
       job.cleanup();
       job.upstream=null;job.upstreamResponse=null;
@@ -1528,6 +1622,18 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     // by every compliant client, visible in raw logs) followed by a normal
     // finish chunk and [DONE]. The client sees a clean stop, not a torn stream,
     // and the reason is recorded on the turn for the Fleet and Evidence views.
+    // A stalled upstream is not an engine verdict: it may be a silent prefill,
+    // a dead tunnel, or an abandoned stream. Abort both halves, type the
+    // outcome, and release the slot; never replay an ambiguous request.
+    const stall=(reason)=>{
+      if(settled||job.stalled)return;
+      job.stalled=true;
+      const upstream=job.upstream,upstreamResponse=job.upstreamResponse;
+      if(!res.headersSent){clientStatus=504;error(res,504,'upstream_stalled',`Upstream stalled (${reason})`);}
+      finish('upstream_stalled',reason);
+      upstream?.destroy();upstreamResponse?.destroy();
+      if(res.headersSent&&!res.writableEnded)res.destroy();
+    };
     const stopReasoningLoop=loop=>{
       if(settled||res.destroyed||res.headersSent===false)return;
       const reason=`reasoning_loop_${loop.kind}`;
@@ -1569,8 +1675,10 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       faults=responseEncoded?null:new GenerationFaultObserver(isSSE);
     };
     const acceptResponseChunk=(up,chunk,isSSE)=>{
-      if(firstBodyByte===null)firstBodyByte=performance.now()-job.dispatchedMono;
+      if(firstBodyByte===null){clearTimeout(job.firstByteTimer);job.firstByteTimer=null;firstBodyByte=performance.now()-job.dispatchedMono;}
       job.lastUpstreamByteMono=performance.now();
+      clearTimeout(job.streamIdleTimer);
+      job.streamIdleTimer=setTimeout(()=>stall('stream_idle_timeout'),streamIdleTimeoutMs);job.streamIdleTimer.unref?.();
       if(jsonUsage)jsonUsage.accept(chunk);
       if(isSSE||up.statusCode>=400)faults?.accept(chunk);
       if(isSSE&&!responseEncoded)observer.accept(chunk);
@@ -1727,7 +1835,8 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       if(replacement!=null)upstream.end(replacement);
       return upstream;
     };
-    job.deadline = setTimeout(() => { job.upstream?.destroy(Object.assign(new Error('100-hour request deadline'), { code: 'REQUEST_DEADLINE' })); }, config.request_timeout_ms ?? 360000000);
+    job.deadline = setTimeout(() => { job.upstream?.destroy(Object.assign(new Error('request deadline'), { code: 'REQUEST_DEADLINE' })); }, config.request_timeout_ms ?? 14400000);
+    job.firstByteTimer=setTimeout(()=>stall('first_body_byte_timeout'),firstByteTimeoutMs);job.firstByteTimer.unref?.();
     log('request_dispatched', { request_id: job.id, node: node.id, session: job.key?.slice(0, 12), affinity: job.affinity, queue_ms: job.dispatched - job.created });
     node.lastGateActivityAt = Date.now();
     dataset.record('dispatch',{request_id:job.id,node:node.id,queue_ms:job.dispatchedMono-job.createdMono});
@@ -1806,7 +1915,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   }
 
   const server = http.createServer((req, res) => {
-    if (!requestAuthorized(config,req)) { req.resume(); return error(res, 401, 'unauthorized', 'Bearer API key required'); }
+    if (!requestAuthorized(config,req)) { log('request_unauthorized',{peer:req.socket?.remoteAddress??null,route:String(req.url??'').slice(0,120),client:clientLabel(req.headers)}); req.resume(); return error(res, 401, 'unauthorized', 'Bearer API key required'); }
     if(handleMediaRequest(req,res,{jobs:mediaJobs,accepting:!draining}))return;
     // Reject absolute URLs and encoded/normalized alternate routes; no admin forwarding.
     const discovery = req.method === 'GET' && /^\/v1\/models(?:\?[^#]*)?$/.test(req.url);
@@ -1856,6 +1965,8 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       return;
     }
     if (!accepted.has(route)) { req.resume(); return error(res, 404, 'unsupported_route', 'Endpoint is not on the inference allowlist'); }
+    const declaredBytes=Number(req.headers['content-length']);
+    if(Number.isFinite(declaredBytes)&&declaredBytes>maxInferenceBodyBytes){req.resume();return error(res,413,'request_too_large',`Inference body exceeds ${maxInferenceBodyBytes} bytes`);}
     let priority;try{priority=requestPriority(req.headers[PRIORITY_HEADER]);}catch(e){req.resume();return error(res,400,'invalid_priority',e.message);}
     const geniePriority=isGenieRequest(config,req.headers);
     const admissionMetadata=clientMetadata(req.headers[CLIENT_METADATA_HEADER]);
@@ -1926,7 +2037,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       if(key||waitReason||!node||!hasCapacity(node)||node.queue.length||parkedFor(node).length||node.quarantine||node.recovering||node.removed)return reject(req,res,503,'no_healthy_workers','No compatible worker is immediately free for this advisory review',{id:requestId,callId,key,reason:'no_ready_worker'});
     }
     if ((node&&node.queue.length+parkedFor(node).length>=queueBound())||(!node&&waiting.length>=waitingBound()))return reject(req,res,429,'queue_full','DSG waiting capacity is full; request was not dispatched. Wait for capacity or use the patient client adapter.',{id:requestId,callId,key,node,reason:'queue_full'});
-    const job = { req, res, key, affinity, id:requestId,callId,watchId, sequence:sequence++,admissionMetadata,created: Date.now(), createdMono:performance.now(), cancelled: false,queueTimeoutMs:queueTimeoutMs(),
+    const job = { req, res, key, affinity, id:requestId,callId,watchId, sequence:sequence++,admissionMetadata,route:req.url.split('?')[0],client:clientLabel(req.headers),created: Date.now(), createdMono:performance.now(), cancelled: false,queueTimeoutMs:queueTimeoutMs(),
       trafficClass,geniePriority,genieFlexible,modelRoute,priority,
       promptTokensEstimate:promptTokensEstimateFromContentLength(req.headers['content-length']),
       promptEstimateFromBody:false,
@@ -1948,6 +2059,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         job.queueTimer?.cancel(); job.cleanup();
         clientWatch.observeRequest(job.watchId,job.id,'cancelled');
         log('queued_request_cancelled', { request_id: job.id, node: job.node?.id??job.fixedHome?.id??null });
+        if(job.waitLogged)log('request_wait_abandoned',{request_id:job.id,node:job.fixedHome?.id??null,reason:'client_cancelled'});
         dataset.record('queued_cancel',{request_id:job.id,node:job.node?.id??job.fixedHome?.id??null,total_ms:performance.now()-job.createdMono});
         pumpWaiting();
       }
@@ -1958,6 +2070,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       detach(job);
       const owner=job.node??job.fixedHome;
       reject(req,res,504,'queue_timeout',queueTimeoutMessage(job.queueTimeoutMs),{...job,node:owner,reason:'queue_deadline'});
+      if(job.waitLogged)log('request_wait_abandoned',{request_id:job.id,node:owner?.id??null,reason:'queue_deadline'});
       dataset.record('queue_timeout',{request_id:job.id,node:owner?.id??null,total_ms:performance.now()-job.createdMono});
       job.cleanup(); req.resume();pumpWaiting();
     }, job.queueTimeoutMs);
@@ -1995,8 +2108,8 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     }
     if(node)admit(job,node);else park(job,null,waitReason??'no_ready_worker');
   });
-  server.requestTimeout = 0; // Covers upload + queue; no hidden five-minute Node default.
-  server.timeout = 0; // Long prefill/decode streams are intentionally allowed to be idle.
+  server.requestTimeout = bodyReadTimeoutMs; // Upload deadline; no hidden five-minute Node default.
+  server.timeout = 0; // Per-job first-byte/stream-idle clocks replace socket idleness.
   server.headersTimeout = 60000;
   server.keepAliveTimeout = 5000;
   server.on('clientError',invalidHttp);
@@ -2636,7 +2749,24 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       for(const job of [...waiting]){detach(job);reject(job.req,job.res,503,'draining','Gateway is stopping; the waiting request was not dispatched. A compatible patient client may retry after DSG returns.',{...job,node:job.fixedHome,reason:'gateway_draining'});job.cleanup();}
       clearInterval(recoveryTimer);pairEnrollment.close();omlxEnrollment.close();await Promise.all([pairEnrollment.idle(),omlxEnrollment.idle(),laneSpeeds.close().catch(()=>{})]);await recovery.close();
       if (control) await new Promise(resolve => control.close(resolve));
-      await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); });
+      await new Promise(resolve => {
+        let settled=false;
+        const done=()=>{if(settled)return;settled=true;clearTimeout(timer);resolve();};
+        const timer=setTimeout(()=>{
+          // A stream with no clock must not hold a deploy forever. Force both
+          // halves closed, then let the server close callback settle.
+          for(const node of nodes)for(const job of activeJobs(node)){
+            job.upstream?.destroy(Object.assign(new Error('shutdown drain deadline'),{code:'SHUTDOWN_DRAIN'}));
+            job.upstreamResponse?.destroy();
+            job.res?.destroy();
+          }
+          server.closeIdleConnections?.();
+          server.closeAllConnections?.();
+          done();
+        },shutdownDrainMs);timer.unref?.();
+        server.close(done);
+        server.closeIdleConnections?.();
+      });
       clearInterval(healthTimer); agent.destroy(); tlsAgent.destroy(); store.close();await dataset.close();await routingObservations.close();
       nodes.forEach(n => { n.removed = true; n.stopTunnel?.(); });
     },
@@ -2644,28 +2774,48 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
 }
 
 function superviseTunnel(node, stopping) {
-  let child, timer,targetIndex=0,stopped=false;
+  let child, timer,targetIndex=0,stopped=false,backoff=3000,stableTimer=null,lastMessage=null;
   const update=(state,reason=null)=>{node.managementPath={...node.managementPath,transport:'ssh_tunnel',state,reason,changed_at:new Date().toISOString()};};
   const start = () => {
-    if (stopped||stopping()) return;
+    if (stopped||stopping()||node.removed||node.archived) return;
     const targets=sshTargets(node);targetIndex%=targets.length;
+    clearTimeout(stableTimer);stableTimer=null;lastMessage=null;
     node.managementPath={...node.managementPath,transport:'ssh_tunnel',state:'connecting',reason:null,attempts:(node.managementPath?.attempts??0)+1,changed_at:new Date().toISOString()};
     const port = new URL(node.url).port;
     child = spawn('/usr/bin/ssh', ['-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ConnectTimeout=10',
       '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-L', `127.0.0.1:${port}:127.0.0.1:${node.remote_port ?? 8000}`, targets[targetIndex]], { stdio: ['ignore', 'ignore', 'pipe'] });
     log('tunnel_started', { node: node.id, pid: child.pid });
-    child.once('spawn',()=>update('ssh_process_active'));
-    child.stderr.on('data', chunk => {const message=chunk.toString().trim(),reason=classifySshFailure(message);if(reason)update('ssh_error',reason);log('tunnel_message', { node: node.id, message });});
+    child.once('spawn',()=>{
+      update('ssh_process_active');
+      // A tunnel that stays up for a full minute has recovered; the next
+      // independent failure starts again at the short retry delay.
+      stableTimer=setTimeout(()=>{backoff=3000;},60000);stableTimer.unref?.();
+    });
+    child.stderr.on('data', chunk => {
+      const message=chunk.toString().trim(),reason=classifySshFailure(message);
+      if(reason)update('ssh_error',reason);
+      // One line per distinct failure reason, not one per SSH write.
+      const key=reason??message.slice(0,120);
+      if(key!==lastMessage){lastMessage=key;log('tunnel_message', { node: node.id, message });}
+    });
     child.on('error', e => {update('ssh_error',classifySshFailure('',e.code));log('tunnel_error', { node: node.id, error: e.message });});
     child.on('exit', (code, signal) => {
-      update('retrying',node.managementPath?.reason??classifySshFailure('',null,code));
-      log('tunnel_exited', { node: node.id, code, signal });
+      clearTimeout(stableTimer);stableTimer=null;lastMessage=null;
+      const reason=node.managementPath?.reason??classifySshFailure('',null,code);
+      update('retrying',reason);
+      log('tunnel_exited', { node: node.id, code, signal, retry_ms: backoff });
       targetIndex=(targetIndex+1)%sshTargets(node).length;
-      if (!stopped&&!stopping()) timer = setTimeout(start, 3000);
+      if(stopped||stopping()||node.removed)return;
+      // A dead tunnel is not a healthy worker. Mark it down immediately;
+      // the next successful model probe brings it back.
+      const was=node.healthy;node.healthy=false;
+      if(was)log('worker_health',{node:node.id,healthy:false,reason:'tunnel_exited'});
+      timer=setTimeout(start,backoff);
+      backoff=Math.min(60000,backoff*2);
     });
   };
   start();
-  return async () => { stopped=true;clearTimeout(timer);if(child&&child.exitCode===null&&child.signalCode===null)await new Promise(resolve=>{child.once('exit',resolve);child.kill('SIGTERM');}); };
+  return async () => { stopped=true;clearTimeout(timer);clearTimeout(stableTimer);if(child&&child.exitCode===null&&child.signalCode===null)await new Promise(resolve=>{child.once('exit',resolve);child.kill('SIGTERM');}); };
 }
 
 if (isMain(import.meta.url)) {

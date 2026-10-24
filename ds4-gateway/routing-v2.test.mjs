@@ -25,6 +25,21 @@ test('S1 — unequal machine speeds, both empty: the fast machine wins', () => {
   assert.equal(pick.reason, 'measured_finish_estimate');
 });
 
+test('missing cached_tokens records decode evidence without poisoning the blended rate', () => {
+  const lb = speeds();
+  for (let i = 0; i < 3; i++) lb.record({worker: {id: 'ring', identity: 'i'}, tokens: 12000,
+    promptTokens: 12000, outputTokens: 200, seconds: 100, concurrency: 1});
+  const before = lb.status(['ring']).lanes[0];
+  for (let i = 0; i < 3; i++) lb.record({worker: {id: 'ring', identity: 'i'}, tokens: 200,
+    promptTokens: null, outputTokens: 200, seconds: 4, concurrency: 1, cacheKnown: false});
+  const after = lb.status(['ring']).lanes[0];
+  assert.equal(after.soloSamples, before.soloSamples, 'blended solo sample count is unchanged');
+  assert.equal(after.soloTokensPerSecond, before.soloTokensPerSecond, 'blended solo rate is unchanged');
+  assert.equal(after.samples, before.samples + 3, 'decode evidence still refreshes the lane');
+  assert.ok(after.decodeTokensPerSecond > 0, 'decode phase was measured');
+  assert.equal(after.rejectedSamples, before.rejectedSamples, 'an honest decode sample is not rejected');
+});
+
 test('S2 — size-normalized speed: a big finished request does not crown a slow machine', () => {
   const lb = speeds();
   lb.record({worker: {id: 'fast', identity: 'i'}, tokens: 9600, seconds: 60, concurrency: 1});   // 160 tok/s

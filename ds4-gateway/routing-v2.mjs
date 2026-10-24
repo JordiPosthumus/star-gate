@@ -352,7 +352,9 @@ export class LaneSpeeds {
   // the gateway subtracts the cached prefix), outputTokens = completion tokens
   // (drives the per-lane output-size estimate), seconds = gateway-measured
   // service seconds, concurrency = the lane's executing count while it ran.
-  record({worker, tokens, promptTokens, outputTokens, seconds, concurrency, at = this.wallNow()}) {
+  // cacheKnown=false means the engine omitted cached_tokens, so `tokens` is
+  // the output count only: the sample is decode evidence, not a blended rate.
+  record({worker, tokens, promptTokens, outputTokens, seconds, concurrency, cacheKnown = true, at = this.wallNow()}) {
     if (this.closed) return;
     const id = worker?.id;
     if (typeof id !== 'string' || !id || !positive(tokens) || !positive(seconds) || !count(concurrency) || concurrency < 1) return;
@@ -396,6 +398,31 @@ export class LaneSpeeds {
       // price it at the fleet average so it neither dominates nor starves.
       const rejected = Object.values(lane.rejected).reduce((sum, value) => sum + value, 0);
       if (!lane.solo && rejected >= this.suspectAfter) this.markSuspect(lane, 'implausible_samples');
+      return;
+    }
+    if (!cacheKnown) {
+      // A missing cached prefix makes the blended compute rate unknowable, and
+      // booking it as a 0% hit poisoned this table for ~82 h. Output tokens over
+      // the gateway stopwatch are still an honest decode measurement, so record
+      // that phase and freshness without moving the blended solo EWMA.
+      if (!(count(outputTokens) && outputTokens > 0)) return;
+      const decodeRate = outputTokens / seconds;
+      if (decodeRate < 1 || decodeRate > Math.min(this.maxPlausibleTps, this.maxPlausibleDecodeTps)) {
+        lane.rejected.decode_implausible = (lane.rejected.decode_implausible ?? 0) + 1;
+        this.state.rejected++;
+        return;
+      }
+      lane.outputs.push(outputTokens);
+      if (lane.outputs.length > OUTPUT_SAMPLE_WINDOW) lane.outputs.shift();
+      this.fleetOutputs.push(outputTokens);
+      if (this.fleetOutputs.length > OUTPUT_SAMPLE_WINDOW * 2) this.fleetOutputs.shift();
+      if (level === 1) {
+        lane.decode = {value: ewma(lane.decode?.value ?? null, decodeRate, this.sampleAlpha), samples: (lane.decode?.samples ?? 0) + 1, updatedAt: at};
+      }
+      lane.samples++;
+      lane.lastAt = at;
+      this.state.records++;
+      this.save();
       return;
     }
     // Normalize every sample to solo-equivalent with the default curve, then

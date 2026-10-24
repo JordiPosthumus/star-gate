@@ -1929,7 +1929,7 @@ test('queue bound rejects without dispatch, queue timeout does not cap generatio
   assert.equal(r.backends[0].records.length, 1);
 });
 test('default long queue has no timer overflow and cancellation/dispatch clear its timers',async t=>{
-  const r=await rig(t,1);assert.equal(r.gateway.stats().queue_timeout_ms,72000000000);assert.equal(r.gateway.stats().request_timeout_ms,360000000);
+  const r=await rig(t,1);assert.equal(r.gateway.stats().queue_timeout_ms,72000000000);assert.equal(r.gateway.stats().request_timeout_ms,14400000);
   const first=r.request('{"delay":200}','first');await until(()=>r.gateway.stats().active===1);
   const second=r.request('{}','second');await until(()=>r.gateway.stats().queued===1);await delay(40);
   assert.equal(r.gateway.stats().queued,1,'20,000 hours must not overflow into a 1 ms timeout');
@@ -1947,7 +1947,7 @@ test('queue allowance control persists, is operator-only and preserves admitted 
   const updated=await ctl({queue_timeout_ms:40,expected_queue_timeout_ms:old});assert.equal(updated.queue_timeout_ms,40);assert.equal(updated.queue_timeout_source,'saved');assert.equal(initialJob.queueTimeoutMs,old);
   assert.ok(r.gateway.stats().workers[0].oldest_queue_remaining_seconds>1000000);
   const expiry=await r.request('{}','c');assert.equal(expiry.status,504);r.backends[0].releases[0]();assert.equal((await first).status,200);assert.equal((await second).status,200);
-  assert.equal(r.backends[0].records.length,2);assert.equal(r.gateway.stats().context_length,153600);assert.equal(r.gateway.stats().request_timeout_ms,360000000);
+  assert.equal(r.backends[0].records.length,2);assert.equal(r.gateway.stats().context_length,153600);assert.equal(r.gateway.stats().request_timeout_ms,14400000);
   assert.ok(fs.readdirSync(path.dirname(r.config.state_file)).some(f=>f.includes('.queue-')));
   await assert.rejects(ctl({queue_timeout_ms:50,expected_queue_timeout_ms:old}),/changed/);
   for(const value of [0,-1,null,'20000',1.5])await assert.rejects(ctl({queue_timeout_ms:value,expected_queue_timeout_ms:40}),/positive whole/);
@@ -1971,11 +1971,18 @@ test('queue timeout reports the admitted limit after the operator changes the al
   assert.match(failure.message,/changes apply to new requests/);
   assert.equal((await first).status,200);assert.equal(r.backends[0].records.length,1,'expired request was never dispatched');
 });
-test('SSE forwarded with usage and DONE; no Node five-minute or idle request timeout', async t => {
+test('SSE forwarded with usage and DONE; body read is bounded while generation is not idle-killed', async t => {
   const r = await rig(t);
   const result = await r.request('{"stream":true}', 'a');
   assert.match(result.body, /reasoning_content/); assert.match(result.body, /8192/); assert.match(result.body, /\[DONE\]/);
-  assert.equal(r.gateway.server.requestTimeout, 0); assert.equal(r.gateway.server.timeout, 0);
+  assert.equal(r.gateway.server.requestTimeout, 300000); assert.equal(r.gateway.server.timeout, 0);
+});
+test('a silent upstream fails with a typed stall instead of holding a slot for hours', async t => {
+  const r = await rig(t, 1, { first_byte_timeout_ms: 40 });
+  const result = await r.request('{"delay":500}');
+  assert.equal(result.status, 504);
+  assert.equal(JSON.parse(result.body).error.code, 'upstream_stalled');
+  await until(() => r.gateway.stats().active === 0);
 });
 test('health verifies model identity/context, routes and authentication fail closed', async t => {
   const r = await rig(t, 2, { health_interval_ms: 25, health_failures: 1 });
@@ -2886,6 +2893,23 @@ test('flexible Genie normalizes live work by unequal registered capacities',asyn
     assert.equal(reply.headers['x-ds4-node'],'spark2','1/4 takes precedence over 1/2 despite more historical assignments');
     assert.deepEqual(r.gateway.stats().workers.map(w=>w.max_concurrent_requests),[2,4]);
   }finally{releasePlacementFixture(r);await Promise.all(holds);}
+});
+
+// Regression for the 2026-10-24 fleet report: keyless traffic went to one ring
+// for days because the idle-tie tiebreak read lifetime session counts. Two
+// equally loaded workers must rotate instead of pinning the same favourite.
+test('keyless placement rotates between equally idle workers instead of pinning lifetime history',async t=>{
+  const r=await rig(t,2);
+  biasFixtureHistory(r,'spark1');
+  const counts={spark1:0,spark2:0},order=[];
+  for(let i=0;i<6;i++){
+    const reply=await r.request(JSON.stringify({label:`keyless-${i}`}));
+    assert.equal(reply.status,200);
+    const node=reply.headers['x-ds4-node'];
+    counts[node]=(counts[node]??0)+1;order.push(node);
+  }
+  assert.ok(counts.spark1>0&&counts.spark2>0,`both workers must serve; got ${order.join(',')}`);
+  assert.ok(Math.abs(counts.spark1-counts.spark2)<=1,`rotation must stay within one request; got ${order.join(',')}`);
 });
 
 test('waiting flexible Genie reevaluates live load after workers resume together',async t=>{
