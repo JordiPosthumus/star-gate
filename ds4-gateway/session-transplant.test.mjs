@@ -1,0 +1,372 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {AffinityStore} from './gateway.mjs';
+import {chooseTransplant,SessionTransplant,validateSessionTransplantConfig} from './session-transplant.mjs';
+
+const keyOf = n => n.toString(16).padStart(64, '0');
+const KEY = keyOf(1);
+const KEY2 = keyOf(2);
+
+const ring = (id, {tokens = 0, completed = 0, knownWork = completed, active = [], queuedCount = 0, parkedCount = 0, ...rest} = {}) => ({
+  id, healthy: true, drained: false, quarantine: null, recovering: false, removed: false,
+  directReserved: false, effectiveDispatch: 8, active, queuedCount, parkedCount,
+  queuedKeys: [], parkedKeys: [],
+  work: {completed, knownWork, tokens, promptTokens: tokens, cachedTokens: 0, cacheKnown: completed},
+  ...rest,
+});
+
+const activeJob = (key = KEY, promptTokens = 10000, overrides = {}) => ({
+  key, jobId: 'req-1', route: '/v1/chat/completions', modelRoute: null,
+  promptTokens, promptKnown: true, dispatchedAt: 100, client: 'pi',
+  eligibleDestinations: ['ring2'], ...overrides,
+});
+
+const policyConfig = {
+  minShare: 0.35, minBusyFinishes: 20, maxPromptTokens: 65536,
+  minPreviousTurns: 2, cooldownMs: 3600000, maxPerDay: 2, confirmations: 2,
+};
+
+function input(overrides = {}) {
+  return {
+    now: 1_000_000,
+    config: policyConfig,
+    rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [activeJob()]}),
+      ring('ring2', {tokens: 10000, completed: 5, knownWork: 5}),
+    ],
+    sessions: {[KEY]: {home: 'ring1', moveCount: 0, turns: 3}},
+    waitingKeys: [],
+    lastMoveAt: null,
+    movesLast24h: 0,
+    ...overrides,
+  };
+}
+
+test('balanced rings do not produce a candidate', () => {
+  const value = input({rings: [
+    ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [activeJob()]}),
+    ring('ring2', {tokens: 50000, completed: 20, knownWork: 20}),
+  ]});
+  const decision = chooseTransplant(value);
+  assert.equal(decision.reason, 'work_is_balanced');
+  assert.equal(decision.candidate, null);
+});
+
+test('underutilized quiet ring with an active, established conversation is a candidate', () => {
+  const decision = chooseTransplant(input());
+  assert.equal(decision.reason, 'candidate');
+  assert.equal(decision.source, 'ring1');
+  assert.equal(decision.destination, 'ring2');
+  assert.equal(decision.candidate.key, KEY);
+  assert.equal(decision.candidate.promptTokens, 10000);
+  assert.equal(decision.candidate.turns, 3);
+});
+
+test('busy ring needs enough completed work', () => {
+  const decision = chooseTransplant(input({rings: [
+    ring('ring1', {tokens: 100000, completed: 10, knownWork: 10, active: [activeJob()]}),
+    ring('ring2', {tokens: 10000, completed: 5, knownWork: 5}),
+  ]}));
+  assert.equal(decision.reason, 'insufficient_source_work');
+});
+
+test('missing usage is unknown, not zero work', () => {
+  const decision = chooseTransplant(input({rings: [
+    ring('ring1', {tokens: 100000, completed: 30, knownWork: 5, active: [activeJob()]}),
+    ring('ring2', {tokens: 10000, completed: 5, knownWork: 5}),
+  ]}));
+  assert.equal(decision.reason, 'source_usage_unknown');
+});
+
+test('destination usage is unknown when it completed work without usage', () => {
+  const decision = chooseTransplant(input({rings: [
+    ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [activeJob()]}),
+    ring('ring2', {tokens: 0, completed: 5, knownWork: 0}),
+  ]}));
+  assert.equal(decision.reason, 'destination_usage_unknown');
+});
+
+test('destination must be idle, unreserved, and dispatch-capable', () => {
+  for (const [overrides, reason] of [
+    [{active: [activeJob(KEY2, 5000)]}, 'destination_busy'],
+    [{queuedCount: 1}, 'destination_has_queued_work'],
+    [{parkedCount: 1}, 'destination_has_queued_work'],
+    [{turnReservations: 1}, 'destination_turn_reserved'],
+    [{directReserved: true}, 'destination_reserved'],
+    [{effectiveDispatch: 0}, 'destination_no_dispatch_capacity'],
+  ]) {
+    const decision = chooseTransplant(input({rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [activeJob()]}),
+      ring('ring2', {tokens: 10000, completed: 5, knownWork: 5, ...overrides}),
+    ]}));
+    assert.equal(decision.reason, reason);
+  }
+});
+
+test('a one-shot or already-moved conversation is not a candidate', () => {
+  assert.equal(chooseTransplant(input({sessions: {[KEY]: {home: 'ring1', moveCount: 0, turns: 1}}})).reason, 'no_active_candidate');
+  assert.equal(chooseTransplant(input({sessions: {[KEY]: {home: 'ring1', moveCount: 1, turns: 9}}})).reason, 'no_active_candidate');
+});
+
+test('a prompt over the cap is not a candidate', () => {
+  const decision = chooseTransplant(input({rings: [
+    ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [activeJob(KEY, 70000)]}),
+    ring('ring2', {tokens: 10000, completed: 5, knownWork: 5}),
+  ]}));
+  assert.equal(decision.reason, 'no_active_candidate');
+});
+
+test('queued, parked, duplicate-active, and route-incompatible work abstains', () => {
+  assert.equal(chooseTransplant(input({waitingKeys: [KEY]})).reason, 'no_active_candidate');
+  assert.equal(chooseTransplant(input({rings: [
+    ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [activeJob(KEY), activeJob(KEY, 12000)]}),
+    ring('ring2', {tokens: 10000, completed: 5, knownWork: 5}),
+  ]})).reason, 'no_active_candidate');
+  assert.equal(chooseTransplant(input({rings: [
+    ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [activeJob(KEY, 10000, {eligibleDestinations: []})]}),
+    ring('ring2', {tokens: 10000, completed: 5, knownWork: 5}),
+  ]})).reason, 'no_active_candidate');
+});
+
+test('cooldown and rolling daily cap abstain', () => {
+  assert.equal(chooseTransplant(input({lastMoveAt: 1_000_000 - 1000})).reason, 'cooldown');
+  assert.equal(chooseTransplant(input({movesLast24h: 2})).reason, 'daily_cap');
+});
+
+test('the smallest active prompt wins when several conversations are eligible', () => {
+  const decision = chooseTransplant(input({
+    rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [activeJob(KEY, 20000), activeJob(KEY2, 8000)]}),
+      ring('ring2', {tokens: 10000, completed: 5, knownWork: 5}),
+    ],
+    sessions: {[KEY]: {home: 'ring1', moveCount: 0, turns: 3}, [KEY2]: {home: 'ring1', moveCount: 0, turns: 3}},
+  }));
+  assert.equal(decision.reason, 'candidate');
+  assert.equal(decision.candidate.key, KEY2);
+  assert.equal(decision.candidate.promptTokens, 8000);
+});
+
+test('configuration validation rejects unsafe values', () => {
+  assert.throws(() => validateSessionTransplantConfig({session_transplant_rings: ['a']}), /exactly two/);
+  assert.throws(() => validateSessionTransplantConfig({session_transplant_min_share: 2}), /0 to 1/);
+  assert.throws(() => validateSessionTransplantConfig({session_transplant_mode: 'automatic'}), /observe or active/);
+  assert.throws(() => validateSessionTransplantConfig({session_transplant_max_prompt_tokens: 0}), /positive whole/);
+});
+
+test('AffinityStore transplant is atomic and set preserves the one-way guard', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dsg-transplant-'));
+  const file = path.join(directory, 'affinity.json');
+  const store = new AffinityStore(file);
+  try {
+    store.set(KEY, 'ring1');
+    const movedAt = new Date().toISOString();
+    store.transplant(KEY, 'ring2', {moved_at: movedAt, moved_from: 'ring1', move_count: 1});
+    assert.equal(store.get(KEY).node, 'ring2');
+    assert.equal(store.get(KEY).move_count, 1);
+    assert.equal(store.get(KEY).moved_from, 'ring1');
+    store.set(KEY, 'ring2');
+    assert.equal(store.get(KEY).move_count, 1, 'a normal set must not erase the one-way guard');
+    assert.throws(() => store.transplant(KEY, 'ring2', {moved_at: 'not-a-date', moved_from: 'ring1', move_count: 1}), /Invalid transplant time/);
+    assert.equal(store.get(KEY).node, 'ring2', 'a rejected transplant leaves the old home intact');
+  } finally {
+    store.close();
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+function fakeEnvironment() {
+  const now = 1_000_000;
+  const job = {
+    key: KEY, id: 'active-1', route: '/v1/chat/completions', modelRoute: null,
+    promptTokensEstimate: 10000, promptEstimateFromBody: true, dispatched: now - 500, client: 'pi',
+  };
+  const node1 = {id: 'ring1', healthy: true, drained: false, quarantine: null, recovering: false, removed: false, queue: [], slots: [{active: job}]};
+  const node2 = {id: 'ring2', healthy: true, drained: false, quarantine: null, recovering: false, removed: false, queue: [], slots: [{}]};
+  const calls = [];
+  const store = {
+    data: new Map([[KEY, {node: 'ring1'}]]),
+    get(key) { return this.data.get(key); },
+    transplant(key, node, meta) {
+      calls.push({key, node, ...meta});
+      this.data.set(key, {node, ...meta});
+    },
+  };
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dsg-transplant-class-'));
+  const config = {
+    session_transplant_enabled: true,
+    session_transplant_mode: 'active',
+    session_transplant_rings: ['ring1', 'ring2'],
+    session_transplant_min_share: 0.35,
+    session_transplant_min_busy_finishes: 2,
+    session_transplant_max_prompt_tokens: 65536,
+    session_transplant_min_previous_turns: 2,
+    session_transplant_cooldown_ms: 0,
+    session_transplant_max_per_day: 2,
+    session_transplant_interval_ms: 60000,
+    session_transplant_confirmations: 2,
+    session_transplant_watchdog_ms: 60000,
+  };
+  const transplant = new SessionTransplant({
+    config, store,
+    nodes: () => [node1, node2],
+    activeJobs: node => node.slots.flatMap(slot => slot.active ? [slot.active] : []),
+    waiting: () => [],
+    allowsWorker: () => true,
+    directReserved: () => false,
+    routingCapacity: () => ({effective_dispatch: 8}),
+    log: () => {},
+    ledgerFile: path.join(directory, 'ledger.json'),
+    now: () => now,
+  });
+  const finish = (node, {prompt = 1000, cached = 900, completion = 100, serviceMs = 1000, outcome = 'complete', createdAt = now} = {}) => {
+    transplant.observeFinish({
+      job: {key: KEY, created: createdAt}, node: {id: node},
+      usage: {prompt_tokens: prompt, cached_tokens: cached, completion_tokens: completion},
+      outcome, serviceMs,
+    });
+  };
+  return {transplant, calls, store, node1, node2, finish, directory, now};
+}
+
+test('SessionTransplant proposes twice, applies once, and verifies the second turn', () => {
+  const env = fakeEnvironment();
+  try {
+    for (let i = 0; i < 3; i++) env.finish('ring1');
+    env.transplant.evaluate();
+    assert.equal(env.calls.length, 0, 'first confirmation must not write');
+    assert.equal(env.transplant.status().proposal.count, 1);
+    env.transplant.evaluate();
+    assert.equal(env.calls.length, 1, 'second confirmation writes the durable home');
+    assert.equal(env.calls[0].node, 'ring2');
+    assert.equal(env.store.get(KEY).move_count, 1);
+    assert.equal(env.transplant.status().ledger[0].state, 'applied');
+
+    env.finish('ring2', {prompt: 10000, cached: 0, completion: 100, serviceMs: 5000, createdAt: env.now + 1});
+    assert.equal(env.transplant.status().ledger[0].state, 'observed');
+    env.finish('ring2', {prompt: 10000, cached: 9000, completion: 100, serviceMs: 1200, createdAt: env.now + 2});
+    const status = env.transplant.status();
+    assert.equal(status.ledger[0].state, 'paid_back');
+    assert.equal(status.counters.paid_back, 1);
+    assert.equal(status.paused, false);
+
+    // The one-way guard means the same active conversation cannot be moved again.
+    env.transplant.evaluate();
+    assert.equal(env.calls.length, 1);
+  } finally {
+    env.transplant.stop();
+    fs.rmSync(env.directory, {recursive: true, force: true});
+  }
+});
+
+test('observe mode never writes and still reports the proposal', () => {
+  const env = fakeEnvironment();
+  try {
+    env.transplant.cfg.mode = 'observe';
+    for (let i = 0; i < 3; i++) env.finish('ring1');
+    env.transplant.evaluate();
+    env.transplant.evaluate();
+    const status = env.transplant.status();
+    assert.equal(env.calls.length, 0);
+    assert.equal(status.ledger.length, 0);
+    assert.equal(status.proposal.count, 2);
+    assert.equal(status.mode, 'observe');
+  } finally {
+    env.transplant.stop();
+    fs.rmSync(env.directory, {recursive: true, force: true});
+  }
+});
+
+test('a cold second turn pauses automatic moves', () => {
+  const env = fakeEnvironment();
+  try {
+    for (let i = 0; i < 3; i++) env.finish('ring1');
+    env.transplant.evaluate();
+    env.transplant.evaluate();
+    env.finish('ring2', {prompt: 10000, cached: 0, completion: 100, serviceMs: 5000, createdAt: env.now + 1});
+    env.finish('ring2', {prompt: 10000, cached: 0, completion: 100, serviceMs: 5000, createdAt: env.now + 2});
+    const status = env.transplant.status();
+    assert.equal(status.ledger[0].state, 'regressed');
+    assert.equal(status.paused, true);
+    assert.equal(status.paused_reason, 'second_turn_regressed');
+    env.transplant.evaluate();
+    assert.equal(env.calls.length, 1, 'paused mode must not write another move');
+    env.transplant.resume();
+    assert.equal(env.transplant.status().paused, false);
+  } finally {
+    env.transplant.stop();
+    fs.rmSync(env.directory, {recursive: true, force: true});
+  }
+});
+
+test('a next turn on the source is a failure, not a silent success', () => {
+  const env = fakeEnvironment();
+  try {
+    for (let i = 0; i < 3; i++) env.finish('ring1');
+    env.transplant.evaluate();
+    env.transplant.evaluate();
+    env.finish('ring1', {createdAt: env.now + 1});
+    const status = env.transplant.status();
+    assert.equal(status.ledger[0].state, 'failed');
+    assert.equal(status.ledger[0].note, 'next_turn_on_ring1');
+    assert.equal(status.paused, true);
+  } finally {
+    env.transplant.stop();
+    fs.rmSync(env.directory, {recursive: true, force: true});
+  }
+});
+
+test('the persisted ledger is a second one-way guard if the affinity entry is lost', () => {
+  const env = fakeEnvironment();
+  try {
+    for (let i = 0; i < 3; i++) env.finish('ring1');
+    env.transplant.evaluate();
+    env.transplant.evaluate();
+    assert.equal(env.calls.length, 1);
+    env.store.data.clear();
+    env.transplant.evaluate();
+    assert.equal(env.calls.length, 1, 'a lost affinity entry must not re-open the conversation');
+    assert.equal(env.transplant.status().proposal, null);
+  } finally {
+    env.transplant.stop();
+    fs.rmSync(env.directory, {recursive: true, force: true});
+  }
+});
+
+test('the receipt ledger survives a restart and keeps the watchdog state', () => {
+  const env = fakeEnvironment();
+  try {
+    for (let i = 0; i < 3; i++) env.finish('ring1');
+    env.transplant.evaluate();
+    env.transplant.evaluate();
+    const restarted = new SessionTransplant({
+      config: {
+        session_transplant_enabled: true,
+        session_transplant_mode: 'active',
+        session_transplant_rings: ['ring1', 'ring2'],
+        session_transplant_min_busy_finishes: 2,
+        session_transplant_cooldown_ms: 0,
+      },
+      store: env.store,
+      nodes: () => [env.node1, env.node2],
+      activeJobs: node => node.slots.flatMap(slot => slot.active ? [slot.active] : []),
+      waiting: () => [],
+      allowsWorker: () => true,
+      directReserved: () => false,
+      routingCapacity: () => ({effective_dispatch: 8}),
+      log: () => {},
+      ledgerFile: path.join(env.directory, 'ledger.json'),
+      now: () => env.now,
+    });
+    const status = restarted.status();
+    assert.equal(status.ledger.length, 1);
+    assert.equal(status.ledger[0].state, 'applied');
+    assert.equal(status.ledger[0].session, KEY.slice(0, 12));
+    restarted.stop();
+  } finally {
+    env.transplant.stop();
+    fs.rmSync(env.directory, {recursive: true, force: true});
+  }
+});

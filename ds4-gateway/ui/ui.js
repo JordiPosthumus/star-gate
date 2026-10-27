@@ -536,6 +536,58 @@ function renderArchiveToggle(count){
   button.textContent=showArchived?'Hide archived services':`Show ${count} archived service${count===1?'':'s'}`;
   button.setAttribute('aria-pressed',String(showArchived));
 }
+// Conversation transplants: the durable home moves, never the in-flight request.
+// This is a read-only receipt view; it never triggers a move.
+function renderSessionTransplant(st,now){
+  if(!st)return `<details class="catalogue"><summary>Conversation transplants</summary><p class="routing-math-line muted">This core does not publish transplant status. No move is assumed, and the absence of a receipt is not evidence that none happened.</p></details>`;
+  const fmtToken=value=>Number.isFinite(value)?fmtWhole(value):'—';
+  const hit=turn=>Number.isFinite(turn?.cache_hit)?`${Math.round(turn.cache_hit*100)}%`:'—';
+  const svc=turn=>Number.isFinite(turn?.service_ms)?`${fmt(Math.round(turn.service_ms/100)/10)}s`:'—';
+  const when=value=>{const at=Date.parse(value);return Number.isFinite(at)?`${esc(age(at,now))} ago`:'—';};
+  const stateLabel={applied:'applied · waiting for next turn',observed:'first turn observed · waiting for second',paid_back:'paid back · second turn warm',regressed:'regressed · cache or service worse',failed:'failed',wasted:'wasted · conversation did not return',unverified:'unverified · evidence missing'};
+  const stateClass=state=>['paid_back','regressed','failed','wasted','unverified','applied','observed'].includes(state)?state:'unverified';
+  const stat=(label,value,title)=>`<li title="${esc(title??'')}"><span>${esc(label)}</span><b>${esc(value)}</b></li>`;
+  const mode=st.enabled?st.mode==='active'?'active':'observe only':st.disabled_reason?'disabled':'off';
+  const sharePct=Number.isFinite(st.share)?Math.round(st.share*1000)/10:null;
+  const floorPct=Number.isFinite(st.threshold?.min_share)?Math.round(st.threshold.min_share*1000)/10:null;
+  const ringRows=(st.rings??[]).map(ring=>{
+    const work=ring.work_last_hour??{},cache=Number.isFinite(work.cache_hit)?`${Math.round(work.cache_hit*100)}%`:'unknown';
+    const light=['green','amber'].includes(work.cache_health)?work.cache_health:'unknown';
+    return `<tr><td><span class="cache-light ${light}" title="${light==='green'?'Last-hour cached/prompt ratio is at least 50%.':light==='amber'?'Last-hour cached/prompt ratio is below 50% with enough samples to read; this is a ring-level warning, not proof of a defect.':'Not enough cache evidence to read this ring.'}"></span><b>${esc(ring.id)}</b></td><td>${ring.present?(ring.healthy?'ready':'unavailable'):'missing'}${ring.drained?' · paused':''}</td><td>${fmt(ring.active??0)}</td><td>${fmt(ring.queued??0)}</td><td>${fmtToken(work.tokens)}</td><td>${fmt(work.completed??0)} done · ${fmt(work.cache_known??0)} cache-known</td><td>${cache}</td></tr>`;
+  }).join('');
+  const last=st.last_evaluation;
+  const busiest=(st.rings??[]).reduce((best,ring)=>!best||(ring.work_last_hour?.completed??0)>(best.work_last_hour?.completed??0)?ring:best,null);
+  const reasonDetail=last?.reason==='insufficient_source_work'&&busiest?` (${fmt(busiest.work_last_hour?.completed??0)} / ${fmt(st.threshold?.min_busy_finishes??0)} completed on ${esc(busiest.id)})`:'';
+  const reasonText=last?({work_is_balanced:'the rings are within the share floor',insufficient_source_work:'the busy ring has not completed enough work in the last hour',source_usage_unknown:'token usage is missing on the busy ring',destination_usage_unknown:'token usage is missing on the quiet ring',destination_busy:'the quiet ring is not idle',destination_has_queued_work:'the quiet ring has queued or parked work',destination_reserved:'the quiet ring is reserved for direct traffic',destination_no_dispatch_capacity:'the quiet ring has no dispatch capacity',no_active_candidate:'no active conversation with enough history and a bounded prompt',cooldown:'cooldown after the last move',daily_cap:'the rolling 24-hour move cap is reached',candidate:'a candidate is ready',paused:'the circuit breaker is paused',fewer_than_two_healthy_rings:'fewer than two configured rings are healthy and unpaused',no_distinct_rings:'the configured rings are not distinct',no_measured_work:'no measured token work in the last hour'}[last.reason]??last.reason):null;
+  const proposal=st.proposal?`<p class="routing-math-line"><b>Proposed move</b> <code>${esc(st.proposal.session)}</code> · ${esc(st.proposal.source)} → ${esc(st.proposal.destination)} · ${fmtToken(st.proposal.prompt_tokens)} prompt tokens · confirmation ${fmt(st.proposal.count??0)} / ${fmt(st.proposal.required??0)}${st.mode!=='active'?' · observe only, no write':''}</p>`:'';
+  const ledgerRows=(st.ledger??[]).map(entry=>{
+    const baseline=entry.baseline&&Number.isFinite(entry.baseline.cache_hit)?`baseline cache ${Math.round(entry.baseline.cache_hit*100)}% · ${Number.isFinite(entry.baseline.service_ms)?fmt(Math.round(entry.baseline.service_ms/100)/10)+'s':'—'}`:'baseline unavailable';
+    const title=`${baseline}; ${entry.baseline?.samples??0} source turn${entry.baseline?.samples===1?'':'s'} before the move. First turn is expected to be cold; the second turn is the paid-back signal.`;
+    return `<tr title="${esc(title)}"><td>${when(entry.at)}</td><td><code>${esc(entry.session)}</code>${entry.client?` · ${esc(entry.client)}`:''}</td><td>${esc(entry.source)} → ${esc(entry.destination)}</td><td>${fmtToken(entry.prompt_tokens)}</td><td><span class="transplant-state ${stateClass(entry.state)}">${esc(stateLabel[entry.state]??entry.state)}</span>${entry.note?`<br><small class="muted">${esc(entry.note)}</small>`:''}</td><td>${entry.first_turn?`${hit(entry.first_turn)} · ${svc(entry.first_turn)}`:'—'}</td><td>${entry.second_turn?`${hit(entry.second_turn)} · ${svc(entry.second_turn)}`:'—'}</td></tr>`;
+  }).join('');
+  const ledger=ledgerRows?`<table class="catalogue-table routing-math-table"><thead><tr><th scope="col">When</th><th scope="col">Conversation</th><th scope="col">Move</th><th scope="col">Prompt</th><th scope="col">State</th><th scope="col">First turn</th><th scope="col">Second turn</th></tr></thead><tbody>${ledgerRows}</tbody></table><p class="routing-math-line">A cold first turn is expected: the new ring has to prefill the conversation once. <b>Paid back</b> means the second turn reused a prefix; <b>regressed</b> means it did not, or the per-token service time was worse than the source baseline. <b>Wasted</b> and <b>unverified</b> are not successes; they mean the conversation did not return or the usage evidence is missing.</p>`:'<p class="routing-math-line muted">No move yet. A receipt appears only after a candidate is confirmed; an empty ledger is not evidence that the system is working, only that it has not moved anything.</p>';
+  const paused=st.paused?`<p class="routing-math-line routing-math-no"><b>Paused:</b> ${esc(st.paused_reason??'automatic moves stopped')}. Automatic moves are stopped; the ledger and ring evidence remain visible. Clear with the control socket <code>/session-transplant-resume</code> or a restart.</p>`:'';
+  const health=st.enabled?(st.paused?'paused':mode):mode;
+  return `<details class="catalogue" open><summary>Conversation transplants — ${esc(health)}</summary>
+<p class="routing-math-line">${st.enabled?`The durable affinity home can move; the request that is already running stays on its current ring and is never replayed, cancelled, or delayed. One move per conversation, ${fmt(st.threshold?.confirmations??0)} consecutive confirmations, ${fmt(Math.round((st.threshold?.cooldown_ms??0)/60000))} min cooldown, ${fmt(st.threshold?.max_per_day??0)} moves per rolling 24h.`:st.disabled_reason?`Configured but disabled: ${esc(st.disabled_reason)}.`:'Off. Set <code>session_transplant_enabled</code> and restart to enable; no conversation is being moved.'}</p>
+${paused}
+<ul class="routing-math-counters">${[
+    stat('Mode',mode,st.mode==='active'?'Automatic moves are allowed after the confirmation count.':'Observe only: candidates are reported, never written.') ,
+    stat('Ring share',sharePct===null?'—':`${sharePct}%`,`The quiet ring's token work as a percentage of the busy ring's over the last hour. The floor is ${floorPct===null?'—':floorPct+'%'}. A low share is the trigger; it is not proof that a move is safe.`),
+    stat('Moves / 24h',fmt(st.moves_last_24h??0),`Rolling 24-hour applied-move count; cap ${fmt(st.threshold?.max_per_day??0)}.`),
+    stat('Last move',st.last_move_at?when(st.last_move_at):'none yet','A move is recorded only after the durable affinity write succeeds.'),
+    stat('Applied',fmt(st.counters?.applied??0),'Successful durable home changes.'),
+    stat('Paid back',fmt(st.counters?.paid_back??0),'Moved conversations whose second turn reused a prefix and did not regress on service time.'),
+    stat('Regressed / failed',`${fmt(st.counters?.regressed??0)} / ${fmt(st.counters?.failed??0)}`,'A regression or failure pauses automatic moves until cleared.'),
+    stat('Wasted / unverified',`${fmt(st.counters?.wasted??0)} / ${fmt(st.counters?.unverified??0)}`,'The conversation did not return, or the evidence needed to judge it is missing. Neither is counted as success.'),
+  ].join('')}</ul>
+${ringRows?`<table class="catalogue-table routing-math-table"><thead><tr><th scope="col">Ring</th><th scope="col">State</th><th scope="col">Active</th><th scope="col">Queued</th><th scope="col">Token work · 1h</th><th scope="col">Completed</th><th scope="col">Cache hit · 1h</th></tr></thead><tbody>${ringRows}</tbody></table><p class="routing-math-line">The cache light is the ring's last-hour cached/prompt ratio: green at 50% or more, amber below 50% once at least five cache-known completions exist, unknown when the engine did not report cache usage. It is a coarse ring signal; the per-move second-turn cache hit is the precise paid-back test.</p>`:''}
+${last?`<p class="routing-math-line"><b>Last evaluation</b> ${esc(reasonText)}${reasonDetail}${last.source?` · ${esc(last.source)} → ${esc(last.destination??'—')}`:''}${Number.isFinite(last.share)?` · share ${Math.round(last.share*1000)/10}%`:''}${last.candidate?` · candidate <code>${esc(last.candidate.session)}</code> (${fmtToken(last.candidate.prompt_tokens)} prompt tokens, ${fmt(last.candidate.turns??0)} prior turns)`:''}${last.at?` · ${when(last.at)}`:''}</p>`:'<p class="routing-math-line muted">Waiting for the first evaluation. The timer is unref\'d and runs every 60 seconds by default.</p>'}
+${proposal}
+${ledger}
+${st.ledger_error?`<p class="routing-math-line routing-math-no">Receipt ledger: ${esc(st.ledger_error)}. The durable one-way guard is still in the affinity store; this is a reporting gap, not a routing permission.</p>`:''}
+</details>`;
+}
 // Load-balancing tab: what the gateway measures, what it fits, and what it did.
 // Read-only display of values the core already publishes; it never changes routing.
 function renderRoutingMath(s,now){
@@ -552,7 +604,7 @@ function renderRoutingMath(s,now){
   const stat=(label,value,title)=>`<li title="${esc(title??'')}"><span>${esc(label)}</span><b>${esc(value)}</b></li>`;
   if(!rt){
     status.textContent='Routing observations are unavailable in this snapshot.';
-    for(const id of ['lb-parameters','lb-efficacy','lb-speeds','lb-decision','lb-shadow'])$(id).innerHTML='';
+    for(const id of ['lb-parameters','lb-efficacy','lb-speeds','lb-decision','lb-transplant','lb-shadow'])$(id).innerHTML='';
     return;
   }
   const mode=rt.mode==='active'?'active':rt.enabled?'observation only':'off';
@@ -652,7 +704,10 @@ ${liveRows?`<table class="catalogue-table routing-math-table"><thead><tr><th sco
   $('lb-decision').innerHTML=panel('Last placement — the lanes it priced and the one it chose',
     `${v2Decision}${v2TopBlock}<details class="analytics-collection"><summary>Historical — time-based estimator receipt</summary>${legacyDecision}${rows?`<table class="catalogue-table routing-math-table"><thead><tr><th scope="col">Server</th><th scope="col">Eligible</th><th scope="col">Est. completion</th><th scope="col">Est. wait</th><th scope="col">Reason</th><th scope="col">Running / capacity</th><th scope="col">Input / speed evidence</th></tr></thead><tbody>${rows}</tbody></table>`:''}</details>`,true);
 
-  // 5. Shadow: what the router would have done, without doing it.
+  // 5. Conversation transplants: what moved, and whether it paid back.
+  $('lb-transplant').innerHTML=renderSessionTransplant(g?.session_transplant,now);
+
+  // 6. Shadow: what the router would have done, without doing it.
   const shadow=g?.routing_shadow;
   $('lb-shadow').innerHTML=shadow
     ?panel('Shadow evaluation — what it would have moved',

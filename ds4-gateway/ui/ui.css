@@ -242,3 +242,15 @@ dialog#help-dialog::backdrop{background:rgba(0,0,0,.6)}
 dialog#help-dialog .help-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
 dialog#help-dialog h2{margin:0;font-size:15px}
 dialog#help-dialog p{font-size:12px;line-height:1.55;color:var(--muted,#9a9a9a);margin:8px 0}
+
+/* Conversation transplant receipt: a small cache light and state word. These
+   are read-only indicators; they never imply a move succeeded. */
+.cache-light{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle;background:var(--muted,#777)}
+.cache-light.green{background:#4caf50}
+.cache-light.amber{background:#d6a01a}
+.cache-light.unknown{background:var(--muted,#777)}
+.transplant-state{font-weight:600}
+.transplant-state.paid_back{color:#4caf50}
+.transplant-state.regressed,.transplant-state.failed{color:#d9534f}
+.transplant-state.applied,.transplant-state.observed{color:#d6a01a}
+.transplant-state.wasted,.transplant-state.unverified{color:var(--muted,#9a9a9a)}

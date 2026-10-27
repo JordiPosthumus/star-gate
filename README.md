@@ -206,6 +206,7 @@ Start here:
 - [OpenAI-compatible workers](docs/openai-endpoints.md) — non-DS4 backends.
 - [Continuity Door contract](docs/continuity-door.md) — exactly what is held.
 - [Queued handover](docs/queued-handover.md) — when work may move.
+- [Conversation transplants](docs/conversation-transplants.md) — moving the durable home without moving the request.
 - [Per-worker KV admission](docs/kv-admission.md) — formula, fail-open choices, the one impossible-request refusal and control API.
 - [LongChat admission](docs/long-chat.md) — capping concurrent long prompts per worker, why the KV gate could not see this failure, and the one-call reversal.
 - [Client continuity](docs/client-continuity.md) — waiting, errors, no replay.

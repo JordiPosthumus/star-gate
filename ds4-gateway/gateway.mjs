@@ -48,6 +48,7 @@ import { AgentControl } from './agent-control.mjs';
 import {deadlineTimer,queueTimeout,queueTimeoutMessage} from './deadline.mjs';
 import {CALL_ID_HEADER,DISPATCH_HEADER,validCallId,unavailableReason,sessionWork,rejectionReceipt} from './continuity.mjs';
 import {JsonUsageObserver} from './json-usage.mjs';
+import {SessionTransplant,validateSessionTransplantConfig} from './session-transplant.mjs';
 
 // Quarantine threshold: how many qualifying ENGINE failures a worker may
 // accumulate before it is pulled out of rotation. Deliberately generous: a
@@ -179,6 +180,9 @@ export class AffinityStore {
       for(const entry of Object.values(data.quarantined??{}))if(!entry || !['fatal_accelerator_error','accelerator_checkpoint_failure','repeated_inference_failures'].includes(entry.reason) || typeof entry.request_id!=='string' || !Number.isFinite(Date.parse(entry.at)))throw new Error('Invalid saved quarantine entry');
       for (const [key, item] of Object.entries(data.sessions)) {
         if (!/^[a-f0-9]{64}$/.test(key) || typeof item.node !== 'string') throw new Error('Invalid affinity entry');
+        if (item.move_count !== undefined && (!Number.isSafeInteger(item.move_count) || item.move_count < 1)) throw new Error('Invalid affinity move count');
+        if (item.moved_at !== undefined && (typeof item.moved_at !== 'string' || !Number.isFinite(Date.parse(item.moved_at)))) throw new Error('Invalid affinity move time');
+        if (item.moved_from !== undefined && typeof item.moved_from !== 'string') throw new Error('Invalid affinity move source');
       }
       data.genie_capabilities=validateGenieCapabilities(data.genie_capabilities);
       this.data = data;
@@ -187,7 +191,20 @@ export class AffinityStore {
   get(key) { return this.data.sessions[key]; }
   count(node) { return Object.values(this.data.sessions).filter(s => s.node === node).length; }
   set(key, node) {
-    this.save({ ...this.data, sessions: { ...this.data.sessions, [key]: { node, assigned_at: new Date().toISOString() } } });
+    const previous = this.data.sessions[key];
+    this.save({ ...this.data, sessions: { ...this.data.sessions, [key]: { ...(previous ?? {}), node, assigned_at: new Date().toISOString() } } });
+  }
+  // Change only the durable home of an existing conversation. This is the one
+  // mutation used by a conversation transplant: no request is moved, replayed,
+  // cancelled or delayed. The atomic save either records the new home or leaves
+  // the old one intact. move_count is the one-way guard the policy reads.
+  transplant(key, node, { moved_at, moved_from, move_count } = {}) {
+    if (!/^[a-f0-9]{64}$/.test(key) || typeof node !== 'string' || !node) throw new Error('Invalid transplant target');
+    if (!Number.isSafeInteger(move_count) || move_count < 1) throw new Error('Invalid transplant move count');
+    if (typeof moved_at !== 'string' || !Number.isFinite(Date.parse(moved_at))) throw new Error('Invalid transplant time');
+    if (typeof moved_from !== 'string' || !moved_from) throw new Error('Invalid transplant source');
+    const previous = this.data.sessions[key] ?? {};
+    this.save({ ...this.data, sessions: { ...this.data.sessions, [key]: { ...previous, node, assigned_at: new Date().toISOString(), moved_at, moved_from, move_count } } });
   }
   setDrained(ids, drained) {
     const next = { ...this.data, drained: { ...this.data.drained } };
@@ -373,6 +390,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   if(!Number.isSafeInteger(configuredConversationTurns)||configuredConversationTurns<1)throw new Error('conversation_turns must be a positive whole number');
   if(!Number.isSafeInteger(conversationTurnIdleMs)||conversationTurnIdleMs<0||conversationTurnIdleMs>2147483647)throw new Error('conversation_turn_idle_ms must be a whole millisecond count from 0 to 2147483647');
   if(config.routing_time_enabled!==undefined&&typeof config.routing_time_enabled!=='boolean')throw new Error('routing_time_enabled must be boolean');
+  validateSessionTransplantConfig(config);
   const timeRouting=config.routing_time_enabled===true;
   // Bounded clocks for work the gateway owns. These are intentionally shorter
   // than the old 100-hour request timer: a stuck stream must release its slot.
@@ -552,6 +570,9 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   if(automaticAffinityWait!==null&&(!Number.isSafeInteger(automaticAffinityWait)||automaticAffinityWait<0))throw new Error('automatic_affinity_rebalance_min_wait_ms must be false or a non-negative whole millisecond count');
   const automaticRelocationScope=timeRouting?'completion_time_margin':automaticAffinityWait===null?'first_dsg_request_or_unaffined':'first_unaffined_or_affinity_wait_expired';
   const parkedFor=n=>waiting.filter(j=>j.fixedHome===n);
+  const sessionTransplant=new SessionTransplant({config,store,nodes:()=>nodes,activeJobs,waiting:()=>waiting,allowsWorker,directReserved,routingCapacity,log,
+    ledgerFile:path.join(path.dirname(config.state_file),'session-transplants.json')});
+  const safeTransplant=fn=>{try{return fn();}catch(e){log('session_transplant_internal_error',{message:String(e?.message??e).slice(0,240)});}};
   const rejections=[];
   const clientWatch=new ClientWatch();
   const queuedBodyBudget=new QueuedBodyBudget();
@@ -703,7 +724,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const mediaSetup=mediaJobs?createMediaSetup(serviceConfig,store,{directory:path.join(path.dirname(config.state_file),'media-setup'),workers:()=>nodes.map(definition),binding:(id,c)=>{const n=nodes.find(n=>n.id===id);return !!n&&recovery.binding(n,c);},isEnabled:()=>!draining&&capabilityStatus().media,isInspectionEnabled:()=>capabilityStatus().inspection,isAllowed:mediaHosts.allowed}):null;
   const rebalanceEnabled=()=>capabilityStatus().rebalance;
   const allocationStatus=slot=>slot.turnAllocation?{turns_used:slot.turnAllocation.used,remaining:Math.max(0,conversationTurns()-slot.turnAllocation.used),waiting_for_next_turn:!slot.active&&slot.turnAllocation.until>performance.now(),idle_remaining_ms:Math.max(0,Math.ceil(slot.turnAllocation.until-performance.now()))}:null;
-  const stats = () => ({ version: 1, genie_capabilities:capabilityStatus(), genie_thinking:genieThinking(), serving_profiles:profiles, conversation_turns:conversationTurns(),conversation_turn_idle_ms:conversationTurnIdleMs, model_routes:routes?Object.fromEntries([...routes].map(([name,workers])=>[name,[...workers]])):null, agent_api_version:1, maintenance_lock_version:1,client_watch_version:1,client_watch:clientWatch.snapshot(), pi_client_version:1,pi_client:piClientForDisplay(piClientReports.snapshot()), model: config.model, context_length: contextLimit(), queue_timeout_ms:queueTimeoutMs(), request_timeout_ms:config.request_timeout_ms??14400000, direct_reserve:{enabled:directReserveEnabled(),release_ms:directReserveMs(),reserved:nodes.filter(n=>directReserved(n)).map(n=>n.id)},kv_gate_control:true, draining,startup:{...startup}, dataset:dataset.snapshot(), routing_shadow:shadow.snapshot(),routing_metrics:routingTelemetry?nodes.map(node=>{const metrics=routingTelemetry.snapshot(node.id);if(!metrics)return {id:node.id,url:node.url,metrics:null};const {request_rows,...display}=metrics;return {id:node.id,url:node.url,metrics:display};}):null,routing_time:{...routingObservations.snapshot(),margin_seconds:routingMargin()},routing_v2:{...laneSpeeds.status(nodes.map(n=>n.id)),decisions_enabled:routingV2Enabled,shadow:routingV2Shadow,last:routingV2Last},recovery:{...recovery.status(),pair_enrollment:pairEnrollment.status(),omlx_enrollment:omlxEnrollment.status()},protections:visionProtection.status(),
+  const stats = () => ({ version: 1, genie_capabilities:capabilityStatus(), session_transplant:sessionTransplant.status(), genie_thinking:genieThinking(), serving_profiles:profiles, conversation_turns:conversationTurns(),conversation_turn_idle_ms:conversationTurnIdleMs, model_routes:routes?Object.fromEntries([...routes].map(([name,workers])=>[name,[...workers]])):null, agent_api_version:1, maintenance_lock_version:1,client_watch_version:1,client_watch:clientWatch.snapshot(), pi_client_version:1,pi_client:piClientForDisplay(piClientReports.snapshot()), model: config.model, context_length: contextLimit(), queue_timeout_ms:queueTimeoutMs(), request_timeout_ms:config.request_timeout_ms??14400000, direct_reserve:{enabled:directReserveEnabled(),release_ms:directReserveMs(),reserved:nodes.filter(n=>directReserved(n)).map(n=>n.id)},kv_gate_control:true, draining,startup:{...startup}, dataset:dataset.snapshot(), routing_shadow:shadow.snapshot(),routing_metrics:routingTelemetry?nodes.map(node=>{const metrics=routingTelemetry.snapshot(node.id);if(!metrics)return {id:node.id,url:node.url,metrics:null};const {request_rows,...display}=metrics;return {id:node.id,url:node.url,metrics:display};}):null,routing_time:{...routingObservations.snapshot(),margin_seconds:routingMargin()},routing_v2:{...laneSpeeds.status(nodes.map(n=>n.id)),decisions_enabled:routingV2Enabled,shadow:routingV2Shadow,last:routingV2Last},recovery:{...recovery.status(),pair_enrollment:pairEnrollment.status(),omlx_enrollment:omlxEnrollment.status()},protections:visionProtection.status(),
     genie_admission_version:1,genie_flexible_assignment:true,placement_policy:timeRouting?(routingV2Enabled?'completion_time_v2':'completion_time_v1'):'live_load_v1',capacity_basis:'configured_gateway_admissions',continuity:{schema:1,recent_rejections:rejections.slice(0,20),safe_retry_contract:true,queued_relocation:true,automatic_relocation:true,automatic_relocation_scope:automaticRelocationScope,automatic_affinity_rebalance_min_wait_ms:automaticAffinityWait,patient_wait:true,
       relocation:{completed:relocation.completed,rejected:relocation.rejected,offers:relocationOffers().length,genie_enabled:rebalanceEnabled(),genie_offers:genieRelocationOffers(),diagnostics:relocationDiagnostics(),last:relocation.last},
       waiting:waiting.length,oldest_wait_seconds:waiting.length?Math.max(0,(performance.now()-oldestQueued(waiting).createdMono)/1000):null,
@@ -1567,6 +1588,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         cache_state:Number.isSafeInteger(observer.usage?.cached_tokens)?(observer.usage.cached_tokens>0?'hit':'miss'):'unknown',
         queue_ms: job.dispatched - job.created, elapsed_ms: Date.now() - job.dispatched,
         usage: observer.usage, sse_done: observer.done, stream_end:streamEnd, requested_thinking: job.thinking.result, detail });
+      safeTransplant(()=>sessionTransplant.observeFinish({job,node,usage:observer.usage,outcome,serviceMs:performance.now()-job.dispatchedMono}));
       dataset.record('finish',{request_id:job.id,node:node.id,outcome,queue_ms:job.dispatchedMono-job.createdMono,
         route:job.route,client:job.client,cache_state:Number.isSafeInteger(observer.usage?.cached_tokens)?(observer.usage.cached_tokens>0?'hit':'miss'):'unknown',
         response_format:responseFormat,http_status:clientStatus??response?.statusCode,usage_observation:usageObservation,request_stream:job.requestStream,requested_usage:job.requestedUsage,traffic_class:job.trafficClass,
@@ -2577,7 +2599,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       let body='';req.on('data',chunk=>{body+=chunk;if(Buffer.byteLength(body)>2048)req.destroy();});req.on('error',()=>{});
       req.on('end',()=>{void serialize(async()=>{try{const input=JSON.parse(body);return json(res,202,await (req.url==='/genie-media-start'?mediaExecution.start(input):req.url==='/genie-media-setup'?mediaSetup.start(input):req.url==='/genie-media-repair'?mediaSetup.repair(input):req.url==='/genie-media-audit'?mediaSetup.audit(input):mediaSetup.finish(input)));}catch(e){return error(res,409,'media_start_failed',e.message);}});});return;
     }
-    if (req.method !== 'POST' || !['/set-genie-thinking','/media-host-eligibility','/drain-workers', '/resume-workers', '/maintenance-lock','/release-maintenance-lock','/maintenance-receipt','/add-worker', '/edit-endpoint', '/check-endpoint', '/remove-worker', '/archive-worker', '/set-ssh-fallbacks','/set-context-limit','/set-conversation-turns','/set-queue-timeout','/set-protection','/set-job-priority','/set-worker-concurrency','/set-kv-gate','/set-long-chat','/set-execution-capacity','/set-routing-margin','/set-direct-reserve','/relocate-queued','/genie-relocate-queued','/genie-capability','/recovery-policy','/recovery-handback-policy','/recover-worker','/genie-recover-worker','/recovery-canary','/recovery-recheck','/recovery-pair-permit','/enroll-pair-recovery','/enroll-omlx-recovery','/qualify-omlx-recovery','/recovery-omlx-permit','/qualify-pair-recovery','/grant-agent','/revoke-agent','/release-agent-hold','/agent/v1/drain','/agent/v1/resume','/agent/v1/receipt'].includes(req.url)) return error(res, 404, 'not_found', 'Unknown control action');
+    if (req.method !== 'POST' || !['/set-genie-thinking','/media-host-eligibility','/drain-workers', '/resume-workers', '/maintenance-lock','/release-maintenance-lock','/maintenance-receipt','/add-worker', '/edit-endpoint', '/check-endpoint', '/remove-worker', '/archive-worker', '/set-ssh-fallbacks','/set-context-limit','/set-conversation-turns','/set-queue-timeout','/set-protection','/set-job-priority','/set-worker-concurrency','/set-kv-gate','/set-long-chat','/set-execution-capacity','/set-routing-margin','/set-direct-reserve','/relocate-queued','/genie-relocate-queued','/genie-capability','/recovery-policy','/recovery-handback-policy','/recover-worker','/genie-recover-worker','/recovery-canary','/recovery-recheck','/recovery-pair-permit','/enroll-pair-recovery','/enroll-omlx-recovery','/qualify-omlx-recovery','/recovery-omlx-permit','/qualify-pair-recovery','/grant-agent','/revoke-agent','/release-agent-hold','/agent/v1/drain','/agent/v1/resume','/agent/v1/receipt','/session-transplant-resume'].includes(req.url)) return error(res, 404, 'not_found', 'Unknown control action');
     let body = '';
     req.on('data', chunk => { body += chunk; if (Buffer.byteLength(body) > 4096) req.destroy(); });
     req.on('error', () => {});
@@ -2589,6 +2611,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
           if(agentRoute){agents.agent(actor);if(req.url==='/agent/v1/receipt')return json(res,200,agents.receipt(actor,input));return json(res,200,await agents.act(actor,req.url.endsWith('/drain')?'drain':'resume',input));}
           if(req.url==='/set-execution-capacity')return json(res,200,setExecutionCapacity(input));
           if(req.url==='/set-routing-margin')return json(res,200,setRoutingMargin(input));
+          if(req.url==='/session-transplant-resume')return json(res,200,sessionTransplant.resume());
           if(req.url==='/media-host-eligibility')return json(res,200,mediaHosts.change(input));
           if(req.url==='/grant-agent')return json(res,201,agents.grant(input));
           if(req.url==='/revoke-agent')return json(res,200,agents.revoke(input));
@@ -2695,7 +2718,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   }) : null;
   control?.on('clientError',invalidHttp);
   return {
-    server, nodes, stats, store, mediaJobs, drainNodes, registry,recovery,relocateQueued,visionProtection,currentJobsStatus,routingObservations,
+    server, nodes, stats, store, mediaJobs, drainNodes, registry,recovery,relocateQueued,visionProtection,currentJobsStatus,routingObservations,sessionTransplant,
     async start() {
       nodes.forEach(startTunnel);
       if(startup.barrier){
@@ -2729,6 +2752,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       healthTimer = setInterval(() => { for (const n of nodes) void probe(n); }, config.health_interval_ms ?? 5000);
       if(telemetryWanted())startRoutingTelemetry();
       waitingTimer=setInterval(pumpWaiting,1000);waitingTimer.unref?.();
+      sessionTransplant.start();
       void recovery.tick();pairEnrollment.tick();omlxEnrollment.tick();recoveryTimer=setInterval(()=>{void recovery.tick();pairEnrollment.tick();omlxEnrollment.tick();},30000);
       return server.address();
     },
@@ -2738,6 +2762,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       shuttingDown = true; draining = true;
       for(const node of nodes)releaseTurns(node);
       clearInterval(waitingTimer);
+      sessionTransplant.stop();
       clearInterval(routingTimer);routingTimer=null;routingTelemetry?.close();routingTelemetry=null;
       // A gate-held request has no active slot and would otherwise never receive
       // the shutdown signal that active/waiting work gets.
