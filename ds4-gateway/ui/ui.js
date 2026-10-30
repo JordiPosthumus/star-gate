@@ -1236,7 +1236,7 @@ function ringCardMarkup(ring){
   const alignment=(ring.alignment??[]).map(row=>`<tr data-state="${esc(row.state??'unknown')}"><th scope="row">${esc(row.label)}</th><td>${esc(row.live??'unknown')}</td><td>${esc(row.recipe??'—')}</td><td>${esc(row.note??'')}</td></tr>`).join('');
   const alerts=(ring.alerts??[]).filter(alert=>alert.kind!=='maintenance_conflict').map(alert=>`<li data-level="${esc(alert.level??'info')}">${esc(alert.text)}</li>`).join('');
   const recipe=ring.recipe??{};
-  const recipeBits=[recipe.checkout?`checkout ${recipe.checkout}`:null,recipe.profile?`profile ${recipe.profile}`:null,recipe.revision?`revision ${recipe.revision}`:null,recipe.vllm_tree?`tree ${recipe.vllm_tree}`:null,recipe.image?`image ${recipe.image} (${ringImageRoleLabel(recipe.image_role)})`:'image unknown'].filter(Boolean);
+  const recipeBits=[recipe.checkout?`checkout ${recipe.checkout}`:null,recipe.profile?`profile ${recipe.profile}`:null,recipe.revision?`revision ${recipe.revision}`:null,recipe.vllm_tree?`tree ${recipe.vllm_tree}`:null,recipe.image_cap?`image cap ${recipe.image_cap}`:null,recipe.image?`image ${recipe.image} (${ringImageRoleLabel(recipe.image_role)})`:'image unknown'].filter(Boolean);
   const media=ring.media??{};
   const mediaNote=media.configured?`Media target ${media.target??'unknown'}; engine ${media.engine??'unknown'}; state ${media.state??'unknown'}.`:'No media target is configured.';
   return `<article class="ring-card" data-state="${esc(state)}" data-mode="${esc(mode)}">

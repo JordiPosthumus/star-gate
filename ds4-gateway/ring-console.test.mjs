@@ -38,7 +38,7 @@ const ring = (id, overrides = {}) => ({
 
 const metadata = sanitizeRingMetadata({
   schema: 1,
-  recipe: {name: 'spark-ds41f', display_name: 'DeepSeek-V4.1-Flash', repository: 'christopherowen/spark-ds41f', baseline: 'r6x', revision: 'r6x', vllm_tree: 'tree-a', model: 'DeepSeek-V4.1-Flash-1017', served_model: 'deepseek-v4.1-flash', topology: 'tp3-triangle'},
+  recipe: {name: 'spark-ds41f', display_name: 'DeepSeek-V4.1-Flash', repository: 'christopherowen/spark-ds41f', baseline: 'r6x', revision: 'r6x', vllm_tree: 'tree-a', image_cap: 'off', model: 'DeepSeek-V4.1-Flash-1017', served_model: 'deepseek-v4.1-flash', topology: 'tp3-triangle'},
   watchdog: {launchd_label: 'com.example.ring-watchdog', state_dir: 'ring-watchdog', arm_file: 'ring-watchdog.armed', paused_file: 'ring-watchdog.armed.canary-paused', interval_ms: 120000, mode_aware: false, supported_modes: ['recipe']},
   rings: [
     ring('ring1'),
@@ -165,6 +165,7 @@ test('ring console keeps production, maintenance and unknown states separate and
   assert.ok(console.notes.some(note => /ACPI\/CPU/i.test(note.text)));
   assert.equal(console.recipe.display_name, 'DeepSeek-V4.1-Flash');
   assert.equal(console.recipe.vllm_tree, 'tree-a');
+  assert.equal(console.recipe.image_cap, 'off');
   assert.equal(console.rings[0].mode, 'recipe');
   assert.equal(console.rings[0].telemetry.cache_hit, 0.88);
   assert.equal(console.rings[0].rates.decode_tps, 133.1);

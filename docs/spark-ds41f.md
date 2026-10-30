@@ -73,6 +73,7 @@ Star Gate records the recipe identity in private runtime metadata:
     "baseline": "promoted-baseline",
     "revision": "promoted-baseline",
     "vllm_tree": "recorded-vllm-tree",
+    "image_cap": "off (recorded ceiling; no per-prompt cap)",
     "model": "DeepSeek-V4.1-Flash-1017",
     "served_model": "deepseek-v4.1-flash",
     "topology": "tp3-triangle or tp4-ring"

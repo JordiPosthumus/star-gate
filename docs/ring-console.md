@@ -67,6 +67,7 @@ intentionally small:
         "profile": "config/site-ring-a.local.json",
         "revision": "promoted-baseline",
         "vllm_tree": "recorded-vllm-tree",
+        "image_cap": "off (recorded ceiling; no per-prompt cap)",
         "image": "spark-ds41f:recorded-image",
         "image_role": "candidate"
       },
