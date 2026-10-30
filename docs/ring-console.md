@@ -97,11 +97,18 @@ can be recorded under `media`:
 
 ## Recipe-aware telemetry
 
-Each card shows measured last-hour work from the gateway's ring evidence:
-tokens, completed turns, work share, cache hit and cache-health evidence, active
-and queued requests, assigned sessions, KV headroom and long-chat occupancy.
+Each card puts the engine's **decode** and **prefill** rates first. A live value
+is the current sample; a session average is the last completed-request average,
+and is labelled stale when the endpoint sample is disconnected. The card then
+shows a compact line for active, queued, cache and assigned sessions. Last-hour
+tokens, work share, KV headroom, long-chat occupancy, watchdog and alignment are
+behind **Ring details**.
+
 These are observed values, not a prediction. A ring with no measured work says
-**unknown** rather than implying zero load.
+**unknown** rather than implying zero load. A ring under recipe work is not
+called stale: recipe work is authoritative. If the gateway is still routing
+traffic to it, that is a separate **routing conflict** and is shown as one
+attention line with the active and last-hour counts.
 
 ## Watchdog boundary
 
@@ -127,15 +134,15 @@ a ring can be switched.
 
 Spark hardware telemetry now includes the kernel ACPI thermal zones in addition
 to the GPU temperature. The observer reads
-`/sys/class/thermal/thermal_zone*/{type,temp}` read-only and accepts only
-`acpitz` zones. The kernel label is generic; the console calls it **ACPI/CPU**
-and does not claim it is a labelled CPU package sensor.
+`/sys/class/thermal/thermal_zone*/{type,temp,trip_point_0_type,trip_point_0_temp}`
+read-only and accepts only `acpitz` zones with a `critical` trip point. The
+kernel label is generic; the console calls it **ACPI/board** and does not claim
+it is a labelled CPU package sensor.
 
-A node is marked **thermal** when its hottest ACPI zone is at least 80 °C, or at
-least 70 °C and 15 °C above the GPU. Those are display thresholds, not hardware
-limits. They are deliberately visible because a GPU-only fan curve can hide a
-hot CPU while the GPU is idle. The console does not change fan control or
-scheduling.
+The node detail shows the hottest zone, the critical trip point and the remaining
+margin. A node is marked **thermal** only when the margin is 5 °C or less. If the
+critical trip is absent, the reading is **limit unknown** and is not a warning.
+The console does not change fan control or scheduling.
 
 ## Alignment rows
 

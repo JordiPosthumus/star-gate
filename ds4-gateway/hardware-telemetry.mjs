@@ -30,7 +30,7 @@ export function nvidiaLinuxCommand(intervalMs){
 
 export function nvidiaThermalCommand(intervalMs=60000){
   if(intervalMs!==60000)throw new Error('Thermal observer cadence is 60 seconds');
-  return "while :; do thermal=$(timeout 3s nvidia-smi --query-gpu=temperature.gpu,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_thermal_slowdown --format=csv,noheader,nounits -i 0 2>/dev/null | head -n 1); zones=$(for z in /sys/class/thermal/thermal_zone*; do [ -r \"$z/temp\" ] || continue; type=$(cat \"$z/type\" 2>/dev/null); [ \"$type\" = acpitz ] || continue; printf '%s:%s,' \"${z##*thermal_zone}\" \"$(cat \"$z/temp\" 2>/dev/null)\"; done); printf 'DSG_THERMAL_V2|%s|%s\\n' \"$thermal\" \"$zones\"; sleep 60; done";
+  return "while :; do thermal=$(timeout 3s nvidia-smi --query-gpu=temperature.gpu,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_thermal_slowdown --format=csv,noheader,nounits -i 0 2>/dev/null | head -n 1); zones=$(for z in /sys/class/thermal/thermal_zone*; do [ -r \"$z/temp\" ] || continue; type=$(cat \"$z/type\" 2>/dev/null); [ \"$type\" = acpitz ] || continue; critical=$(cat \"$z/trip_point_0_temp\" 2>/dev/null); printf '%s:%s:%s,' \"${z##*thermal_zone}\" \"$(cat \"$z/temp\" 2>/dev/null)\" \"$critical\"; done); printf 'DSG_THERMAL_V2|%s|%s\\n' \"$thermal\" \"$zones\"; sleep 60; done";
 }
 
 const finite=(value,min,max)=>{
@@ -53,9 +53,9 @@ const sampleShape=(raw,time=Date.now())=>{
     const seen=new Set(),temperatures=[];
     for(const row of raw.temperatures){
       if(!row||typeof row!=='object')continue;
-      const scope=temperatureScope(row.sensor),celsius=finite(row?.celsius,-50,150),measured=finite(row?.time??at,1,at);
+      const scope=temperatureScope(row.sensor),celsius=finite(row?.celsius,-50,150),critical=finite(row?.critical_celsius,-50,200),measured=finite(row?.time??at,1,at);
       if(scope===null||row.scope!==scope||celsius===null||measured===null||seen.has(row.sensor))continue;
-      seen.add(row.sensor);temperatures.push({sensor:row.sensor,scope:row.scope,celsius,time:measured});
+      seen.add(row.sensor);temperatures.push({sensor:row.sensor,scope:row.scope,celsius,...(critical!==null&&critical>celsius?{critical_celsius:critical}:{}),time:measured});
     }
     if(temperatures.length)sample.temperatures=temperatures;
   }
@@ -78,11 +78,11 @@ export function parseNvidiaThermal(line,time=Date.now()){
   if(tag==='DSG_THERMAL_V2'&&zones){
     const temperatures=sample.temperatures??[];
     for(const entry of zones.split(',').filter(Boolean)){
-      const [index,raw]=entry.split(':'),zone=Number(index),milli=finite(raw,0,150000);
+      const [index,raw,criticalRaw]=entry.split(':'),zone=Number(index),milli=finite(raw,0,150000),criticalMilli=criticalRaw?finite(criticalRaw,0,200000):null;
       if(!Number.isInteger(zone)||zone<0||milli===null)continue;
       const sensor=`acpitz${zone}`;
       if(temperatures.some(row=>row.sensor===sensor))continue;
-      temperatures.push({sensor,scope:'board',celsius:milli/1000,time});
+      temperatures.push({sensor,scope:'board',celsius:milli/1000,...(criticalMilli!==null&&criticalMilli>milli?{critical_celsius:criticalMilli/1000}:{}),time});
     }
     if(temperatures.length)sample.temperatures=temperatures.slice(0,8);
   }

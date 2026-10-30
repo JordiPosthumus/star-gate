@@ -134,7 +134,7 @@ test('ring console keeps production, maintenance and unknown states separate and
   };
   const hardware = ['spark1', 'spark2', 'spark3', 'spark4', 'spark5', 'spark6'].map(id => ({
     id,
-    hardware: {state: 'connected', current: {clock_mhz: 1500}, temperature_current: {temperatures: [{sensor: 'nvidia_gpu', scope: 'gpu', celsius: 70}, {sensor: 'acpitz0', scope: 'board', celsius: 86}]}, last_sample_at: '2026-10-30T07:50:00Z'},
+    hardware: {state: 'connected', current: {clock_mhz: 1500}, temperature_current: {temperatures: [{sensor: 'nvidia_gpu', scope: 'gpu', celsius: 70}, {sensor: 'acpitz0', scope: 'board', celsius: id === 'spark4' ? 103 : 86, critical_celsius: 104.8}]}, last_sample_at: '2026-10-30T07:50:00Z'},
   }));
   const watchdog = {
     protection: 'canary_paused', armed: false, paused: true, launchd_label: 'com.example.ring-watchdog', interval_ms: 120000, last_probe_at: Date.now(), stale: false,
@@ -143,7 +143,8 @@ test('ring console keeps production, maintenance and unknown states separate and
       ring2: {protection: 'canary_paused', armed: false, paused: true, last_probe_at: Date.now(), failures: 10, last_restart_at: null, last_event: null, last_result: null, stale: false, launchd_label: 'com.example.ring-watchdog'},
     },
   };
-  const console = ringConsoleForDisplay({metadata, gateway, hardwareMachines: hardware, watchdog, now: Date.now()});
+  const devices = [{id: 'ring1', endpoint_metrics: {connected: true, live_decode_tps: 133.1, decode_tps: 34.7, live_prefill_tps: null, prefill_tps: 4292.2, phase: 'decode', at: Date.now()}}];
+  const console = ringConsoleForDisplay({metadata, gateway, hardwareMachines: hardware, devices, watchdog, now: Date.now()});
   assert.equal(console.available, true);
   assert.equal(console.read_only, true);
   assert.equal(console.counts.total, 2);
@@ -154,13 +155,22 @@ test('ring console keeps production, maintenance and unknown states separate and
   assert.equal(console.rings[0].nodes.length, 3);
   assert.equal(console.rings[0].nodes[0].temperature_c, 70);
   assert.equal(console.rings[0].nodes[0].gpu_temperature_c, 70);
-  assert.equal(console.rings[0].nodes[0].acpi_temperature_c, 86);
+  assert.equal(console.rings[0].nodes[0].acpi_temperature_c, 103);
+  assert.equal(console.rings[0].nodes[1].acpi_temperature_c, 86);
   assert.equal(console.rings[0].nodes[0].thermal_warning, true);
+  assert.equal(console.rings[0].nodes[0].thermal_critical_c, 104.8);
+  assert.equal(Number(console.rings[0].nodes[0].thermal_margin_c.toFixed(1)), 1.8);
+  assert.equal(console.rings[0].nodes[1].thermal_warning, false);
   assert.ok(console.rings[0].alerts.some(alert => alert.kind === 'thermal'));
   assert.ok(console.notes.some(note => /ACPI\/CPU/i.test(note.text)));
   assert.equal(console.recipe.display_name, 'DeepSeek-V4.1-Flash');
   assert.equal(console.rings[0].mode, 'recipe');
   assert.equal(console.rings[0].telemetry.cache_hit, 0.88);
+  assert.equal(console.rings[0].rates.decode_tps, 133.1);
+  assert.equal(console.rings[0].rates.decode_scope, 'live');
+  assert.equal(console.rings[0].rates.prefill_tps, 4292.2);
+  assert.equal(console.rings[0].rates.prefill_scope, 'session average');
+  assert.equal(console.rings[0].rates.connected, true);
   assert.equal(console.rings[0].telemetry.work_share, 1);
   assert.equal(console.rings[0].watchdog.mode_compatible, true);
   assert.equal(console.rings[0].cache.cache_hit, 0.88);
@@ -230,12 +240,12 @@ test('maintenance is not allowed to hide live serving evidence', () => {
   const result = ringConsoleForDisplay({metadata: maintenanceMetadata, gateway, hardwareMachines: [], watchdog: null, now: 1000});
   assert.equal(result.rings[0].health.state, 'maintenance');
   assert.equal(result.rings[0].production, false);
-  assert.equal(result.rings[0].telemetry.serving, true);
+  assert.equal(result.rings[0].telemetry.serving, false);
+  assert.equal(result.rings[0].telemetry.gateway_ready, true);
   assert.equal(result.rings[0].telemetry.admission_evidence, 'live');
   assert.ok(result.rings[0].alerts.some(alert => alert.kind === 'maintenance_conflict'));
-  assert.ok(result.rings[0].alerts.some(alert => alert.kind === 'maintenance_work'));
-  assert.ok(result.notes.some(note => /gateway reports it ready/i.test(note.text)));
-  assert.ok(result.notes.some(note => /maintenance label may be stale/i.test(note.text)));
+  assert.ok(result.rings[0].alerts.some(alert => /under recipe work/i.test(alert.text) && /Drain/i.test(alert.text)));
+  assert.ok(result.notes.some(note => /under recipe work/i.test(note.text) && /Drain/i.test(note.text)));
 });
 
 test('ring console reports unknown hardware and missing metadata honestly', () => {

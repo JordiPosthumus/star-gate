@@ -257,9 +257,21 @@ dialog#help-dialog p{font-size:12px;line-height:1.55;color:var(--muted,#9a9a9a);
 
 /* Read-only ring console: a logical ring is the unit, not one worker endpoint.
    The same card renders a three-node triangle or a four-node ring. */
-.rings-hero{margin:0 0 18px;padding:18px 20px;border:1px solid var(--line);border-radius:var(--radius);background:linear-gradient(135deg,#1b211d,#141816)}
-.rings-hero h2{font-size:clamp(26px,4vw,42px);font-weight:500;letter-spacing:-1.2px;margin:4px 0 4px;line-height:1.05;overflow-wrap:anywhere}
-.rings-hero .muted{margin:0;font-size:11.5px;line-height:1.55;overflow-wrap:anywhere}
+.rings-hero{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin:0 0 12px;padding:14px 16px;border:1px solid var(--line);border-radius:var(--radius);background:linear-gradient(135deg,#1b211d,#141816)}
+.rings-hero h2{font-size:clamp(22px,3vw,32px);font-weight:500;letter-spacing:-.9px;margin:3px 0 3px;line-height:1.05;overflow-wrap:anywhere}
+.rings-hero .muted{margin:0;font-size:11px;line-height:1.45;overflow-wrap:anywhere}
+.rings-status{margin:0;text-align:right;font-size:11px;line-height:1.5;color:var(--muted);white-space:nowrap}
+.rings-attention{display:grid;gap:5px;margin:0 0 12px}
+.rings-attention>p{margin:0;padding:7px 10px;border-left:3px solid var(--line);background:var(--panel);font-size:11px;line-height:1.45;color:var(--muted)}
+.rings-attention>p[data-level=warn]{border-left-color:#d6a01a;color:#f0c778}
+.rings-attention>p[data-level=info]{border-left-color:var(--accent)}
+.rings-attention details{font-size:10.5px;color:var(--muted);padding:0 10px}
+.rings-attention details p{margin:5px 0 0}
+.rings-more{margin-top:14px;border-top:1px solid var(--line);padding-top:8px}
+.rings-more>summary{font-size:10.5px;color:var(--muted);cursor:pointer}
+.rings-detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px;margin:10px 0}
+.rings-detail-grid h3{margin:0 0 4px;font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:var(--muted)}
+.rings-detail-grid p{margin:0;font-size:11px;line-height:1.5;overflow-wrap:anywhere}
 .rings-summary{display:grid;gap:10px;margin-bottom:16px}
 .ring-summary-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:10px}
 .ring-summary-card{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:12px 14px;min-width:0}
@@ -294,6 +306,18 @@ dialog#help-dialog p{font-size:12px;line-height:1.55;color:var(--muted,#9a9a9a);
 .ring-maintenance strong{font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:#f0c778}
 .ring-maintenance span{font-size:11.5px;line-height:1.5}
 .ring-maintenance small{font-size:10px;color:var(--muted)}
+.ring-rates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0 0}
+.ring-rate{border:1px solid var(--line);border-radius:9px;padding:9px 11px;min-width:0;background:#171b19}
+.ring-rate .label{display:block;font-size:9px;letter-spacing:.8px;color:var(--muted)}
+.ring-rate strong{display:block;font-size:26px;font-weight:500;letter-spacing:-.6px;line-height:1.1;margin:2px 0 1px;overflow-wrap:anywhere}
+.ring-rate strong span{font-size:10px;font-weight:400;letter-spacing:0;color:var(--muted)}
+.ring-rate small{display:block;font-size:9.5px;color:var(--muted)}
+.ring-rate.decode strong{color:#9fd4b6}.ring-rate.prefill strong{color:#e0b36a}
+.ring-verdict{margin:10px 0 0;font-size:12px;line-height:1.45}
+.ring-conflict{margin:7px 0 0;padding:7px 9px;border-left:3px solid #d6a01a;background:#26211a;color:#f0c778;font-size:10.5px;line-height:1.45}
+.ring-inline{display:flex;flex-wrap:wrap;gap:4px 12px;margin:8px 0 0;font-size:10.5px;color:var(--muted)}
+.ring-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:3px 12px;margin:8px 0 0;font-size:10.5px}
+.ring-facts dt{color:var(--muted)}.ring-facts dd{margin:0;overflow-wrap:anywhere}
 .ring-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0 0}
 .ring-metric{border:1px solid var(--line);border-radius:8px;padding:8px 9px;min-width:0;background:#171b19}
 .ring-metric strong{display:block;font-size:15px;font-weight:500;margin:3px 0 2px;overflow-wrap:anywhere}
@@ -322,4 +346,4 @@ dialog#help-dialog p{font-size:12px;line-height:1.55;color:var(--muted,#9a9a9a);
 .ring-watchdog-detail{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:8px 0 0;font-size:10.5px}
 .ring-watchdog-detail dt{color:var(--muted)}.ring-watchdog-detail dd{margin:0;overflow-wrap:anywhere}
 .rings-note{font-size:10.5px;line-height:1.6;color:var(--muted);margin:14px 0 0}
-@media(max-width:620px){.ring-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.ring-card{padding:16px}.ring-alignment th{width:30%}}
+@media(max-width:620px){.rings-hero{display:block}.rings-status{text-align:left;margin-top:8px;white-space:normal}.ring-rates{grid-template-columns:1fr 1fr}.ring-rate strong{font-size:22px}.ring-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.ring-card{padding:16px}.ring-alignment th{width:30%}}

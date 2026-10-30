@@ -27,11 +27,11 @@
 <section id="fleet-catalogue" class="fleet-catalogue" aria-label="fleet catalogue"></section>
 </section>
 <section id="view-rings" class="workspace-view rings-view" role="tabpanel" aria-labelledby="tab-rings" data-workspace-view="rings" hidden>
-<div class="rings-hero"><p class="ring-eyebrow">DEDICATED RECIPE</p><h2 id="rings-title">DeepSeek-V4.1-Flash</h2><p id="rings-subtitle" class="muted">Reading recipe identity…</p></div>
-<div class="section-heading"><h2>rings</h2><p id="rings-status" role="status">Reading ring console…</p></div>
-<div id="rings-summary" class="rings-summary"></div>
+<div class="rings-hero"><div><p class="ring-eyebrow">RINGS</p><h2 id="rings-title">DeepSeek-V4.1-Flash</h2><p id="rings-subtitle" class="muted">Reading recipe identity…</p></div><p id="rings-status" class="rings-status" role="status">Reading ring console…</p></div>
+<div id="rings-attention" class="rings-attention" hidden></div>
 <div id="rings-grid" class="rings-grid"></div>
-<p class="rings-note">Read-only ring console. It reads the gateway, hardware telemetry and the existing watchdog files; it does not start, stop or re-arm the watchdog. The pool context limit is shown as-is and is not changed here.</p>
+<details class="rings-more"><summary>Recipe, watchdog and all checks</summary><div id="rings-details"></div></details>
+<p class="rings-note">Read-only ring console. Decode and prefill are engine-reported rates; “live” is the current sample, “session avg” is the last completed-request average. It does not start, stop or re-arm the watchdog.</p>
 </section>
 <section id="view-media" class="workspace-view" role="tabpanel" aria-labelledby="tab-media" data-workspace-view="media" hidden>
 <div class="section-heading"><h2>Music &amp; video</h2><p id="media-status" role="status">Reading media services…</p></div>

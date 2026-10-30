@@ -534,7 +534,8 @@ export async function runDashboard(configPath, port) {
     snapshotAt=now;
     const hardwareMachines=physicalMachines.map(id=>({id,hardware:hardware.snapshot(id)}));
     const ringWatchdog=ringMetadata.available?readWatchdogState({metadata:ringMetadata,runtimeDir:path.dirname(config.state_file),now}):null;
-    const ringConsole=ringConsoleForDisplay({metadata:ringMetadata,gateway,hardwareMachines,watchdog:ringWatchdog,now});
+    const ringDevices=[...devices.values()].map(d=>({id:d.id,endpoint_metrics:endpointTelemetry.snapshot(d.id)}));
+    const ringConsole=ringConsoleForDisplay({metadata:ringMetadata,gateway,hardwareMachines,devices:ringDevices,watchdog:ringWatchdog,now});
     return cachedSnapshot=({server_records:serverRecords.snapshot(gateway?.workers?.map(w=>w.id)??[]),service:'dwarf-star-gate-dashboard', version: 1, time: now, started, read_only: !managementEnabled, worker_management:managementEnabled, gateway, gateway_at: gatewayAt, gateway_error: gatewayError, telemetry_error: writeError,monitoring_history:monitoringHistory.snapshot(),
     ring_console:ringConsole,
     continuity_door:continuityDoor,continuity_door_error:continuityDoorError,rate_peaks:ratePeaks.snapshot(),cache_continuity:requestHistory.cacheSnapshot(),generation_alerts:requestHistory.generationEvidence.snapshot(),

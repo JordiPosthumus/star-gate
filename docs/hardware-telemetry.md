@@ -137,13 +137,18 @@ metrics.
 ## ACPI thermal zones
 
 The `nvidia-linux` adapter also reads the kernel ACPI thermal zones
-(`/sys/class/thermal/thermal_zone*/type` and `temp`) on the same read-only SSH
-sample as the GPU temperature. Only `acpitz` zones are accepted, and the
-`acpitz` label is treated as a generic ACPI/board sensor, not as a labelled CPU
-package. The Rings tab shows the hottest ACPI zone next to the GPU temperature
-and warns at 80 °C, or at 70 °C when it is 15 °C above the GPU. Those are display
-thresholds, not hardware limits. The adapter never changes fan control,
-scheduling or the watchdog.
+(`/sys/class/thermal/thermal_zone*/{type,temp,trip_point_0_type,trip_point_0_temp}`)
+on the same read-only SSH sample as the GPU temperature. Only `acpitz` zones with
+a `critical` trip point are accepted. The `acpitz` label is treated as a generic
+ACPI/board sensor, not as a labelled CPU package.
+
+The Rings tab shows the hottest zone, its critical trip point and the remaining
+margin. It warns only when the margin is 5 °C or less. If the kernel does not
+expose a critical trip, the sample is shown as **limit unknown** and is not
+treated as a warning. On the Sparks, every `acpitz` zone exposes one `critical`
+trip at 104.8 °C; no lower passive or hot trip is exposed. That is the only hard
+threshold we can prove, and it is not a labelled CPU package limit. The adapter
+never changes fan control, scheduling or the watchdog.
 
 ## Honest energy boundary
 

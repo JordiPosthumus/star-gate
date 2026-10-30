@@ -314,16 +314,20 @@ function hardwareForDisplay(raw) {
   const temperatures = (Array.isArray(raw.temperature_current?.temperatures) ? raw.temperature_current.temperatures : [])
     .filter(row => row && typeof row === 'object' && typeof row.sensor === 'string' && Number.isFinite(row.celsius))
     .slice(0, 8)
-    .map(row => ({sensor: row.sensor, scope: row.scope, celsius: row.celsius}));
+    .map(row => ({sensor: row.sensor, scope: row.scope, celsius: row.celsius, critical_celsius: number(row.critical_celsius)}));
   const gpu = temperatures.find(row => row.scope === 'gpu') ?? null;
   const acpi = temperatures.filter(row => row.sensor.startsWith('acpitz')).reduce((best, row) => !best || row.celsius > best.celsius ? row : best, null);
   const cpu = temperatures.filter(row => row.scope === 'cpu').reduce((best, row) => !best || row.celsius > best.celsius ? row : best, null);
   const hot = acpi ?? cpu;
   const gap = hot && gpu ? hot.celsius - gpu.celsius : null;
-  const warning = hot !== null && (hot.celsius >= 80 || (hot.celsius >= 70 && gap !== null && gap >= 15));
+  const critical = hot ? (number(acpi?.critical_celsius) ?? number(cpu?.critical_celsius)) : null;
+  const margin = hot && critical !== null ? critical - hot.celsius : null;
+  const warning = hot !== null && margin !== null && margin <= 5;
   const note = hot === null
     ? 'No ACPI or CPU temperature is available; this is not a cool reading.'
-    : `Kernel thermal zones (${hot.sensor}, ${hot.scope}); this is not a labelled CPU package sensor. The GPU is ${gpu ? `${gpu.celsius} °C` : 'unknown'}.`;
+    : critical === null
+      ? `Kernel thermal zone (${hot.sensor}, ${hot.scope}); no critical trip point is exposed, so this is not treated as a warning. This is not a labelled CPU package sensor.`
+      : `Kernel thermal zone (${hot.sensor}, ${hot.scope}); critical trip ${critical} °C, ${margin.toFixed(1)} °C margin. This is a generic ACPI/board zone, not a labelled CPU package sensor. The GPU is ${gpu ? `${gpu.celsius} °C` : 'unknown'}.`;
   return {
     hardware_state: text(raw.state, 40) ?? 'unknown',
     temperature_c: number(gpu?.celsius),
@@ -331,6 +335,8 @@ function hardwareForDisplay(raw) {
     acpi_temperature_c: number(acpi?.celsius),
     cpu_temperature_c: number(cpu?.celsius),
     thermal_gap_c: number(gap),
+    thermal_critical_c: critical,
+    thermal_margin_c: number(margin),
     thermal_warning: warning,
     thermal_note: note,
     clock_mhz: number(current.clock_mhz),
@@ -379,15 +385,16 @@ function cacheFor(raw) {
   };
 }
 
-function telemetryFor(ring, worker, cache, workShare, serving) {
-  const admission = serving && isObject(worker.admission) ? worker.admission : {};
+function telemetryFor(ring, worker, cache, workShare, gatewayReady, production) {
+  const admission = gatewayReady && isObject(worker.admission) ? worker.admission : {};
   const longChat = isObject(admission.long_chat) ? admission.long_chat : {};
-  const capacity = serving && isObject(worker.execution_capacity) ? worker.execution_capacity : {};
+  const capacity = gatewayReady && isObject(worker.execution_capacity) ? worker.execution_capacity : {};
   return {
     window: '1h',
-    serving,
-    admission_evidence: serving ? 'live' : 'not_serving',
-    evidence: serving && cache && cache.completed !== null && cache.completed > 0 ? 'measured' : 'unknown',
+    serving: production,
+    gateway_ready: gatewayReady,
+    admission_evidence: gatewayReady ? 'live' : 'not_serving',
+    evidence: gatewayReady && cache && cache.completed !== null && cache.completed > 0 ? 'measured' : 'unknown',
     completed: cache?.completed ?? null,
     tokens: cache?.tokens ?? null,
     prompt_tokens: cache?.prompt_tokens ?? null,
@@ -400,22 +407,43 @@ function telemetryFor(ring, worker, cache, workShare, serving) {
     assigned_sessions: worker.assigned_sessions ?? null,
     engine_running: capacity.running ?? null,
     engine_waiting: capacity.waiting ?? null,
-    kv_cache_usage: serving ? number(admission.kv_cache_usage) : null,
-    headroom_tokens: serving ? integer(admission.headroom_tokens) : null,
-    long_chat_in_flight: serving ? integer(longChat.in_flight) : null,
-    long_chat_slots: serving ? integer(longChat.slots) : null,
+    kv_cache_usage: gatewayReady ? number(admission.kv_cache_usage) : null,
+    headroom_tokens: gatewayReady ? integer(admission.headroom_tokens) : null,
+    long_chat_in_flight: gatewayReady ? integer(longChat.in_flight) : null,
+    long_chat_slots: gatewayReady ? integer(longChat.slots) : null,
     recipe_revision: ring.recipe.revision ?? null,
     image: ring.recipe.image ?? null,
     image_role: ring.recipe.image_role ?? null,
   };
 }
 
-export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watchdog, now = Date.now()}) {
+function ratesFor(raw) {
+  if (!isObject(raw)) {
+    return {decode_tps: null, prefill_tps: null, decode_scope: 'unknown', prefill_scope: 'unknown', phase: null, connected: false, observed_at: null, error: 'No engine rate sample.'};
+  }
+  const liveDecode = number(raw.live_decode_tps);
+  const livePrefill = number(raw.live_prefill_tps);
+  const decode = liveDecode ?? number(raw.decode_tps);
+  const prefill = livePrefill ?? number(raw.prefill_tps);
+  return {
+    decode_tps: decode,
+    prefill_tps: prefill,
+    decode_scope: liveDecode !== null ? 'live' : decode !== null ? 'session average' : 'unknown',
+    prefill_scope: livePrefill !== null ? 'live' : prefill !== null ? 'session average' : 'unknown',
+    phase: text(raw.phase, 32),
+    connected: raw.connected === true,
+    observed_at: Number.isFinite(raw.at) ? new Date(raw.at).toISOString() : null,
+    error: text(raw.error, 120),
+  };
+}
+
+export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watchdog, devices, now = Date.now()}) {
   if (!metadata?.available) {
     return {available: false, read_only: true, generated_at: now, error: metadata?.error ?? 'Ring metadata is unavailable.'};
   }
   const workers = new Map((Array.isArray(gateway?.workers) ? gateway.workers : []).filter(row => row && typeof row.id === 'string').map(row => [row.id, row]));
   const hardware = new Map((Array.isArray(hardwareMachines) ? hardwareMachines : []).filter(row => row && typeof row.id === 'string').map(row => [row.id, row.hardware]));
+  const deviceRates = new Map((Array.isArray(devices) ? devices : []).filter(row => row && typeof row.id === 'string').map(row => [row.id, row.endpoint_metrics]));
   const transplant = isObject(gateway?.session_transplant) ? gateway.session_transplant : null;
   const transplantRings = new Map((Array.isArray(transplant?.rings) ? transplant.rings : []).filter(row => row && typeof row.id === 'string').map(row => [row.id, row]));
   const workByRing = new Map();
@@ -440,7 +468,7 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
     const ringWatchdog = watchdog?.rings?.[ring.id] ?? {protection: 'unknown', armed: false, paused: false, interval_ms: null, last_probe_at: null, failures: null, last_restart_at: null, last_event: null, last_result: null, stale: true, launchd_label: null};
     const cache = workByRing.get(ring.id);
     const workShare = cache && cache.completed !== null && cache.completed > 0 && totalWorkTokens > 0 ? cache.tokens / totalWorkTokens : null;
-    const telemetry = telemetryFor(ring, worker, cache, workShare, serving);
+    const telemetry = telemetryFor(ring, worker, cache, workShare, serving, production);
     const modeCompatible = ring.mode === 'maintenance' || supportedModes.includes(ring.mode);
     const nominal = ring.nominal;
     const liveLong = worker.admission?.long_chat;
@@ -492,8 +520,7 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
     const alerts = [];
     if (ring.maintenance) alerts.push({level: 'info', text: `${ring.label} is down for recipe work; readmission is pending.`});
     else if (!production) alerts.push({level: 'warn', text: `${ring.label} is not serving production traffic.`});
-    if (ring.maintenance && serving) alerts.push({level: 'warn', kind: 'maintenance_conflict', text: `${ring.label} is marked ${ring.mode}, but the gateway reports it ready${worker.load ? ` with ${worker.load} active` : ''}. Verify whether readmission is complete.`});
-    if (ring.maintenance && Number.isSafeInteger(cache?.completed) && cache.completed > 0) alerts.push({level: 'warn', kind: 'maintenance_work', text: `${ring.label} recorded ${cache.completed} completed turns in the last hour while marked ${ring.mode}; the maintenance label may be stale.`});
+    if (ring.maintenance && serving && ((worker.load ?? 0) > 0 || (worker.queued ?? 0) > 0 || (cache?.completed ?? 0) > 0)) alerts.push({level: 'warn', kind: 'maintenance_conflict', text: `${ring.label} is under recipe work, but the gateway is routing ${formatTokens(worker.load)} active and ${formatTokens(cache?.completed)} turns in the last hour. Drain it from the gateway to protect recipe work.`});
     if (worker.assigned_sessions !== null && worker.assigned_sessions > 0 && !production) alerts.push({level: 'warn', text: `${formatTokens(worker.assigned_sessions)} sessions are assigned to ${ring.label} while it is not serving production.`});
     if (ringWatchdog.protection === 'disarmed') alerts.push({level: 'warn', text: `The watchdog is disarmed; ${ring.label} will not be restarted automatically.`});
     if (ringWatchdog.stale) alerts.push({level: 'warn', text: `The watchdog probe for ${ring.label} is stale or missing.`});
@@ -522,6 +549,7 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
       health,
       production,
       telemetry,
+      rates: ratesFor(deviceRates.get(ring.id)),
       watchdog: {
         ...ringWatchdog,
         supported_modes: supportedModes,
@@ -552,7 +580,7 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
   for (const ring of rings) {
     if (ring.maintenance) notes.push({level: 'info', text: `${ring.label}: ${ring.maintenance.note}${ring.maintenance.owner ? ` (${ring.maintenance.owner})` : ''}`});
     if (ring.worker.assigned_sessions !== null && ring.worker.assigned_sessions > 0 && !ring.production) notes.push({level: 'warn', text: `${ring.label} has ${formatTokens(ring.worker.assigned_sessions)} assigned sessions while not serving production.`});
-    for (const alert of ring.alerts) if (['thermal', 'watchdog_mode', 'maintenance_conflict', 'maintenance_work'].includes(alert.kind)) notes.push(alert);
+    for (const alert of ring.alerts) if (['thermal', 'watchdog_mode', 'maintenance_conflict'].includes(alert.kind)) notes.push(alert);
   }
   const candidateRings = rings.filter(ring => ring.recipe.image_role === 'candidate');
   if (candidateRings.length) notes.push({level: 'info', text: `${candidateRings.map(ring => ring.label).join(', ')} running a candidate image; telemetry is tagged by image and is not mixed with the baseline.`});
