@@ -347,3 +347,5 @@ dialog#help-dialog p{font-size:12px;line-height:1.55;color:var(--muted,#9a9a9a);
 .ring-watchdog-detail dt{color:var(--muted)}.ring-watchdog-detail dd{margin:0;overflow-wrap:anywhere}
 .rings-note{font-size:10.5px;line-height:1.6;color:var(--muted);margin:14px 0 0}
 @media(max-width:620px){.rings-hero{display:block}.rings-status{text-align:left;margin-top:8px;white-space:normal}.ring-rates{grid-template-columns:1fr 1fr}.ring-rate strong{font-size:22px}.ring-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.ring-card{padding:16px}.ring-alignment th{width:30%}}
+
+footer a{color:var(--text);border-bottom:1px solid var(--line)}footer a:hover{color:var(--accent);border-color:var(--accent)}

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "description": "Star Gate: one local endpoint for a fleet of OpenAI-compatible inference servers",
+  "description": "Star Gate: continuity, routing and operations companion for the spark-ds41f DeepSeek-V4.1-Flash recipe",
   "type": "module",
   "engines": {
     "node": ">=22.22.2"

@@ -1,5 +1,20 @@
 # Star Gate credits
 
+## Christopher Owen and `spark-ds41f`
+
+Star Gate is the continuity, routing and operations companion to
+**[Christopher Owen](https://github.com/christopherowen)'s
+[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f)** recipe. The
+recipe provides the DeepSeek-V4.1-Flash image, vLLM and kernel work, TP3/TP4
+topology, context and KV sizing, startup and stop procedure, site profiles and
+promotion benchmarks. Star Gate provides the client endpoint, durable affinity,
+admission, the Door, ring-level evidence and the dashboard.
+
+The recipe is licensed under the Apache License 2.0. Star Gate is an independent
+companion; this credit does not imply Christopher's endorsement. Read
+[docs/spark-ds41f.md](docs/spark-ds41f.md) for the ownership boundary and the
+development pattern both repositories share.
+
 ## Salvatore “antirez” Sanfilippo and the DwarfStar contributors
 
 Star Gate began around the work of **[Salvatore “antirez” Sanfilippo](https://github.com/antirez)**

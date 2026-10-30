@@ -32,6 +32,39 @@ The demo dashboard uses `30011` (`npm run ui:demo`).
 5. **Update the map.** If you change a command, guarantee, or limitation, update
    `README.md` and the relevant `docs/` page in the same change.
 
+## Recipe pairing
+
+Star Gate is the **continuity, routing and operations companion** to
+[Christopher Owen's `spark-ds41f`](https://github.com/christopherowen/spark-ds41f)
+recipe. Read [`docs/spark-ds41f.md`](docs/spark-ds41f.md) before changing ring
+metadata, recipe-facing telemetry, the Rings page or a mode transition.
+
+The recipe owns the image, kernels, TP3/TP4 topology, context/KV sizing, startup
+and stop procedure and promotion benchmarks. Star Gate owns the client endpoint,
+affinity, admission, the Door, ring-level evidence, watchdog integration and the
+media transition. Do not duplicate recipe logic, and do not silently change the
+recipe's image, context, kernel or service state.
+
+## Change discipline
+
+Adopt the working pattern used by `spark-ds41f`:
+
+- **One causal variable per experiment.** Record the base commit, exact command,
+  workload, every run, the errors and the conclusion. Do not discard an
+  unfavorable run.
+- **Promotion is a record.** A candidate becomes a baseline only through a dated
+  promotion record and an immutable baseline, not because a dashboard looked
+  good.
+- **Plan, then apply.** Read-only is the default. A change that touches a serving
+  ring is explicit, named and authorized; it is never a side effect of opening a
+  page.
+- **Clean commits.** Do not deploy a dirty tree. Update code, tests and docs in
+  the same change. Do not add agent or tool attribution to commits.
+- **Keep the sources of truth separate.** The recipe's promoted configuration and
+  baseline manifest are authoritative for the recipe. `runtime/rings.json` is
+  the private companion metadata; `examples/rings.example.json` is its public
+  shape.
+
 ## Commands
 
 ```sh

@@ -3,11 +3,16 @@
 **One stable endpoint for a local fleet of model servers.**
 
 Star Gate (the repo and code still say **DSG**) is a small Node.js gateway that
-sits in front of several OpenAI-compatible inference servers. This installation is
-dedicated to **DeepSeek-V4.1-Flash** through Christopher Owen's `spark-ds41f`
-recipe; the gateway itself remains generic. — DGX Sparks, Macs,
+sits in front of several OpenAI-compatible inference servers — DGX Sparks, Macs,
 Linux boxes, or a mix — and gives your clients one address, one API key, and a
 dashboard that explains what the fleet is doing.
+
+It is built to pair with **Christopher Owen's
+[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f)** recipe. The
+recipe remains the source of truth for the model image, kernels, TP3/TP4
+topology, context/KV sizing and promotion benchmarks. Star Gate adds the stable
+client endpoint, durable conversation affinity, admission, the Continuity Door,
+the Rings console, watchdog integration and the media-mode transition.
 
 <img src="ds4-gateway/ui/logo.svg" alt="Star Gate logo" width="200">
 
@@ -16,6 +21,28 @@ dashboard that explains what the fleet is doing.
 > **Status: early, single-maintainer, and honest about it.** This started as one
 > person's home-fleet tool and is shared because it may be useful, not because it
 > is production-hardened. Read [Caveats](#caveats) before you rely on it.
+
+## Built to pair with `spark-ds41f`
+
+Star Gate is the **continuity, routing and operations companion** to
+[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f), not a second
+recipe. The recipe owns the image, kernels, topology, context/KV sizing and
+benchmarks. Star Gate owns the client contract, conversation affinity, queues,
+the Continuity Door, ring-level telemetry, watchdog integration and media mode.
+
+Star Gate is dedicated to that pairing. It still supports other
+OpenAI-compatible backends, but `spark-ds41f` is the reference contract and the
+only recipe the Rings console claims to understand.
+
+The tight pairing is deliberate: the gateway can reason about a ring as one
+serving unit, compare live decode/prefill/cache/KV behavior with the recipe's
+nominal values, treat maintenance as a real state, and show the kernel's actual
+thermal limit instead of guessing. The recipe stays authoritative; Star Gate does
+not silently change its image, context, kernel or service state.
+
+Read [Star Gate and spark-ds41f](docs/spark-ds41f.md) for the ownership
+boundary, credits, benefits and the development discipline both repositories
+share.
 
 ## What it does
 
@@ -202,6 +229,7 @@ Read [SECURITY.md](SECURITY.md) and [docs/publication-policy.md](docs/publicatio
 Start here:
 
 - [Simplified system overview](docs/simplified-system.md) — what each part does.
+- [Star Gate and spark-ds41f](docs/spark-ds41f.md) — the recipe pairing, credits, ownership boundary and shared development pattern.
 - [Gate Genie](docs/genie.md) — identity, brain ladder, authority, messaging.
 - [Installation and private runtime](docs/installation.md) — config, paths, services.
 - [New backend onboarding](docs/server-setup-guide.md) — add an engine.
@@ -255,11 +283,18 @@ Contributions: read [CONTRIBUTING.md](CONTRIBUTING.md). Keep the privacy rules i
 
 ## Credits
 
-Star Gate coordinates engines; it does not replace them. It began around
-[DwarfStar / DS4](https://github.com/antirez/ds4) by
-[Salvatore “antirez” Sanfilippo](https://github.com/antirez) and its contributors,
-and supports other OpenAI-compatible backends. Engine and model projects keep
-their own licenses and authorship. See [CREDITS.md](CREDITS.md).
+- **[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f)** — the
+  DeepSeek-V4.1-Flash recipe, image, kernels, topology, baselines and benchmark
+  work — is by [Christopher Owen](https://github.com/christopherowen) and is
+  licensed under the Apache License 2.0. Star Gate is an independent companion;
+  the credit does not imply his endorsement.
+- **Star Gate** is by [Jordi Posthumus](https://github.com/JordiPosthumus) and is
+  licensed under the MIT License.
+- Star Gate coordinates engines; it does not replace them. It began around
+  [DwarfStar / DS4](https://github.com/antirez/ds4) by
+  [Salvatore “antirez” Sanfilippo](https://github.com/antirez) and its
+  contributors, and supports other OpenAI-compatible backends. Engine and model
+  projects keep their own licenses and authorship. See [CREDITS.md](CREDITS.md).
 
 ## License
 
