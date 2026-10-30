@@ -1,0 +1,489 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const RING_CONSOLE_SCHEMA = 1;
+
+const numberFormat = new Intl.NumberFormat('en-US');
+const text = (value, limit = 160) => typeof value === 'string' && value.trim() ? value.trim().slice(0, limit) : null;
+const integer = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+const number = value => Number.isFinite(value) ? value : null;
+const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
+const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
+
+export function formatTokens(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? numberFormat.format(value) : 'unknown';
+}
+
+export function formatDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return 'unknown';
+  if (ms >= 86400000) return `${(ms / 86400000).toFixed(1).replace(/\.0$/, '')}d`;
+  if (ms >= 3600000) return `${(ms / 3600000).toFixed(1).replace(/\.0$/, '')}h`;
+  if (ms >= 60000) return `${Math.round(ms / 60000)}m`;
+  return `${Math.round(ms / 1000)}s`;
+}
+
+function nominalForDisplay(raw) {
+  if (!isObject(raw)) return {};
+  return {
+    context_length: integer(raw.context_length),
+    max_num_seqs: integer(raw.max_num_seqs),
+    max_num_batched_tokens: integer(raw.max_num_batched_tokens),
+    long_prefill_token_threshold: integer(raw.long_prefill_token_threshold),
+    max_parallel_prefills: integer(raw.max_parallel_prefills),
+    prefix_cache_retention_interval: integer(raw.prefix_cache_retention_interval),
+    kv_cache_memory_gb: number(raw.kv_cache_memory_gb),
+    kv_gate_tokens: integer(raw.kv_gate_tokens),
+  };
+}
+
+function nodeForMetadata(raw) {
+  if (!isObject(raw)) return null;
+  const name = text(raw.name, 64);
+  if (!name) return null;
+  return {
+    name,
+    recipe_name: text(raw.recipe_name, 64),
+    role: text(raw.role, 24),
+    hardware: text(raw.hardware, 64),
+  };
+}
+
+function maintenanceForDisplay(raw) {
+  if (!isObject(raw)) return null;
+  const state = text(raw.state, 32) ?? 'maintenance';
+  const note = text(raw.note, 240) ?? 'Readmission pending.';
+  return {
+    state,
+    owner: text(raw.owner, 80),
+    note,
+    since: timestamp(raw.since),
+  };
+}
+
+export function sanitizeRingMetadata(raw) {
+  if (!isObject(raw) || raw.schema !== RING_CONSOLE_SCHEMA) {
+    return {available: false, error: 'Ring metadata schema is missing or unsupported.'};
+  }
+  const recipe = isObject(raw.recipe) ? {
+    name: text(raw.recipe.name, 80),
+    repository: text(raw.recipe.repository, 120),
+    baseline: text(raw.recipe.baseline, 120),
+    model: text(raw.recipe.model, 120),
+    served_model: text(raw.recipe.served_model, 120),
+  } : {};
+  const watchdog = isObject(raw.watchdog) ? {
+    launchd_label: text(raw.watchdog.launchd_label, 120),
+    state_dir: text(raw.watchdog.state_dir, 160) ?? 'ring-watchdog',
+    arm_file: text(raw.watchdog.arm_file, 160) ?? 'ring-watchdog.armed',
+    paused_file: text(raw.watchdog.paused_file, 160),
+    log_file: text(raw.watchdog.log_file, 80) ?? 'watchdog.log',
+    interval_ms: integer(raw.watchdog.interval_ms) ?? 120000,
+  } : {state_dir: 'ring-watchdog', arm_file: 'ring-watchdog.armed', log_file: 'watchdog.log', interval_ms: 120000};
+  const rings = [];
+  for (const item of Array.isArray(raw.rings) ? raw.rings.slice(0, 8) : []) {
+    if (!isObject(item)) continue;
+    const id = text(item.id, 64);
+    if (!id) continue;
+    const nodes = (Array.isArray(item.nodes) ? item.nodes.slice(0, 8) : []).map(nodeForMetadata).filter(Boolean);
+    const head = text(item.head, 64) ?? nodes.find(node => node.role === 'head')?.name ?? null;
+    const ringRecipe = isObject(item.recipe) ? {
+      checkout: text(item.recipe.checkout, 120),
+      profile: text(item.recipe.profile, 160),
+      image: text(item.recipe.image, 160),
+      image_observed_at: timestamp(item.recipe.image_observed_at),
+    } : {};
+    rings.push({
+      id,
+      label: text(item.label, 80) ?? id,
+      shape: text(item.shape, 40) ?? 'unknown',
+      head,
+      nodes,
+      recipe: ringRecipe,
+      nominal: nominalForDisplay(item.nominal),
+      maintenance: maintenanceForDisplay(item.maintenance),
+      context_policy: text(item.context_policy, 240),
+    });
+  }
+  return {
+    available: true,
+    schema: RING_CONSOLE_SCHEMA,
+    recipe,
+    watchdog,
+    rings,
+  };
+}
+
+export function readRingMetadata(filePath) {
+  try {
+    return sanitizeRingMetadata(JSON.parse(fs.readFileSync(filePath, 'utf8')));
+  } catch (error) {
+    if (error?.code === 'ENOENT') return {available: false, error: 'Ring metadata is not configured.'};
+    return {available: false, error: 'Ring metadata could not be read.'};
+  }
+}
+
+function readTail(filePath, maxBytes = 262144) {
+  let descriptor = null;
+  try {
+    descriptor = fs.openSync(filePath, 'r');
+    const size = fs.fstatSync(descriptor).size;
+    const start = Math.max(0, size - maxBytes);
+    const buffer = Buffer.alloc(size - start);
+    fs.readSync(descriptor, buffer, 0, buffer.length, start);
+    return buffer.toString('utf8');
+  } catch {
+    return '';
+  } finally {
+    if (descriptor !== null) try { fs.closeSync(descriptor); } catch { /* The tail is already best effort. */ }
+  }
+}
+
+function exists(filePath) {
+  try { return fs.existsSync(filePath); } catch { return false; }
+}
+
+function mtime(filePath) {
+  try { return fs.statSync(filePath).mtimeMs; } catch { return null; }
+}
+
+function readInteger(filePath) {
+  try {
+    const value = Number.parseInt(fs.readFileSync(filePath, 'utf8').trim(), 10);
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function watchdogEventKind(message) {
+  if (/answering again/.test(message)) return 'recovered';
+  if (/probe failed/.test(message)) return 'probe_failed';
+  if (/container is RUNNING/.test(message)) return 'tunnel_fault';
+  if (/confirmed container not running/.test(message)) return 'container_down';
+  if (/NOT armed/.test(message)) return 'disarmed';
+  if (/REFUSING/.test(message)) return 'refused';
+  if (/restart command succeeded/.test(message)) return 'restarted';
+  if (/restart command failed/.test(message)) return 'restart_failed';
+  if (/restarting via/.test(message)) return 'restarting';
+  return 'event';
+}
+
+export function parseWatchdogLog(value) {
+  const events = [];
+  for (const line of String(value ?? '').split('\n')) {
+    const match = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})\s+([^:]+):\s+(.*)$/);
+    if (!match) continue;
+    const at = Date.parse(match[1]);
+    if (!Number.isFinite(at)) continue;
+    const ring = text(match[2], 64);
+    const message = text(match[3], 400);
+    if (!ring || !message) continue;
+    events.push({at, ring, message, kind: watchdogEventKind(message)});
+  }
+  return events;
+}
+
+export function readWatchdogState({metadata, runtimeDir, now = Date.now()}) {
+  const config = metadata?.watchdog ?? {};
+  const stateDir = path.resolve(runtimeDir, config.state_dir ?? 'ring-watchdog');
+  const armFile = path.resolve(runtimeDir, config.arm_file ?? 'ring-watchdog.armed');
+  const pausedFile = config.paused_file ? path.resolve(runtimeDir, config.paused_file) : null;
+  const intervalMs = integer(config.interval_ms) ?? 120000;
+  const events = parseWatchdogLog(readTail(path.join(stateDir, config.log_file ?? 'watchdog.log')));
+  const armed = exists(armFile);
+  const paused = pausedFile !== null && exists(pausedFile);
+  const protection = paused ? 'canary_paused' : armed ? 'armed' : exists(stateDir) ? 'disarmed' : 'unknown';
+  const rings = {};
+  let latestProbe = null;
+  for (const ring of metadata?.rings ?? []) {
+    const failuresPath = path.join(stateDir, `${ring.id}.failures`);
+    const failures = readInteger(failuresPath);
+    const lastProbeAt = mtime(failuresPath);
+    const restartSeconds = readInteger(path.join(stateDir, `${ring.id}.last_restart`));
+    const lastRestartAt = Number.isSafeInteger(restartSeconds) ? restartSeconds * 1000 : null;
+    const ringEvents = events.filter(event => event.ring === ring.id);
+    const lastEvent = ringEvents.at(-1) ?? null;
+    const lastResult = [...ringEvents].reverse().find(event => ['restarted', 'restart_failed', 'refused', 'disarmed'].includes(event.kind)) ?? null;
+    const stale = lastProbeAt === null || now - lastProbeAt > Math.max(intervalMs * 3, 300000);
+    if (lastProbeAt !== null) latestProbe = Math.max(latestProbe ?? 0, lastProbeAt);
+    rings[ring.id] = {
+      protection,
+      armed,
+      paused,
+      interval_ms: intervalMs,
+      last_probe_at: lastProbeAt,
+      failures,
+      last_restart_at: lastRestartAt,
+      last_event: lastEvent,
+      last_result: lastResult,
+      stale,
+      launchd_label: config.launchd_label ?? null,
+    };
+  }
+  return {
+    protection,
+    armed,
+    paused,
+    launchd_label: config.launchd_label ?? null,
+    interval_ms: intervalMs,
+    last_probe_at: latestProbe,
+    stale: Object.values(rings).length > 0 && Object.values(rings).every(ring => ring.stale),
+    rings,
+  };
+}
+
+function workerForDisplay(raw) {
+  if (!raw) return {present: false};
+  const capacity = isObject(raw.execution_capacity) ? raw.execution_capacity : {};
+  const admission = isObject(raw.admission) ? raw.admission : {};
+  const kv = isObject(admission.kv_gate) ? admission.kv_gate : {};
+  const longChat = isObject(admission.long_chat) ? admission.long_chat : {};
+  return {
+    present: true,
+    is_healthy: raw.is_healthy === true,
+    drained: raw.drained === true,
+    archived: raw.archived === true,
+    operator_paused: raw.operator_paused === true,
+    load: integer(raw.load),
+    queued: integer(raw.queued),
+    assigned_sessions: integer(raw.assigned_sessions),
+    served_model: text(raw.served_model, 120),
+    context_length: integer(raw.context_length),
+    max_concurrent_requests: integer(raw.max_concurrent_requests),
+    last_probe: timestamp(raw.last_probe),
+    probe_error: text(raw.probe_error, 80),
+    execution_capacity: {
+      running: number(capacity.running),
+      waiting: number(capacity.waiting),
+      effective_dispatch: integer(capacity.effective_dispatch),
+      engine_execution: integer(capacity.engine_execution),
+      source: text(capacity.source, 48),
+      mismatch: capacity.mismatch === true,
+    },
+    admission: {
+      kv_gate: {
+        enabled: kv.enabled === true,
+        pool_tokens: integer(kv.pool_tokens),
+        output_reserve_tokens: integer(kv.output_reserve_tokens),
+        peer_slots: integer(kv.peer_slots),
+        output_discount: number(kv.output_discount),
+      },
+      kv_cache_usage: number(admission.kv_cache_usage),
+      headroom_tokens: integer(admission.headroom_tokens),
+      reason: text(admission.reason, 80),
+      telemetry_at: timestamp(admission.telemetry_at),
+      long_chat: {
+        enabled: longChat.enabled === true,
+        min_prompt_tokens: integer(longChat.min_prompt_tokens),
+        slots: integer(longChat.slots),
+        in_flight: integer(longChat.in_flight),
+      },
+    },
+  };
+}
+
+function hardwareForDisplay(raw) {
+  const empty = {hardware_state: 'unknown', temperature_c: null, gpu_temperature_c: null, acpi_temperature_c: null, cpu_temperature_c: null, thermal_gap_c: null, thermal_warning: false, thermal_note: 'No thermal-zone sample is available.', clock_mhz: null, power_watts: null, memory_used_bytes: null, memory_total_bytes: null, accelerator_activity_pct: null, last_sample_at: null};
+  if (!raw) return empty;
+  const current = isObject(raw.current) ? raw.current : {};
+  const temperatures = (Array.isArray(raw.temperature_current?.temperatures) ? raw.temperature_current.temperatures : [])
+    .filter(row => row && typeof row === 'object' && typeof row.sensor === 'string' && Number.isFinite(row.celsius))
+    .slice(0, 8)
+    .map(row => ({sensor: row.sensor, scope: row.scope, celsius: row.celsius}));
+  const gpu = temperatures.find(row => row.scope === 'gpu') ?? null;
+  const acpi = temperatures.filter(row => row.sensor.startsWith('acpitz')).reduce((best, row) => !best || row.celsius > best.celsius ? row : best, null);
+  const cpu = temperatures.filter(row => row.scope === 'cpu').reduce((best, row) => !best || row.celsius > best.celsius ? row : best, null);
+  const hot = acpi ?? cpu;
+  const gap = hot && gpu ? hot.celsius - gpu.celsius : null;
+  const warning = hot !== null && (hot.celsius >= 80 || (hot.celsius >= 70 && gap !== null && gap >= 15));
+  const note = hot === null
+    ? 'No ACPI or CPU temperature is available; this is not a cool reading.'
+    : `Kernel thermal zones (${hot.sensor}, ${hot.scope}); this is not a labelled CPU package sensor. The GPU is ${gpu ? `${gpu.celsius} °C` : 'unknown'}.`;
+  return {
+    hardware_state: text(raw.state, 40) ?? 'unknown',
+    temperature_c: number(gpu?.celsius),
+    gpu_temperature_c: number(gpu?.celsius),
+    acpi_temperature_c: number(acpi?.celsius),
+    cpu_temperature_c: number(cpu?.celsius),
+    thermal_gap_c: number(gap),
+    thermal_warning: warning,
+    thermal_note: note,
+    clock_mhz: number(current.clock_mhz),
+    power_watts: number(current.power_watts),
+    memory_used_bytes: integer(current.memory_used_bytes),
+    memory_total_bytes: integer(current.memory_total_bytes),
+    accelerator_activity_pct: number(current.accelerator_activity_pct),
+    last_sample_at: timestamp(raw.last_sample_at) ?? number(current.time),
+  };
+}
+
+function nodeForDisplay(node, hardware) {
+  return {
+    name: node.name,
+    recipe_name: node.recipe_name,
+    role: node.role,
+    hardware: node.hardware,
+    ...hardwareForDisplay(hardware),
+  };
+}
+
+function alignmentRow(key, label, live, recipe, state, note) {
+  return {key, label, live, recipe, state, note};
+}
+
+function healthFor(ring, worker) {
+  if (ring.maintenance) return {state: 'maintenance', label: 'Recipe work', reason: ring.maintenance.note};
+  if (!worker.present) return {state: 'unknown', label: 'Not registered', reason: 'No gateway worker uses this ring id.'};
+  if (worker.archived) return {state: 'archived', label: 'Archived', reason: 'Registered but hidden from the fleet.'};
+  if (!worker.is_healthy && worker.drained) return {state: 'down', label: 'Down', reason: worker.probe_error ? `Last probe: ${worker.probe_error}` : 'Endpoint unavailable; routing is paused.'};
+  if (!worker.is_healthy) return {state: 'degraded', label: 'Unavailable', reason: worker.probe_error ? `Last probe: ${worker.probe_error}` : 'Endpoint readiness is unavailable.'};
+  if (worker.drained) return {state: 'paused', label: 'Paused', reason: 'Routing is paused; the engine may still be running.'};
+  return {state: 'healthy', label: 'Healthy', reason: 'Endpoint ready; routing is enabled.'};
+}
+
+function cacheFor(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const work = isObject(raw.work_last_hour) ? raw.work_last_hour : {};
+  return {
+    completed: integer(work.completed),
+    tokens: integer(work.tokens),
+    prompt_tokens: integer(work.prompt_tokens),
+    cached_tokens: integer(work.cached_tokens),
+    cache_hit: number(work.cache_hit),
+    cache_health: ['green', 'amber', 'unknown'].includes(work.cache_health) ? work.cache_health : 'unknown',
+  };
+}
+
+export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watchdog, now = Date.now()}) {
+  if (!metadata?.available) {
+    return {available: false, read_only: true, generated_at: now, error: metadata?.error ?? 'Ring metadata is unavailable.'};
+  }
+  const workers = new Map((Array.isArray(gateway?.workers) ? gateway.workers : []).filter(row => row && typeof row.id === 'string').map(row => [row.id, row]));
+  const hardware = new Map((Array.isArray(hardwareMachines) ? hardwareMachines : []).filter(row => row && typeof row.id === 'string').map(row => [row.id, row.hardware]));
+  const transplant = isObject(gateway?.session_transplant) ? gateway.session_transplant : null;
+  const transplantRings = new Map((Array.isArray(transplant?.rings) ? transplant.rings : []).filter(row => row && typeof row.id === 'string').map(row => [row.id, row]));
+  const poolContext = integer(gateway?.context_length);
+  const turns = integer(gateway?.conversation_turns);
+  const queueTimeout = integer(gateway?.queue_timeout_ms);
+  const rings = metadata.rings.map(ring => {
+    const worker = workerForDisplay(workers.get(ring.id));
+    const health = healthFor(ring, worker);
+    const production = !ring.maintenance && worker.present && worker.is_healthy && !worker.drained && !worker.archived;
+    const ringWatchdog = watchdog?.rings?.[ring.id] ?? {protection: 'unknown', armed: false, paused: false, interval_ms: null, last_probe_at: null, failures: null, last_restart_at: null, last_event: null, last_result: null, stale: true, launchd_label: null};
+    const cache = cacheFor(transplantRings.get(ring.id));
+    const nominal = ring.nominal;
+    const liveLong = worker.admission?.long_chat;
+    const liveKv = worker.admission?.kv_gate;
+    const alignment = [
+      alignmentRow(
+        'context', 'Context',
+        formatTokens(poolContext), formatTokens(nominal.context_length),
+        poolContext === null || nominal.context_length === null ? 'unknown' : poolContext < nominal.context_length ? 'by-design' : poolContext === nominal.context_length ? 'match' : 'review',
+        poolContext === null || nominal.context_length === null ? 'Pool context or worker capability is unavailable.' : `Pool cap is ${formatTokens(poolContext)}; the worker advertises ${formatTokens(worker.context_length ?? nominal.context_length)}. ${ring.context_policy ?? 'The pool cap is retained deliberately.'}`,
+      ),
+      alignmentRow(
+        'sequences', 'Gateway slots',
+        formatTokens(worker.max_concurrent_requests), formatTokens(nominal.max_num_seqs),
+        worker.max_concurrent_requests !== null && nominal.max_num_seqs !== null && worker.max_concurrent_requests === nominal.max_num_seqs ? 'match' : 'review',
+        'Gateway admission capacity compared with the recipe sequence count.',
+      ),
+      alignmentRow(
+        'long_chat', 'Long-chat admission',
+        liveLong?.enabled ? `${formatTokens(liveLong.slots)} slots @ ${formatTokens(liveLong.min_prompt_tokens)}` : 'off',
+        `${formatTokens(nominal.max_parallel_prefills)} prefill @ ${formatTokens(nominal.long_prefill_token_threshold)}`,
+        liveLong?.enabled && liveLong.slots === nominal.max_parallel_prefills && liveLong.min_prompt_tokens === nominal.long_prefill_token_threshold ? 'match' : 'review',
+        'Admission slots and engine prefill are different limits; several long prompts can serialize behind one prefill.',
+      ),
+      alignmentRow(
+        'kv_gate', 'KV gate',
+        formatTokens(liveKv?.pool_tokens), formatTokens(nominal.kv_gate_tokens),
+        liveKv?.pool_tokens != null && nominal.kv_gate_tokens != null && liveKv.pool_tokens >= nominal.kv_gate_tokens * 0.9 ? 'match' : 'review',
+        'The gateway gate reserves output headroom; it is not an extra execution slot.',
+      ),
+      alignmentRow(
+        'turns', 'Conversation turns',
+        formatTokens(turns), formatTokens(nominal.max_num_seqs),
+        turns !== null && nominal.max_num_seqs !== null && turns > nominal.max_num_seqs ? 'review' : 'match',
+        'A turn allowance above the recipe sequence count can pin request slots.',
+      ),
+      alignmentRow(
+        'queue', 'Queue timeout',
+        formatDuration(queueTimeout), '—', 'review',
+        `The recipe serves ${formatTokens(nominal.max_num_seqs)} sequences. A long queue wait is a policy choice, not extra capacity.`,
+      ),
+      alignmentRow(
+        'prefix_cache', 'Prefix retention',
+        'not exposed', formatTokens(nominal.prefix_cache_retention_interval), 'unknown',
+        'The engine setting is not exposed by the gateway; no live comparison is claimed.',
+      ),
+    ];
+    const nodes = ring.nodes.map(node => nodeForDisplay(node, hardware.get(node.hardware)));
+    const alerts = [];
+    if (ring.maintenance) alerts.push({level: 'info', text: `${ring.label} is down for recipe work; readmission is pending.`});
+    else if (!production) alerts.push({level: 'warn', text: `${ring.label} is not serving production traffic.`});
+    if (worker.assigned_sessions !== null && worker.assigned_sessions > 0 && !production) alerts.push({level: 'warn', text: `${formatTokens(worker.assigned_sessions)} sessions are assigned to ${ring.label} while it is not serving production.`});
+    if (ringWatchdog.protection === 'disarmed') alerts.push({level: 'warn', text: `The watchdog is disarmed; ${ring.label} will not be restarted automatically.`});
+    if (ringWatchdog.stale) alerts.push({level: 'warn', text: `The watchdog probe for ${ring.label} is stale or missing.`});
+    if (transplant?.paused) alerts.push({level: 'info', text: `Conversation transplant is paused: ${transplant.paused_reason ?? 'automatic moves stopped'}.`});
+    for (const node of nodes) {
+      if (!node.thermal_warning) continue;
+      const hot = node.acpi_temperature_c ?? node.cpu_temperature_c;
+      alerts.push({level: 'warn', kind: 'thermal', text: `${node.name}: ${hot} °C ACPI/CPU vs ${node.gpu_temperature_c ?? 'unknown'} °C GPU. ${node.thermal_note}`});
+    }
+    return {
+      id: ring.id,
+      label: ring.label,
+      shape: ring.shape,
+      head: ring.head,
+      nodes,
+      recipe: ring.recipe,
+      nominal,
+      maintenance: ring.maintenance,
+      context_policy: ring.context_policy,
+      worker,
+      health,
+      production,
+      watchdog: ringWatchdog,
+      cache,
+      transplant: transplant ? {enabled: transplant.enabled === true, mode: transplant.mode ?? null, paused: transplant.paused === true, reason: transplant.paused_reason ?? null} : null,
+      alignment,
+      alerts,
+    };
+  });
+  const counts = {total: rings.length, healthy: 0, production: 0, maintenance: 0, down: 0, unknown: 0, thermal: 0};
+  for (const ring of rings) {
+    if (ring.health.state === 'healthy') counts.healthy++;
+    if (ring.production) counts.production++;
+    if (ring.maintenance) counts.maintenance++;
+    if (['down', 'degraded'].includes(ring.health.state)) counts.down++;
+    if (ring.health.state === 'unknown') counts.unknown++;
+    counts.thermal += ring.nodes.filter(node => node.thermal_warning).length;
+  }
+  const notes = [];
+  for (const ring of rings) {
+    if (ring.maintenance) notes.push({level: 'info', text: `${ring.label}: ${ring.maintenance.note}${ring.maintenance.owner ? ` (${ring.maintenance.owner})` : ''}`});
+    if (ring.worker.assigned_sessions !== null && ring.worker.assigned_sessions > 0 && !ring.production) notes.push({level: 'warn', text: `${ring.label} has ${formatTokens(ring.worker.assigned_sessions)} assigned sessions while not serving production.`});
+    for (const alert of ring.alerts) if (alert.kind === 'thermal') notes.push(alert);
+  }
+  if (watchdog?.protection === 'disarmed') notes.push({level: 'warn', text: 'The ring watchdog is disarmed; a dark ring will not be restarted automatically.'});
+  else if (watchdog?.paused) notes.push({level: 'warn', text: 'The ring watchdog is paused for a canary; restart protection is not active.'});
+  if (transplant?.paused) notes.push({level: 'warn', text: `Conversation transplant is paused: ${transplant.paused_reason ?? 'automatic moves stopped'}.`});
+  return {
+    available: true,
+    read_only: true,
+    generated_at: now,
+    recipe: metadata.recipe,
+    watchdog: watchdog ? {
+      protection: watchdog.protection,
+      armed: watchdog.armed,
+      paused: watchdog.paused,
+      launchd_label: watchdog.launchd_label,
+      interval_ms: watchdog.interval_ms,
+      last_probe_at: watchdog.last_probe_at,
+      stale: watchdog.stale,
+    } : null,
+    rings,
+    counts,
+    notes,
+  };
+}

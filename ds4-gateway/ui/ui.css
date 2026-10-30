@@ -254,3 +254,63 @@ dialog#help-dialog p{font-size:12px;line-height:1.55;color:var(--muted,#9a9a9a);
 .transplant-state.regressed,.transplant-state.failed{color:#d9534f}
 .transplant-state.applied,.transplant-state.observed{color:#d6a01a}
 .transplant-state.wasted,.transplant-state.unverified{color:var(--muted,#9a9a9a)}
+
+/* Read-only ring console: a logical ring is the unit, not one worker endpoint.
+   The same card renders a three-node triangle or a four-node ring. */
+.rings-summary{display:grid;gap:10px;margin-bottom:16px}
+.ring-summary-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:10px}
+.ring-summary-card{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:12px 14px;min-width:0}
+.ring-summary-card strong{display:block;font-size:17px;font-weight:500;margin:5px 0 3px;overflow-wrap:anywhere}
+.ring-summary-card small{display:block;color:var(--muted);font-size:10.5px;line-height:1.5;overflow-wrap:anywhere}
+.ring-notes{list-style:none;display:grid;gap:5px;margin:0;padding:0}
+.ring-notes li{border-left:3px solid var(--line);padding:7px 10px;background:var(--panel);font-size:11px;line-height:1.5}
+.ring-notes li[data-level=warn]{border-left-color:#d6a01a;color:#f0c778}
+.ring-notes li[data-level=info]{border-left-color:var(--accent);color:var(--muted)}
+.rings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));gap:14px}
+.ring-card{border:1px solid var(--line);background:var(--panel);border-radius:var(--radius);padding:18px 20px 14px;min-width:0}
+.ring-card[data-state=maintenance]{border-color:#6d5a35}
+.ring-card[data-state=down]{border-color:#6b403a}
+.ring-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.ring-eyebrow{font-size:9.5px;letter-spacing:1.1px;text-transform:uppercase;color:var(--muted);margin:0}
+.ring-card h3{font-size:20px;font-weight:500;letter-spacing:-.4px;margin:4px 0 0;line-height:1.25;overflow-wrap:anywhere}
+.ring-id{font-size:10px;letter-spacing:.2px;color:var(--muted);font-weight:400;white-space:nowrap}
+.ring-head{font-size:10.5px;color:var(--muted);margin:4px 0 0}
+.ring-state{flex:0 0 auto;border:1px solid var(--line);border-radius:20px;padding:5px 9px;font-size:9.5px;letter-spacing:.6px;text-transform:uppercase;color:var(--muted)}
+.ring-state[data-state=healthy]{color:#9fd4b6;border-color:#42624e}
+.ring-state[data-state=maintenance]{color:#f0c778;border-color:#6d5a35}
+.ring-state[data-state=down],.ring-state[data-state=degraded]{color:var(--error);border-color:#6b403a}
+.ring-badges{display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:0 0 auto}
+.ring-thermal{border:1px solid #d6a01a;border-radius:20px;padding:4px 8px;font-size:9px;letter-spacing:.5px;text-transform:uppercase;color:#f0c778;white-space:nowrap}
+.ring-maintenance{display:grid;gap:3px;margin:12px 0 0;padding:10px 12px;border:1px solid #6d5a35;border-radius:9px;background:#26211a}
+.ring-maintenance strong{font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:#f0c778}
+.ring-maintenance span{font-size:11.5px;line-height:1.5}
+.ring-maintenance small{font-size:10px;color:var(--muted)}
+.ring-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0 0}
+.ring-metric{border:1px solid var(--line);border-radius:8px;padding:8px 9px;min-width:0;background:#171b19}
+.ring-metric strong{display:block;font-size:15px;font-weight:500;margin:3px 0 2px;overflow-wrap:anywhere}
+.ring-metric small{display:block;font-size:9.5px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+.ring-watchdog-state[data-state=ok]{color:#9fd4b6}.ring-watchdog-state[data-state=warn]{color:#f0c778}.ring-watchdog-state[data-state=unknown]{color:var(--muted)}
+.ring-nodes{list-style:none;display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0;padding:0}
+.ring-node{display:flex;flex-direction:column;gap:1px;border:1px solid var(--line);border-radius:7px;padding:5px 8px;min-width:0;font-size:10px}
+.ring-node strong{font-size:10.5px;font-weight:500;white-space:nowrap}
+.ring-node span{font-size:9px;color:var(--muted);white-space:nowrap}
+.ring-node[data-state=connected]{border-color:#42624e}.ring-node[data-state=stale],.ring-node[data-state=warn]{border-color:#d6a01a;background:#26211a}.ring-node[data-state=warn] span{color:#f0c778}.ring-node[data-state=unknown]{opacity:.75}
+.ring-alerts{list-style:none;display:grid;gap:4px;margin:11px 0 0;padding:0}
+.ring-alerts li{font-size:10.5px;line-height:1.5;color:var(--muted);border-left:3px solid var(--line);padding-left:8px}
+.ring-alerts li[data-level=warn]{color:#f0c778;border-left-color:#d6a01a}
+.ring-transplant{font-size:10.5px;color:#f0c778;margin:10px 0 0}
+.ring-details{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.ring-details>summary{font-size:10.5px;color:var(--muted);cursor:pointer}
+.ring-recipe-line{font-size:10.5px;line-height:1.5;color:var(--muted);margin:8px 0;overflow-wrap:anywhere}
+.ring-alignment{margin-top:6px}
+.ring-alignment th,.ring-alignment td{white-space:normal;vertical-align:top}
+.ring-alignment th{width:22%;font-size:9px}
+.ring-alignment td{font-size:10.5px;line-height:1.45}
+.ring-alignment tr[data-state=match] td:first-of-type{color:#9fd4b6}
+.ring-alignment tr[data-state=review] td:first-of-type{color:#f0c778}
+.ring-alignment tr[data-state=by-design] td:first-of-type{color:var(--muted)}
+.ring-alignment tr[data-state=unknown] td:first-of-type{color:var(--muted);opacity:.8}
+.ring-watchdog-detail{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 12px;margin:8px 0 0;font-size:10.5px}
+.ring-watchdog-detail dt{color:var(--muted)}.ring-watchdog-detail dd{margin:0;overflow-wrap:anywhere}
+.rings-note{font-size:10.5px;line-height:1.6;color:var(--muted);margin:14px 0 0}
+@media(max-width:620px){.ring-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.ring-card{padding:16px}.ring-alignment th{width:30%}}

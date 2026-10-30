@@ -46,6 +46,7 @@ import {dsgReport,invalidHttp} from './report.mjs';
 import {EngineAttribution} from './attribution.mjs';
 import {clientWatchForDisplay} from './client-watch.mjs';
 import {piClientForDisplay} from './pi-client-reports.mjs';
+import {readRingMetadata,readWatchdogState,ringConsoleForDisplay} from './ring-console.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const managementStates=new Set(['local','pending','connecting','ssh_process_active','verified','ssh_error','retrying']);
@@ -311,6 +312,7 @@ export async function runDashboard(configPath, port) {
   const {config} = loadConfig(configPath);
   let operations=null;
   port ??= dashboardPort(config);
+  const ringMetadata=readRingMetadata(config.rings_file?path.resolve(config.rings_file):path.join(path.dirname(config.state_file),'rings.json'));
   const fileSources = telemetryFiles(config.telemetry_files);
   const cacheSources=cacheInventoryDirectories(config.cache_directories);
   // includeLegacy: the DeepSeek TP3 rings are legacy native engines (no
@@ -515,7 +517,12 @@ export async function runDashboard(configPath, port) {
   let cachedSnapshot=null,snapshotAt=0;
   const snapshot = () => {
     const now=Date.now();if(cachedSnapshot&&now-snapshotAt<1000)return cachedSnapshot;
-    snapshotAt=now;return cachedSnapshot=({server_records:serverRecords.snapshot(gateway?.workers?.map(w=>w.id)??[]),service:'dwarf-star-gate-dashboard', version: 1, time: Date.now(), started, read_only: !managementEnabled, worker_management:managementEnabled, gateway, gateway_at: gatewayAt, gateway_error: gatewayError, telemetry_error: writeError,monitoring_history:monitoringHistory.snapshot(),
+    snapshotAt=now;
+    const hardwareMachines=physicalMachines.map(id=>({id,hardware:hardware.snapshot(id)}));
+    const ringWatchdog=ringMetadata.available?readWatchdogState({metadata:ringMetadata,runtimeDir:path.dirname(config.state_file),now}):null;
+    const ringConsole=ringConsoleForDisplay({metadata:ringMetadata,gateway,hardwareMachines,watchdog:ringWatchdog,now});
+    return cachedSnapshot=({server_records:serverRecords.snapshot(gateway?.workers?.map(w=>w.id)??[]),service:'dwarf-star-gate-dashboard', version: 1, time: now, started, read_only: !managementEnabled, worker_management:managementEnabled, gateway, gateway_at: gatewayAt, gateway_error: gatewayError, telemetry_error: writeError,monitoring_history:monitoringHistory.snapshot(),
+    ring_console:ringConsole,
     continuity_door:continuityDoor,continuity_door_error:continuityDoorError,rate_peaks:ratePeaks.snapshot(),cache_continuity:requestHistory.cacheSnapshot(),generation_alerts:requestHistory.generationEvidence.snapshot(),
     performance_lights:performanceHistory.snapshot(Date.now(),[...devices.values()].map(d=>({...d.snapshot(),connected:d.connected&&!gatewayError,active:performanceActive(d,gateway?.workers?.find(w=>w.id===d.id))}))),
     fleet_power:powerTools?{enabled:isCapabilityEnabled('fleet_power'),control:true}:null,
@@ -525,7 +532,7 @@ export async function runDashboard(configPath, port) {
     // so the toggle can reveal them in place.
     archived_workers:gateway?.archived??[],
     hardware_clock_ceiling_mhz:(()=>{const ceiling=hardware.config.clock_ceiling_mhz;return Number.isFinite(ceiling)?ceiling:null;})(),
-    hardware_machines:physicalMachines.map(id=>({id,hardware:hardware.snapshot(id)})),
+    hardware_machines:hardwareMachines,
     devices: [...devices.values()].map(d => ({...d.snapshot(),rolling_rates:fleetSpeed.workerRates(d.id),activity:activity.get(d.id),activity_markers:activity.getMarkers(d.id),hardware:hardware.snapshot(d.id),endpoint_metrics:(()=>{const value=endpointTelemetry.snapshot(d.id);if(!value)return null;const {request_rows,...display}=value;return display;})()})), events, attribution:attribution.snapshot(), notes: 'Engine-log rates are measurements from configured log collectors; OpenAI endpoint rates have separately labeled scopes. Cache counts cover observed prompt starts, not lifetime requests. Raw prompts and responses are excluded.' });
   };
   const isTesting=()=>continuityEnabled(config)&&testingSuspended(testingModeFile(config));

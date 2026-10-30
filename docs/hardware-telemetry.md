@@ -134,6 +134,17 @@ field ranges are bounded. Unknown keys and raw text are discarded; the file path
 and source rows never enter status, diagnostics, the Genie briefing or saved
 metrics.
 
+## ACPI thermal zones
+
+The `nvidia-linux` adapter also reads the kernel ACPI thermal zones
+(`/sys/class/thermal/thermal_zone*/type` and `temp`) on the same read-only SSH
+sample as the GPU temperature. Only `acpitz` zones are accepted, and the
+`acpitz` label is treated as a generic ACPI/board sensor, not as a labelled CPU
+package. The Rings tab shows the hottest ACPI zone next to the GPU temperature
+and warns at 80 °C, or at 70 °C when it is 15 °C above the GPU. Those are display
+thresholds, not hardware limits. The adapter never changes fan control,
+scheduling or the watchdog.
+
 ## Honest energy boundary
 
 Only `compute_module` and `system` watts are integrated. Samples more than one

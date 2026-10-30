@@ -1123,6 +1123,88 @@ function renderServerRecords(value){
   }
   if(value.unavailable?.length){const p=document.createElement('p');p.textContent='Some configuration records could not be read. Existing files were preserved.';items.append(p);}
 }
+function ringStateLabel(state){
+  return ({healthy:'Healthy',maintenance:'Recipe work',down:'Down',degraded:'Unavailable',paused:'Paused',archived:'Archived',unknown:'Unknown'})[state]??String(state??'unknown');
+}
+function ringNodeMarkup(node){
+  const bits=[];
+  if(node.role)bits.push(node.role);
+  if(node.hardware_state&&node.hardware_state!=='connected')bits.push(node.hardware_state);
+  if(Number.isFinite(node.gpu_temperature_c))bits.push(`GPU ${fmt(node.gpu_temperature_c)} °C`);
+  else if(Number.isFinite(node.temperature_c))bits.push(`GPU ${fmt(node.temperature_c)} °C`);
+  if(Number.isFinite(node.acpi_temperature_c))bits.push(`ACPI ${fmt(node.acpi_temperature_c)} °C`);
+  else if(Number.isFinite(node.cpu_temperature_c))bits.push(`CPU ${fmt(node.cpu_temperature_c)} °C`);
+  if(Number.isFinite(node.clock_mhz))bits.push(`${fmtWhole(node.clock_mhz)} MHz`);
+  const state=node.thermal_warning?'warn':node.hardware_state??'unknown';
+  return `<li class="ring-node" data-state="${esc(state)}" title="${esc(node.thermal_note??'')}"><strong>${esc(node.name??'Unknown node')}</strong><span>${esc(bits.join(' · ')||'hardware unknown')}</span></li>`;
+}
+function ringWatchdogLabel(protection){
+  return protection==='canary_paused'?'Canary paused':protection==='armed'?'Armed':protection==='disarmed'?'Disarmed':'Unknown';
+}
+function ringCardMarkup(ring){
+  const worker=ring.worker??{},health=ring.health??{},watchdog=ring.watchdog??{},cache=ring.cache;
+  const admission=worker.admission??{},kv=admission.kv_gate??{},longChat=admission.long_chat??{};
+  const state=health.state??'unknown';
+  const maintenance=ring.maintenance;
+  const workerState=!worker.present?'not registered':worker.is_healthy?(worker.drained?'paused':'ready'):'unavailable';
+  const engine=`${fmt(worker.execution_capacity?.running)} / ${fmt(worker.execution_capacity?.waiting)}`;
+  const kvText=Number.isFinite(kv.pool_tokens)?fmtWhole(kv.pool_tokens):'unknown';
+  const kvNote=Number.isFinite(admission.kv_cache_usage)?`${(admission.kv_cache_usage*100).toFixed(1)}% used · ${fmtWhole(admission.headroom_tokens)} headroom`:'usage unknown';
+  const longText=longChat.enabled?`${fmtWhole(longChat.slots)} slots`:'off';
+  const longNote=longChat.enabled?`${fmtWhole(longChat.min_prompt_tokens)} threshold · ${fmtWhole(longChat.in_flight)} in flight`:'not enabled';
+  const cacheText=cache&&Number.isFinite(cache.cache_hit)?`${Math.round(cache.cache_hit*100)}%`:'unknown';
+  const cacheNote=cache?`${fmtWhole(cache.completed)} done · ${fmtWhole(cache.tokens)} tokens · last hour`:'no measured work';
+  const maintenanceMarkup=maintenance?`<div class="ring-maintenance"><strong>${esc(maintenance.state==='recipe_work'?'Recipe work':maintenance.state)}</strong><span>${esc(maintenance.note)}</span><small>${esc(maintenance.owner??'owner unknown')}${maintenance.since?` · since ${esc(new Date(maintenance.since).toLocaleString())}`:''}</small></div>`:'';
+  const alerts=(ring.alerts??[]).map(alert=>`<li data-level="${esc(alert.level??'info')}">${esc(alert.text)}</li>`).join('');
+  const alignment=(ring.alignment??[]).map(row=>`<tr data-state="${esc(row.state??'unknown')}"><th scope="row">${esc(row.label)}</th><td>${esc(row.live??'unknown')}</td><td>${esc(row.recipe??'—')}</td><td>${esc(row.note??'')}</td></tr>`).join('');
+  const recipe=ring.recipe??{};
+  const recipeBits=[recipe.checkout?`checkout ${recipe.checkout}`:null,recipe.profile?`profile ${recipe.profile}`:null,recipe.image?`image ${recipe.image}`:'image unknown',recipe.image_observed_at?`observed ${new Date(recipe.image_observed_at).toLocaleString()}`:null].filter(Boolean);
+  const protection=watchdog.protection??'unknown';
+  const watchdogTone=protection==='armed'?'ok':protection==='unknown'?'unknown':'warn';
+  const watchdogLabel=ringWatchdogLabel(protection);
+  const lastProbe=Number.isFinite(watchdog.last_probe_at)?age(watchdog.last_probe_at,Date.now()):'unknown';
+  const lastRestart=Number.isFinite(watchdog.last_restart_at)?age(watchdog.last_restart_at,Date.now()):'no recorded restart';
+  const lastEvent=watchdog.last_event?.message??'No watchdog event recorded';
+  const transplant=ring.transplant;
+  const thermalCount=(ring.nodes??[]).filter(node=>node.thermal_warning).length;
+  return `<article class="ring-card" data-state="${esc(state)}">
+<div class="ring-card-head"><div><p class="ring-eyebrow">${esc(ring.shape??'unknown shape')} · ${fmtWhole(ring.nodes?.length??0)} nodes</p><h3>${esc(ring.label??ring.id)} <span class="ring-id">${esc(ring.id)}</span></h3><p class="ring-head">head ${esc(ring.head??'unknown')}</p></div><div class="ring-badges"><span class="ring-state" data-state="${esc(state)}">${esc(ringStateLabel(state))}</span>${thermalCount?`<span class="ring-thermal" title="ACPI/CPU thermal warning; the gateway health badge is separate.">${fmtWhole(thermalCount)} thermal</span>`:''}</div></div>
+${maintenanceMarkup}
+<div class="ring-metrics">
+<div class="ring-metric"><span class="label">GATEWAY</span><strong>${esc(workerState)}</strong><small>${fmtWhole(worker.load)} active · ${fmtWhole(worker.queued)} queued · ${fmtWhole(worker.assigned_sessions)} sessions</small></div>
+<div class="ring-metric"><span class="label">ENGINE</span><strong>${esc(engine)}</strong><small>running / waiting</small></div>
+<div class="ring-metric"><span class="label">KV GATE</span><strong>${esc(kvText)}</strong><small>${esc(kvNote)}</small></div>
+<div class="ring-metric"><span class="label">LONG CHAT</span><strong>${esc(longText)}</strong><small>${esc(longNote)}</small></div>
+<div class="ring-metric"><span class="label">CACHE · 1H</span><strong>${esc(cacheText)}</strong><small>${esc(cacheNote)}</small></div>
+<div class="ring-metric"><span class="label">WATCHDOG</span><strong class="ring-watchdog-state" data-state="${esc(watchdogTone)}">${esc(watchdogLabel)}</strong><small>probe ${esc(lastProbe)} · ${fmtWhole(watchdog.failures)} failures</small></div>
+</div>
+<ul class="ring-nodes" aria-label="Ring nodes">${(ring.nodes??[]).map(ringNodeMarkup).join('')||'<li class="ring-node">No node mapping.</li>'}</ul>
+${alerts?`<ul class="ring-alerts">${alerts}</ul>`:''}
+${transplant?.paused?`<p class="ring-transplant">Conversation transplant is paused: ${esc(transplant.reason??'automatic moves stopped')}.</p>`:''}
+<details class="ring-details"><summary>Recipe &amp; alignment</summary>
+<p class="ring-recipe-line">${esc(recipeBits.join(' · ')||'recipe identity unavailable')}</p>
+<div class="table-wrap"><table class="catalogue-table ring-alignment"><thead><tr><th scope="col">Setting</th><th scope="col">Live</th><th scope="col">Recipe</th><th scope="col">Note</th></tr></thead><tbody>${alignment||'<tr><td colspan="4" class="muted">No alignment rows.</td></tr>'}</tbody></table></div>
+</details>
+<details class="ring-details"><summary>Watchdog detail</summary>
+<dl class="ring-watchdog-detail"><dt>Protection</dt><dd>${esc(watchdogLabel)}</dd><dt>Last probe</dt><dd>${esc(lastProbe)}${watchdog.stale?' · stale':''}</dd><dt>Consecutive failures</dt><dd>${fmtWhole(watchdog.failures)}</dd><dt>Last restart</dt><dd>${esc(lastRestart)}</dd><dt>Last event</dt><dd>${esc(lastEvent)}</dd><dt>LaunchAgent</dt><dd>${esc(watchdog.launchd_label??'not configured')}</dd></dl>
+</details>
+</article>`;
+}
+function renderRings(s,now){
+  const value=s.ring_console,status=$('rings-status'),summary=$('rings-summary'),grid=$('rings-grid');
+  if(!value?.available){status.textContent=value?.error??'Ring console unavailable.';summary.innerHTML='';grid.innerHTML='';return;}
+  const counts=value.counts??{},recipe=value.recipe??{},watchdog=value.watchdog??{};
+  const thermal=counts.thermal??0;
+  status.textContent=`${fmtWhole(counts.total)} rings · ${fmtWhole(counts.production)} in production · ${fmtWhole(counts.maintenance)} in recipe work · ${fmtWhole(counts.down)} down · ${fmtWhole(thermal)} thermal`;
+  const notes=(value.notes??[]).map(note=>`<li data-level="${esc(note.level??'info')}">${esc(note.text)}</li>`).join('');
+  summary.innerHTML=`<div class="ring-summary-cards">
+<div class="ring-summary-card"><span class="label">PAIRED RECIPE</span><strong>${esc(recipe.name??'unknown')}</strong><small>${esc(recipe.repository??'repository unknown')} · baseline ${esc(recipe.baseline??'unknown')}</small></div>
+<div class="ring-summary-card"><span class="label">MODEL</span><strong>${esc(recipe.served_model??'unknown')}</strong><small>${esc(recipe.model??'model unknown')}</small></div>
+<div class="ring-summary-card"><span class="label">WATCHDOG</span><strong>${esc(ringWatchdogLabel(watchdog.protection??'unknown'))}</strong><small>${esc(watchdog.launchd_label??'label unknown')} · ${Number.isFinite(watchdog.last_probe_at)?`probe ${age(watchdog.last_probe_at,now)}`:'probe unknown'}</small></div>
+<div class="ring-summary-card"><span class="label">MODE</span><strong>Read-only</strong><small>No routing, context or watchdog changes</small></div>
+</div>${notes?`<ul class="ring-notes">${notes}</ul>`:''}`;
+  grid.innerHTML=(value.rings??[]).map(ringCardMarkup).join('')||'<p class="muted">No rings configured.</p>';
+}
 function render(s) {
   renderServerRecords(s.server_records);
   const g = s.gateway, now = s.time, stale = !!s.gateway_error;
@@ -1152,6 +1234,7 @@ function render(s) {
   archivedWorkers=s.archived_workers??[];
   renderArchiveToggle(archivedWorkers.length);
   renderRoutingMath(s,now);
+  renderRings(s,now);
   $('capacity-note').title=stale?'Live gateway status is unavailable.':!g?.total?'No model servers are registered. Open Settings to add your first endpoint.':schedulingExplanation(g,visibleWorkers,cap).trim();
   if(s.fleet_power?.control&&workerControlsReady&&!fleetPowerPolling){fleetPowerPolling=true;void fetch('/api/workers/power',{headers:{}}).then(r=>r.ok?r.json():null).then(p=>{fleetPower=p&&p.enabled!==undefined?p:null;renderDevices(lastDevicesSpec.devices,lastDevicesSpec.workers,lastDevicesSpec.now,lastDevicesSpec.stale,lastDevicesSpec.scales,lastDevicesSpec.controls);}).catch(()=>{}).finally(()=>{fleetPowerPolling=false;});}
   lastDevicesSpec={devices:s.devices.map(d=>({...d,cache_continuity:s.cache_continuity,performance_history:s.performance_lights})),workers:visibleWorkers,now,stale,scales,controls:workerControlsVisible};
@@ -1517,7 +1600,7 @@ function wireWorkerControls() {
     void workerAction('relocate',{request_id:offer.request_id,source:offer.source,destination:offer.destination,evidence_id:offer.evidence_id});
   });
 }
-const workspaceNames=['fleet','media','analytics','activity','brain','memory','soul','settings'];
+const workspaceNames=['fleet','rings','media','analytics','activity','brain','memory','soul','settings'];
 let currentWorkspace='fleet';
 function activateWorkspaceTab(requested,{focus=false,updateHash=false}={}) {
   const name=workspaceNames.includes(requested)?requested:'fleet';

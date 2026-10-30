@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "recipe": {
+    "name": "spark-ds41f",
+    "repository": "christopherowen/spark-ds41f",
+    "baseline": "replace-with-your-promoted-baseline",
+    "model": "DeepSeek-V4.1-Flash-1017",
+    "served_model": "deepseek-v4.1-flash"
+  },
+  "watchdog": {
+    "launchd_label": "com.example.ring-watchdog",
+    "state_dir": "ring-watchdog",
+    "arm_file": "ring-watchdog.armed",
+    "paused_file": "ring-watchdog.armed.canary-paused",
+    "log_file": "watchdog.log",
+    "interval_ms": 120000
+  },
+  "rings": [
+    {
+      "id": "ring-a",
+      "label": "Ring A",
+      "shape": "tp3-triangle",
+      "head": "spark-c",
+      "nodes": [
+        {"name": "spark-a", "recipe_name": "node-a", "role": "worker", "hardware": "spark-a"},
+        {"name": "spark-b", "recipe_name": "node-b", "role": "worker", "hardware": "spark-b"},
+        {"name": "spark-c", "recipe_name": "node-c", "role": "head", "hardware": "spark-c"}
+      ],
+      "recipe": {
+        "checkout": "spark-ds41f",
+        "profile": "config/site-ring-a.local.json",
+        "image": "spark-ds41f:replace-me",
+        "image_observed_at": null
+      },
+      "nominal": {
+        "context_length": 1048576,
+        "max_num_seqs": 8,
+        "max_num_batched_tokens": 8192,
+        "long_prefill_token_threshold": 4048,
+        "max_parallel_prefills": 1,
+        "prefix_cache_retention_interval": 512,
+        "kv_cache_memory_gb": 5.27,
+        "kv_gate_tokens": 4765898
+      },
+      "context_policy": "The pool context limit is an operator choice; this console does not change it.",
+      "maintenance": null
+    },
+    {
+      "id": "ring-b",
+      "label": "Ring B",
+      "shape": "tp4-ring",
+      "head": "spark-g",
+      "nodes": [
+        {"name": "spark-d", "recipe_name": "node-d", "role": "worker", "hardware": "spark-d"},
+        {"name": "spark-e", "recipe_name": "node-e", "role": "worker", "hardware": "spark-e"},
+        {"name": "spark-f", "recipe_name": "node-f", "role": "worker", "hardware": "spark-f"},
+        {"name": "spark-g", "recipe_name": "node-g", "role": "head", "hardware": "spark-g"}
+      ],
+      "recipe": {
+        "checkout": "spark-ds41f",
+        "profile": "config/site-ring-b.local.json",
+        "image": "spark-ds41f:replace-me",
+        "image_observed_at": null
+      },
+      "nominal": {
+        "context_length": 1048576,
+        "max_num_seqs": 16,
+        "max_num_batched_tokens": 8192,
+        "long_prefill_token_threshold": 8144,
+        "max_parallel_prefills": 1,
+        "prefix_cache_retention_interval": 8192,
+        "kv_cache_memory_gb": 11.27,
+        "kv_gate_tokens": null
+      },
+      "context_policy": "The pool context limit is an operator choice; this console does not change it.",
+      "maintenance": null
+    }
+  ]
+}

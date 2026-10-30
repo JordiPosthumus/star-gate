@@ -765,6 +765,18 @@ test('dashboard uses accessible persistent views instead of one overwhelming ver
   assert.match(js,/function activateWorkspaceTab/);assert.match(js,/ArrowRight/);assert.match(js,/history\?\.replaceState/);assert.match(js,/activateWorkspaceTab\('settings',\{updateHash:true\}\)/);
   assert.match(css,/\.workspace-tabs\{/);assert.match(css,/\.workspace-view\[hidden\]\{display:none\}/);assert.match(css,/\.workspace-tabs button\[aria-selected="true"\]/);
 });
+test('ring console UI renders 3- and 4-node rings, maintenance and ACPI thermal evidence',()=>{
+  const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
+  const nodes=new Map();
+  const context=vm.createContext({document:{getElementById:id=>{if(!nodes.has(id))nodes.set(id,{id,innerHTML:'',textContent:'',hidden:false});return nodes.get(id);}}});
+  vm.runInContext(source,context);
+  const ring=(id,shape,count,extra={})=>({id,label:id,shape,head:'head',maintenance:null,production:true,health:{state:'healthy',label:'Healthy',reason:''},nodes:Array.from({length:count},(_,i)=>({name:`n${i}`,role:i?'worker':'head',hardware_state:'connected',gpu_temperature_c:64,acpi_temperature_c:i?86:70,thermal_warning:i===1,thermal_note:'ACPI zone'})),recipe:{},nominal:{},worker:{present:true,is_healthy:true,drained:false,load:1,queued:0,assigned_sessions:2,execution_capacity:{running:1,waiting:0},admission:{kv_gate:{enabled:true,pool_tokens:3885523},kv_cache_usage:0.1,headroom_tokens:3000000,long_chat:{enabled:true,min_prompt_tokens:64000,slots:4,in_flight:1}}},watchdog:{protection:'armed',armed:true,last_probe_at:1000,failures:0,last_restart_at:null,last_event:null,stale:false},cache:{completed:1,tokens:100,cache_hit:0.9},transplant:{paused:false},alignment:[{key:'context',label:'Context',live:'524,288',recipe:'1,048,576',state:'by-design',note:'intentional'}],alerts:extra.alerts??[],...extra});
+  const value={available:true,read_only:true,recipe:{name:'spark-ds41f',repository:'repo',baseline:'r6x',model:'model',served_model:'served'},watchdog:{protection:'armed',launchd_label:'label',last_probe_at:1000,stale:false},counts:{total:2,production:1,maintenance:1,down:0},notes:[{level:'warn',text:'ACPI thermal warning'}],rings:[ring('ring-a','tp3-triangle',3),ring('ring-b','tp4-ring',4,{maintenance:{state:'recipe_work',owner:'owner',note:'recipe work',since:'2026-10-30T07:35:00-03:00'},health:{state:'maintenance',label:'Recipe work',reason:'recipe work'},production:false,alerts:[{level:'info',text:'recipe work'}]})]};
+  vm.runInContext(`renderRings(${JSON.stringify({time:1000,ring_console:value})},1000)`,context);
+  const html=nodes.get('rings-grid').innerHTML;
+  assert.match(html,/ring-a/);assert.match(html,/ring-b/);assert.match(html,/tp4-ring/);assert.match(html,/ACPI 86/);assert.match(html,/Recipe work/);assert.match(html,/data-state="warn"/);assert.doesNotMatch(html,/undefined|NaN|\[object Object\]/);
+});
+
 test('cache evidence health exposes epoch coverage and abstention without claiming a cache hit',async t=>{
   const {url}=await fixture(t),html=await (await fetch(url)).text(),js=await (await fetch(url+'/ui.js')).text();
   assert.match(html,/Cache evidence and cost · measured components/);assert.match(html,/id="cache-evidence-status"/);

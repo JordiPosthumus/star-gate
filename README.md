@@ -213,6 +213,7 @@ Start here:
 - [Agent API](docs/agent-api.md) and [Agent Watch](docs/agent-watch.md).
 - [Worker recovery](docs/worker-recovery.md) — opt-in, guarded.
 - [Hardware telemetry](docs/hardware-telemetry.md) — opt-in adapters.
+- [Ring console](docs/ring-console.md) — read-only ring health, watchdog state and ACPI thermal evidence.
 - [Media jobs](docs/media-jobs.md) — experimental.
 - [Roadmap](docs/roadmap.md) — direction, not promises.
 - [Screenshots](docs/screenshots.md) — how the demo images are produced.

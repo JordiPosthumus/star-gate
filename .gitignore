@@ -51,6 +51,9 @@ vendor/hermes/
 
 # Operator-local one-off scripts, handovers and unrelated scratch work.
 ring*-*.mjs
+# The ring console is a maintained source module, not an operator-local one-off.
+!ds4-gateway/ring-console.mjs
+!ds4-gateway/ring-console.test.mjs
 re-enroll-*.mjs
 unenroll-*.mjs
 pick_up_here*.md

@@ -15,6 +15,8 @@ const ACTIVITY_SCOPES=new Set(['gpu_kernel_time','accelerator']);
 const POWER_SCOPES=new Set(['compute_module','system','gpu_only']);
 const CLOCK_SCOPES=new Set(['sm','accelerator']);
 const TEMPERATURE_SENSORS={smc_tf14:'gpu',smc_tf04:'cpu',nvidia_gpu:'gpu',cpu_package:'cpu',gpu:'gpu',ambient:'ambient',board:'board'};
+const ACPI_SENSOR=/^acpitz\d+$/;
+const temperatureScope=sensor=>Object.hasOwn(TEMPERATURE_SENSORS,sensor??'')?TEMPERATURE_SENSORS[sensor]:ACPI_SENSOR.test(String(sensor??''))?'board':null;
 
 // This command is a source constant: configuration can choose the adapter and
 // sample interval, but can never inject a command or SSH option. Spark's unified
@@ -28,7 +30,7 @@ export function nvidiaLinuxCommand(intervalMs){
 
 export function nvidiaThermalCommand(intervalMs=60000){
   if(intervalMs!==60000)throw new Error('Thermal observer cadence is 60 seconds');
-  return "while :; do thermal=$(timeout 3s nvidia-smi --query-gpu=temperature.gpu,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_thermal_slowdown --format=csv,noheader,nounits -i 0 2>/dev/null | head -n 1); printf 'DSG_THERMAL_V1|%s\\n' \"$thermal\"; sleep 60; done";
+  return "while :; do thermal=$(timeout 3s nvidia-smi --query-gpu=temperature.gpu,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_thermal_slowdown --format=csv,noheader,nounits -i 0 2>/dev/null | head -n 1); zones=$(for z in /sys/class/thermal/thermal_zone*; do [ -r \"$z/temp\" ] || continue; type=$(cat \"$z/type\" 2>/dev/null); [ \"$type\" = acpitz ] || continue; printf '%s:%s,' \"${z##*thermal_zone}\" \"$(cat \"$z/temp\" 2>/dev/null)\"; done); printf 'DSG_THERMAL_V2|%s|%s\\n' \"$thermal\" \"$zones\"; sleep 60; done";
 }
 
 const finite=(value,min,max)=>{
@@ -47,11 +49,12 @@ const sampleShape=(raw,time=Date.now())=>{
   if(power!==null&&POWER_SCOPES.has(raw.power_scope))Object.assign(sample,{power_watts:power,power_scope:raw.power_scope});
   if(sample.power_watts!==undefined&&raw.power_sensor==='smc_pstr'&&raw.power_scope==='system')sample.power_sensor='smc_pstr';
   if(clock!==null&&CLOCK_SCOPES.has(raw.clock_scope))Object.assign(sample,{clock_mhz:clock,clock_scope:raw.clock_scope});
-  if(Array.isArray(raw.temperatures)&&raw.temperatures.length<=4){
+  if(Array.isArray(raw.temperatures)&&raw.temperatures.length<=8){
     const seen=new Set(),temperatures=[];
     for(const row of raw.temperatures){
-      const celsius=finite(row?.celsius,-50,150),measured=finite(row?.time??at,1,at);
-      if(!Object.hasOwn(TEMPERATURE_SENSORS,row?.sensor)||row.scope!==TEMPERATURE_SENSORS[row.sensor]||celsius===null||measured===null||seen.has(row.sensor))continue;
+      if(!row||typeof row!=='object')continue;
+      const scope=temperatureScope(row.sensor),celsius=finite(row?.celsius,-50,150),measured=finite(row?.time??at,1,at);
+      if(scope===null||row.scope!==scope||celsius===null||measured===null||seen.has(row.sensor))continue;
       seen.add(row.sensor);temperatures.push({sensor:row.sensor,scope:row.scope,celsius,time:measured});
     }
     if(temperatures.length)sample.temperatures=temperatures;
@@ -65,11 +68,24 @@ const sampleShape=(raw,time=Date.now())=>{
 
 export function parseNvidiaThermal(line,time=Date.now()){
   if(typeof line!=='string'||line.length>MAX_LINE)return null;
-  const [tag,values,...extra]=line.trim().split('|');if(tag!=='DSG_THERMAL_V1'||extra.length)return null;
-  const fields=(values??'').split(',').map(value=>value.trim());if(fields.length!==3)return null;
-  const [temperature,hardware,software]=fields,celsius=finite(temperature,-50,150),sample={time};
-  if(celsius!==null)sample.temperatures=[{sensor:'nvidia_gpu',scope:'gpu',celsius,time}];
-  if([hardware,software].every(value=>['Active','Not Active'].includes(value)))Object.assign(sample,{thermal_throttling:hardware==='Active'||software==='Active',thermal_sensor:'nvidia_gpu'});
+  const [tag,values,zones,...extra]=line.trim().split('|');if(!['DSG_THERMAL_V1','DSG_THERMAL_V2'].includes(tag)||extra.length)return null;
+  const fields=(values??'').split(',').map(value=>value.trim()),sample={time};
+  if(fields.length===3){
+    const [temperature,hardware,software]=fields,celsius=finite(temperature,-50,150);
+    if(celsius!==null)sample.temperatures=[{sensor:'nvidia_gpu',scope:'gpu',celsius,time}];
+    if([hardware,software].every(value=>['Active','Not Active'].includes(value)))Object.assign(sample,{thermal_throttling:hardware==='Active'||software==='Active',thermal_sensor:'nvidia_gpu'});
+  }
+  if(tag==='DSG_THERMAL_V2'&&zones){
+    const temperatures=sample.temperatures??[];
+    for(const entry of zones.split(',').filter(Boolean)){
+      const [index,raw]=entry.split(':'),zone=Number(index),milli=finite(raw,0,150000);
+      if(!Number.isInteger(zone)||zone<0||milli===null)continue;
+      const sensor=`acpitz${zone}`;
+      if(temperatures.some(row=>row.sensor===sensor))continue;
+      temperatures.push({sensor,scope:'board',celsius:milli/1000,time});
+    }
+    if(temperatures.length)sample.temperatures=temperatures.slice(0,8);
+  }
   return sampleShape(sample,time);
 }
 

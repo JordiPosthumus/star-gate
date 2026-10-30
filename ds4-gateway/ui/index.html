@@ -8,6 +8,7 @@
 <div id="warning" class="warning" role="status" hidden></div>
 <nav class="workspace-tabs" role="tablist" aria-label="Star Gate views">
 <button id="tab-fleet" type="button" role="tab" aria-selected="true" aria-controls="view-fleet" tabindex="0" data-workspace-tab="fleet">Fleet</button>
+<button id="tab-rings" type="button" role="tab" aria-selected="false" aria-controls="view-rings" tabindex="-1" data-workspace-tab="rings">Rings</button>
 <button id="tab-media" type="button" role="tab" aria-selected="false" aria-controls="view-media" tabindex="-1" data-workspace-tab="media">Media</button>
 <button id="tab-analytics" type="button" role="tab" aria-selected="false" aria-controls="view-analytics" tabindex="-1" data-workspace-tab="analytics">Load balancing</button>
 <button id="tab-activity" type="button" role="tab" aria-selected="false" aria-controls="view-activity" tabindex="-1" data-workspace-tab="activity">Activity</button>
@@ -59,6 +60,12 @@
 </section>
 <section class="section-heading"><h2>servers</h2></section><p id="routing-message" class="worker-message" role="status" aria-live="polite"></p><p><button id="archive-toggle" class="button" type="button" aria-pressed="false" hidden>Show archived services</button></p><ul class="activity-legend" aria-label="Activity timeline legend" hidden><li><span class="legend-swatch prefill" aria-hidden="true"></span>Prefill</li><li><span class="legend-swatch decode" aria-hidden="true"></span>Decode</li><li><span class="legend-swatch working" aria-hidden="true"></span>Busy · phase unavailable</li><li><span class="legend-swatch idle" aria-hidden="true"></span>Idle / off</li><li><span class="legend-swatch unknown" aria-hidden="true"></span>Gap = unknown</li></ul><section id="devices" class="devices" aria-label="servers"><p class="muted">Reading server status. Engine timings appear when logs are available.</p></section>
 <section id="fleet-catalogue" class="fleet-catalogue" aria-label="fleet catalogue"></section>
+</section>
+<section id="view-rings" class="workspace-view rings-view" role="tabpanel" aria-labelledby="tab-rings" data-workspace-view="rings" hidden>
+<div class="section-heading"><h2>rings</h2><p id="rings-status" role="status">Reading ring console…</p></div>
+<div id="rings-summary" class="rings-summary"></div>
+<div id="rings-grid" class="rings-grid"></div>
+<p class="rings-note">Read-only ring console. It reads the gateway, hardware telemetry and the existing watchdog files; it does not start, stop or re-arm the watchdog. The pool context limit is shown as-is and is not changed here.</p>
 </section>
 <section id="view-media" class="workspace-view" role="tabpanel" aria-labelledby="tab-media" data-workspace-view="media" hidden>
 <div class="section-heading"><h2>Music &amp; video</h2><p id="media-status" role="status">Reading media services…</p></div>
