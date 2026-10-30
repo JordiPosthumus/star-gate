@@ -81,8 +81,10 @@ Star Gate records the recipe identity in private runtime metadata:
 }
 ```
 
-The private file also records each ring's shape, head, nodes, profile, image,
-nominal context/sequence/KV values, and maintenance state. The public example is
+The private file also records each ring's shape, head, recipe nodes, profile,
+image, nominal context/sequence/KV values, and maintenance state. Recipe node
+names are the identity; gateway SSH aliases are transport only and are shown
+separately. The public example is
 [`examples/rings.example.json`](../examples/rings.example.json); private node
 names, addresses, images and site profiles stay out of Git.
 

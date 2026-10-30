@@ -28,23 +28,23 @@
       "id": "ring-a",
       "label": "Ring A",
       "shape": "tp3-triangle",
-      "head": "spark-c",
+      "head": "node-c",
       "nodes": [
         {
-          "name": "spark-a",
-          "recipe_name": "node-a",
+          "name": "node-a",
+          "ssh": "spark-a-lan",
           "role": "worker",
           "hardware": "spark-a"
         },
         {
-          "name": "spark-b",
-          "recipe_name": "node-b",
+          "name": "node-b",
+          "ssh": "spark-b-lan",
           "role": "worker",
           "hardware": "spark-b"
         },
         {
-          "name": "spark-c",
-          "recipe_name": "node-c",
+          "name": "node-c",
+          "ssh": "spark-c-lan",
           "role": "head",
           "hardware": "spark-c"
         }
@@ -83,29 +83,29 @@
       "id": "ring-b",
       "label": "Ring B",
       "shape": "tp4-ring",
-      "head": "spark-g",
+      "head": "node-g",
       "nodes": [
         {
-          "name": "spark-d",
-          "recipe_name": "node-d",
+          "name": "node-d",
+          "ssh": "spark-d-lan",
           "role": "worker",
           "hardware": "spark-d"
         },
         {
-          "name": "spark-e",
-          "recipe_name": "node-e",
+          "name": "node-e",
+          "ssh": "spark-e-lan",
           "role": "worker",
           "hardware": "spark-e"
         },
         {
-          "name": "spark-f",
-          "recipe_name": "node-f",
+          "name": "node-f",
+          "ssh": "spark-f-lan",
           "role": "worker",
           "hardware": "spark-f"
         },
         {
-          "name": "spark-g",
-          "recipe_name": "node-g",
+          "name": "node-g",
+          "ssh": "spark-g-lan",
           "role": "head",
           "hardware": "spark-g"
         }

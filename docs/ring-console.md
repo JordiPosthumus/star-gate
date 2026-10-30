@@ -51,9 +51,9 @@ intentionally small:
       "shape": "tp3-triangle",
       "head": "spark-c",
       "nodes": [
-        {"name": "spark-a", "role": "worker", "hardware": "spark-a"},
-        {"name": "spark-b", "role": "worker", "hardware": "spark-b"},
-        {"name": "spark-c", "role": "head", "hardware": "spark-c"}
+        {"name": "spark-a", "ssh": "spark-a-lan", "role": "worker", "hardware": "spark-a"},
+        {"name": "spark-b", "ssh": "spark-b-lan", "role": "worker", "hardware": "spark-b"},
+        {"name": "spark-c", "ssh": "spark-c-lan", "role": "head", "hardware": "spark-c"}
       ],
       "mode": "recipe",
       "media": {
@@ -98,9 +98,16 @@ There is no ring-maintenance write API. Drain and resume through the existing
 gateway control socket; clear the annotation when readmitting. The console only
 reads the drain state and renders it.
 
+The recipe node map is the node identity. `name` is the recipe node name, taken
+from the recipe's `config/nodes-<ring>.local.json`; `ssh` is the gateway's
+transport alias and is shown as `ssh ...` next to the node. The two naming
+systems are different by design, so the console never renames a recipe node to
+its SSH alias. `head` is also a recipe node name.
+
 The recipe image and vLLM tree are recorded identities, not live container
-fingerprints. The console says **image unknown** when it has not been recorded. `image_role` is
-`baseline` or `candidate`; a candidate is not presented as the promoted baseline.
+fingerprints. The console says **image unknown** when it has not been recorded.
+`image_role` is `baseline` or `candidate`; a candidate is not presented as the
+promoted baseline.
 
 `mode` is one of `recipe`, `media`, `dev` or `paused`; a drained ring with a
 recipe-work annotation is shown as `maintenance`. The mode is a label today,
@@ -204,6 +211,21 @@ A failed probe during boot is **not** a fault. Cold boot can take up to about
 or marked failed only because `/v1/models` is not ready while the engine is
 still loading. The recipe agent's explicit safe-to-readmit signal is required;
 health alone is not consent.
+
+## Maintenance protocol
+
+The recipe agent posts two one-line signals:
+
+- `ring2 down for <purpose>, ETA <n> min`
+- `ring2 readmitted <HH:MM>, verified: /health 200, /v1/models 200,
+  2-token completion 200, cluster-ready marker on all nodes`
+
+Star Gate drains the worker and writes the annotation on the first signal. On
+the second, it verifies the gateway is not drained and clears the annotation.
+The annotation does **not** auto-expire silently: if the worker is resumed
+without a readmission signal, the console keeps the stale-annotation warning.
+A generic health probe is not a recipe readmission; the recipe readiness gate
+is separate.
 
 ## Current limits
 

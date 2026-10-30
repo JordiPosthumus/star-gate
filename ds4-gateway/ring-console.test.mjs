@@ -20,7 +20,7 @@ const ring = (id, overrides = {}) => ({
   nodes: [
     {name: 'Spark 4', recipe_name: 'gx10-6a4e', role: 'worker', hardware: 'spark4'},
     {name: 'Spark 5', recipe_name: 'gx10-7000', role: 'worker', hardware: 'spark5'},
-    {name: 'Spark 6', recipe_name: 'gx10-4417', role: 'head', hardware: 'spark6'},
+    {name: 'Spark 6', recipe_name: 'gx10-4417', ssh: 'Spark6-lan', role: 'head', hardware: 'spark6'},
   ],
   recipe: {checkout: 'spark-ds41f-c10', profile: 'config/site-c10-ring1.local.json', image: 'spark-ds41f:demo'},
   nominal: {
@@ -43,7 +43,7 @@ const metadata = sanitizeRingMetadata({
   rings: [
     ring('ring1'),
     ring('ring2', {shape: 'tp4-ring', head: 'Spark 1', nodes: [
-      {name: 'Spark 1', recipe_name: 'spark1', role: 'head', hardware: 'spark1'},
+      {name: 'Spark 1', recipe_name: 'spark1', ssh: 'Spark', role: 'head', hardware: 'spark1'},
       {name: 'Spark 2', recipe_name: 'spark2', role: 'worker', hardware: 'spark2'},
       {name: 'Spark 3', recipe_name: 'spark3', role: 'worker', hardware: 'spark3'},
       {name: 'Spark 4', recipe_name: 'spark4', role: 'worker', hardware: 'spark4'},
@@ -60,9 +60,28 @@ test('ring metadata keeps 3- and 4-node shapes, maintenance ownership and bounde
   assert.equal(metadata.rings[1].shape, 'tp4-ring');
   assert.equal(metadata.rings[1].maintenance.owner, 'SparkSetup agent');
   assert.equal(metadata.rings[1].nominal.max_num_seqs, 8);
-  assert.equal(metadata.rings[1].head, 'Spark 1');
+  assert.equal(metadata.rings[1].head, 'spark1');
   assert.equal(sanitizeRingMetadata({schema: 2}).available, false);
   assert.equal(sanitizeRingMetadata({schema: 1, rings: 'not-an-array'}).rings.length, 0);
+});
+
+test('node identity is the recipe name and ssh is transport', () => {
+  const md = sanitizeRingMetadata({
+    schema: 1,
+    rings: [{
+      id: 'ring2',
+      head: 'spark1',
+      nodes: [
+        {name: 'spark1', ssh: 'Spark', role: 'head', hardware: 'spark1'},
+        {name: 'spark2', role: 'worker', hardware: 'spark2'},
+      ],
+    }],
+  });
+  assert.equal(md.rings[0].head, 'spark1');
+  assert.equal(md.rings[0].nodes[0].name, 'spark1');
+  assert.equal(md.rings[0].nodes[0].ssh, 'Spark');
+  assert.equal(md.rings[0].nodes[1].name, 'spark2');
+  assert.equal(md.rings[0].nodes[1].ssh, null);
 });
 
 test('watchdog log parsing distinguishes probe, tunnel, restart and disarm events', () => {
@@ -153,6 +172,12 @@ test('ring console keeps production, maintenance and unknown states separate and
   assert.equal(console.rings[0].health.state, 'healthy');
   assert.equal(console.rings[0].production, true);
   assert.equal(console.rings[0].nodes.length, 3);
+  assert.equal(console.rings[0].head, 'gx10-4417');
+  assert.equal(console.rings[0].nodes.find(node => node.role === 'head').name, 'gx10-4417');
+  assert.equal(console.rings[0].nodes.find(node => node.role === 'head').ssh, 'Spark6-lan');
+  assert.equal(console.rings[1].head, 'spark1');
+  assert.equal(console.rings[1].nodes.find(node => node.role === 'head').name, 'spark1');
+  assert.equal(console.rings[1].nodes.find(node => node.role === 'head').ssh, 'Spark');
   assert.equal(console.rings[0].nodes[0].temperature_c, 70);
   assert.equal(console.rings[0].nodes[0].gpu_temperature_c, 70);
   assert.equal(console.rings[0].nodes[0].acpi_temperature_c, 103);

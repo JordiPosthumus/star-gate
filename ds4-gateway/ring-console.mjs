@@ -42,11 +42,15 @@ function nominalForDisplay(raw) {
 
 function nodeForMetadata(raw) {
   if (!isObject(raw)) return null;
-  const name = text(raw.name, 64);
-  if (!name) return null;
+  // The recipe node map is the identity. `name` is the recipe name; `ssh` is
+  // transport only. Older files used `name` for the SSH alias and put the
+  // recipe name in `recipe_name`, so keep that as a compatibility fallback.
+  const recipeName = text(raw.recipe_name, 64) ?? text(raw.name, 64);
+  if (!recipeName) return null;
   return {
-    name,
-    recipe_name: text(raw.recipe_name, 64),
+    name: recipeName,
+    recipe_name: recipeName,
+    ssh: text(raw.ssh, 64),
     role: text(raw.role, 24),
     hardware: text(raw.hardware, 64),
   };
@@ -95,8 +99,11 @@ export function sanitizeRingMetadata(raw) {
     if (!isObject(item)) continue;
     const id = text(item.id, 64);
     if (!id) continue;
-    const nodes = (Array.isArray(item.nodes) ? item.nodes.slice(0, 8) : []).map(nodeForMetadata).filter(Boolean);
-    const head = text(item.head, 64) ?? nodes.find(node => node.role === 'head')?.name ?? null;
+    const rawNodes = Array.isArray(item.nodes) ? item.nodes.slice(0, 8) : [];
+    const nodes = rawNodes.map(nodeForMetadata).filter(Boolean);
+    const headRaw = text(item.head, 64);
+    const headRawNode = headRaw ? rawNodes.find(node => node && [text(node.name, 64), text(node.recipe_name, 64), text(node.ssh, 64)].includes(headRaw)) : null;
+    const head = (headRawNode ? nodeForMetadata(headRawNode)?.name : null) ?? nodes.find(node => node.role === 'head')?.name ?? headRaw ?? null;
     const ringRecipe = isObject(item.recipe) ? {
       checkout: text(item.recipe.checkout, 120),
       profile: text(item.recipe.profile, 160),
@@ -356,6 +363,7 @@ function nodeForDisplay(node, hardware) {
   return {
     name: node.name,
     recipe_name: node.recipe_name,
+    ssh: node.ssh,
     role: node.role,
     hardware: node.hardware,
     ...hardwareForDisplay(hardware),

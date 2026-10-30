@@ -1181,6 +1181,7 @@ function ringImageRoleLabel(role){
 function ringNodeMarkup(node){
   const bits=[];
   if(node.role)bits.push(node.role);
+  if(node.ssh)bits.push(`ssh ${node.ssh}`);
   if(node.hardware_state&&node.hardware_state!=='connected')bits.push(node.hardware_state);
   if(Number.isFinite(node.gpu_temperature_c))bits.push(`GPU ${fmt(node.gpu_temperature_c)} °C`);
   else if(Number.isFinite(node.temperature_c))bits.push(`GPU ${fmt(node.temperature_c)} °C`);
