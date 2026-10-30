@@ -58,6 +58,8 @@ ring*-*.mjs
 !ds4-gateway/ring-watchdog-policy.test.mjs
 !ds4-gateway/ring-mode.mjs
 !ds4-gateway/ring-mode.test.mjs
+!ds4-gateway/ring-media.mjs
+!ds4-gateway/ring-media.test.mjs
 re-enroll-*.mjs
 unenroll-*.mjs
 pick_up_here*.md

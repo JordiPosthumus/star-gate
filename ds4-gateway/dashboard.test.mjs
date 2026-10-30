@@ -584,6 +584,27 @@ test('machine temperature history is bounded, read-only and validates the window
   response=await fetch(`${base}/api/hardware/spark-1/temperature?extra=1`);assert.equal(response.status,400);
   response=await fetch(`${base}/api/hardware/spark-1/temperature`,{method:'POST'});assert.equal(response.status,405);
 });
+test('media status includes the ring-centric catalog and never claims an executor',async t=>{
+  const mediaTools={tool:async()=>({enabled:true,engines:[{id:'h3',label:'MiniMax H3',kind:'video',supported:true}],jobs:[],hosts:[]})};
+  const ring={id:'ring-a',label:'Ring A',mode:'recipe',head:'head-a',maintenance:null,production:true,media:{configured:false,engine:null,target:null,state:'not_configured'},watchdog:{mode_aware:false},nodes:[]};
+  const server=createDashboard(()=>({ring_console:{rings:[ring]},devices:[],gateway:{workers:[]}}),{mediaTools});
+  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>{server.closeAllConnections();server.close();});
+  const body=await (await fetch(`http://127.0.0.1:${server.address().port}/api/media`)).json();
+  assert.equal(body.ring_media.execution,'plan_only');assert.equal(body.ring_media.rings[0].id,'ring-a');assert.equal(body.ring_media.rings[0].media.can_switch,false);
+  assert.ok(body.ring_media.rings[0].media.plan_blockers.some(text=>/No media target/.test(text)));
+});
+test('ring media plan is a read-only API and rejects malformed requests',async t=>{
+  const calls=[];
+  const ringMediaPlan=input=>{calls.push(input);return {schema:1,read_only:true,execution:'plan_only',ok:true,ring_id:input.ringId,to:'media',engine:input.engineId,phases:[]};};
+  const server=createDashboard(()=>({ring_console:{rings:[]}}),{ringMediaPlan});
+  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>{server.closeAllConnections();server.close();});
+  const base=`http://127.0.0.1:${server.address().port}`;
+  let response=await fetch(`${base}/api/rings/ring-a/media-plan?engine=h3&reason=window`);
+  assert.equal(response.status,200);assert.equal((await response.json()).engine,'h3');assert.deepEqual(calls,[{ringId:'ring-a',engineId:'h3',reason:'window',idempotencyKey:null}]);
+  response=await fetch(`${base}/api/rings/ring-a/media-plan`);assert.equal(response.status,400);
+  response=await fetch(`${base}/api/rings/ring-a/media-plan?engine=h3&extra=1`);assert.equal(response.status,400);
+  response=await fetch(`${base}/api/rings/ring-a/media-plan`,{method:'POST'});assert.equal(response.status,405);
+});
 test('machine heat uses the kernel critical trip and never invents a normal range',()=>{
   const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
   const context=vm.createContext({});vm.runInContext(source,context);
@@ -814,10 +835,15 @@ test('ring console UI renders 3- and 4-node rings, maintenance and ACPI thermal 
   const value={available:true,read_only:true,recipe:{name:'spark-ds41f',display_name:'DeepSeek-V4.1-Flash',repository:'repo',baseline:'r6x',revision:'r6x',model:'model',served_model:'served',topology:'tp3-triangle'},watchdog:{protection:'armed',launchd_label:'label',last_probe_at:1000,stale:false,mode_aware:false},counts:{total:2,production:1,recipe:1,media:0,dev:0,paused:0,maintenance:1,down:0},notes:[{level:'warn',text:'ACPI thermal warning'}],rings:[ring('ring-a','tp3-triangle',3),ring('ring-b','tp4-ring',4,{mode:'maintenance',telemetry:{serving:false,gateway_ready:true,tokens:0,work_share:null,completed:0,cache_hit:null,cache_health:'unknown',active:0,queued:0,assigned_sessions:0},rates:{decode_tps:44.9,prefill_tps:4016,decode_scope:'session average',prefill_scope:'session average',connected:false,error:'Endpoint metrics unavailable'},maintenance:{state:'recipe_work',owner:'owner',note:'recipe work',since:'2026-10-30T07:35:00-03:00'},health:{state:'maintenance',label:'Recipe work',reason:'recipe work'},production:false,alerts:[{level:'info',text:'recipe work'}]})]};
   vm.runInContext(`renderRings(${JSON.stringify({time:1000,ring_console:value})},1000)`,context);
   const html=nodes.get('rings-grid').innerHTML;
-  assert.match(html,/ring-a/);assert.match(html,/ring-b/);assert.match(html,/tp4-ring/);assert.match(html,/ACPI 86/);assert.match(html,/Recipe work/);assert.match(html,/data-state="warn"/);assert.match(html,/data-mode="recipe"/);assert.match(html,/data-mode="maintenance"/);assert.match(html,/DECODE/);assert.match(html,/PREFILL/);assert.match(html,/120/);assert.match(html,/4,000/);assert.match(html,/44.9/);assert.match(html,/session avg · stale/);assert.match(html,/Work · 1h/);assert.match(html,/100 tokens/);assert.match(html,/50% of measured work/);assert.match(html,/Media mode/);assert.match(html,/No media target/);assert.doesNotMatch(html,/undefined|NaN|\[object Object\]/);
+  assert.match(html,/ring-a/);assert.match(html,/ring-b/);assert.match(html,/tp4-ring/);assert.match(html,/ACPI 86/);assert.match(html,/Recipe work/);assert.match(html,/data-state="warn"/);assert.match(html,/data-mode="recipe"/);assert.match(html,/data-mode="maintenance"/);assert.match(html,/DECODE/);assert.match(html,/PREFILL/);assert.match(html,/120/);assert.match(html,/4,000/);assert.match(html,/44.9/);assert.match(html,/session avg · stale/);assert.match(html,/Work · 1h/);assert.match(html,/100 tokens/);assert.match(html,/50% of measured work/);assert.match(html,/Media mode/);assert.match(html,/No media target/);assert.match(html,/data-ring-media="ring-a"/);assert.match(html,/Use for media/);assert.doesNotMatch(html,/undefined|NaN|\[object Object\]/);
   assert.equal(nodes.get('rings-title').textContent,'DeepSeek-V4.1-Flash');assert.match(nodes.get('rings-subtitle').textContent,/served as served/);assert.match(nodes.get('rings-status').textContent,/2 rings · 1 serving · 1 recipe work · 2 hot nodes/);
 });
 
+test('media is presented as a ring decision and the legacy host list is secondary',async t=>{
+  const {url}=await fixture(t),html=await(await fetch(url)).text(),js=await(await fetch(url+'/media.js')).text();
+  assert.match(html,/id="media-rings"/);assert.match(html,/Media by ring/);assert.match(html,/Legacy host setup and per-host qualification/);
+  assert.match(js,/renderRingMedia/);assert.match(js,/ring_media/);
+});
 test('cache evidence health exposes epoch coverage and abstention without claiming a cache hit',async t=>{
   const {url}=await fixture(t),html=await (await fetch(url)).text(),js=await (await fetch(url+'/ui.js')).text();
   assert.match(html,/Cache evidence and cost · measured components/);assert.match(html,/id="cache-evidence-status"/);

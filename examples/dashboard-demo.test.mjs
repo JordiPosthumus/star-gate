@@ -27,6 +27,8 @@ test('public demo has synthetic mixed servers, current panels and no promoted mo
   assert.equal(s.performance_lights.workers.sparkB.decode.level,'amber');
   assert.equal(s.performance_lights.workers['mac-ultra'].decode.level,'grey');
   assert.equal(s.hardware_machines.length,3);
+  const media=await get('/api/media');assert.equal(media.ring_media.execution,'plan_only');assert.equal(media.ring_media.rings.length,2);
+  const mediaPlan=await get('/api/rings/sparkA/media-plan?engine=h3');assert.equal(mediaPlan.execution,'plan_only');assert.equal(mediaPlan.ok,false);
   const history=await get('/api/hardware/sparkA/temperature?hours=1');
   assert.equal(history.node,'sparkA');assert.equal(history.status,'ready');assert.ok(history.points.length>0);assert.ok(history.sensors.some(row=>row.scope==='board'&&row.critical_celsius===104.8));
   const a=await get('/api/request-history');assert.equal(a.demo,true);

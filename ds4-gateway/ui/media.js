@@ -3,8 +3,32 @@ const el=(tag,value,cls)=>{const node=document.createElement(tag);if(value!==und
 const engineNames={music:'ACE-Step',video:'MiniMax H3'};
 let state=null,selected='ace-step',busy=false,signature='',submitting=false,pendingVideo=null;
 try{const saved=JSON.parse(sessionStorage.getItem('sg-pending-video'));if(typeof saved?.prompt==='string'&&typeof saved?.key==='string'){pendingVideo=saved;$('media-video-prompt').value=saved.prompt;$('media-video-message').textContent='A previous submission was not confirmed. Retry this prompt to check the same job.';}}catch{}
+function renderRingMedia(value){
+  const host=$('media-rings'),note=$('media-rings-note');if(!host)return;
+  const catalog=value?.ring_media;
+  if(!catalog||!Array.isArray(catalog.rings)){host.replaceChildren(el('p','Ring media status is unavailable. The legacy host view is still below.','muted'));if(note)note.textContent='';return;}
+  const onMedia=catalog.rings.filter(ring=>ring.mode==='media');
+  host.replaceChildren(...catalog.rings.map(ring=>{
+    const card=el('article',undefined,'media-ring-card');card.dataset.mode=ring.mode;
+    const head=el('div',undefined,'media-ring-head');head.append(el('h3',ring.label));
+    const badge=el('span',ring.mode==='media'?'On media':ring.maintenance?'Recipe work':ring.mode==='recipe'?'Recipe':ring.mode,'media-ring-mode');badge.dataset.mode=ring.mode;head.append(badge);card.append(head);
+    card.append(el('p',`Head ${ring.head??'unknown'} · ${ring.maintenance?'readmission pending':'no maintenance hold'}`, 'muted'));
+    const engines=el('div',undefined,'media-ring-engines');
+    for(const engine of ring.media?.engines??[]){const chip=el('span',`${engine.label} · ${engine.kind}`,'media-ring-engine');chip.dataset.state=engine.ready?'ready':engine.configured?'configured':'available';chip.title=engine.reason??'';engines.append(chip);}
+    card.append(engines);
+    if(ring.media?.active_job)card.append(el('p',`Active: ${ring.media.active_job.kind} · ${ring.media.active_job.state}${ring.media.active_job.phase?' · '+ring.media.active_job.phase:''}`));
+    if(ring.media?.queue?.length)card.append(el('p',`${ring.media.queue.length} queued media job${ring.media.queue.length===1?'':'s'}.`,'muted'));
+    const blockers=ring.media?.switch_blockers??[];
+    if(blockers.length)card.append(el('p',blockers.slice(0,2).join(' '),'media-ring-blocker'));
+    else card.append(el('p','This ring is ready to plan a media switch; the executor is still plan-only.','muted'));
+    const link=el('a','Choose this ring on Rings');link.href='#rings';link.className='media-ring-link';card.append(link);
+    return card;
+  }));
+  if(note)note.textContent=onMedia.length?`${onMedia.length} ring${onMedia.length===1?' is':'s are'} in media mode. Existing jobs are shown below.`:'No ring is in media mode. Use “Use for media” on a ring to plan a switch.';
+}
 function render(){
   if(!state)return;
+  renderRingMedia(state);
   $('media-status').textContent=state.enabled?'Media placement is on':'Media placement is off — enable media_jobs in the gateway configuration';
   const engines=state.engines??[{id:'ace-step',label:'ACE-Step',kind:'music',supported:true},{id:'h3',label:'MiniMax H3',kind:'video',supported:true},{id:'minimax-m3',label:'MiniMax M3',supported:false},{id:'ltx',label:'LTX',supported:false}];
   $('media-engines').replaceChildren(...engines.map(engine=>{

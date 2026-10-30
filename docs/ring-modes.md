@@ -39,6 +39,7 @@ A plan is refused when any of these is false:
 - the ring exists in the private ring metadata;
 - the target is a known mode and differs from the current mode;
 - the ring is not under maintenance;
+- the watchdog is mode-aware for any target other than `recipe`;
 - a ring head is recorded for a transition away from recipe;
 - at least one **other** ring remains on `recipe` whenever the target is
   `media`, `dev` or `paused`;
@@ -68,7 +69,9 @@ Content-Type: application/json
 ```
 
 The planner returns a plan with `operation_id`, `from`, `to`, `guards`,
-`blocked_by`, `phases` and `read_only: true`. An executor would add a durable
+`blocked_by`, `phases` and `read_only: true`. The current read-only preview is
+`GET /api/rings/{ring_id}/media-plan?engine={ace-step|h3}`; see
+[Media jobs](media-jobs.md#ring-media). An executor would add a durable
 receipt and move through the same phases: `draining` → `stopping_*` →
 `starting_*` → `verifying` → `ready`, or a terminal `failed` with the observed
 reason. A failed transition must not be replayed automatically; it needs an

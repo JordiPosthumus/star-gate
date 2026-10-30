@@ -187,7 +187,8 @@ controls are off unless you set `ui_worker_management: true`.
 | Generation quarantine + verified readmission | Stable | Requires a real generation check to return |
 | Service recovery (systemd-user / launchd) | Opt-in | Per-machine enrollment and canary required |
 | Hardware telemetry (RAM/GPU/power/temp) | Opt-in | DGX Spark SSH/NVIDIA adapter or local JSONL |
-| Media jobs (H3 / ACE-Step) | Experimental | Hardware- and recipe-specific |
+| Ring media assignment | **Plan-only** | Rings UI and `/api/media` catalog; no ring media executor yet |
+| Media jobs (H3 / ACE-Step) | Experimental | Hardware- and recipe-specific; legacy host path |
 | LAN sharing + Pi client sync | Opt-in | Advertises a fixed home-LAN key `none` |
 | Gate Genie (agent + Hermes runtime) | **Being restored** | Identity and brain contract are back; embedded runtime and Genie tab are the next slice. See [Genie](docs/genie.md) |
 
@@ -247,7 +248,7 @@ Start here:
 - [Ring console](docs/ring-console.md) — the Rings home view: recipe identity, measured last-hour telemetry, mode/watchdog coverage and ACPI thermal evidence.
 - [Ring watchdog policy](docs/ring-watchdog-policy.md) — deterministic recipe/media/dev/paused restart rules and the last-recipe guard.
 - [Ring modes](docs/ring-modes.md) — the plan-only recipe/media/dev/paused transition contract and its guards.
-- [Media jobs](docs/media-jobs.md) — experimental.
+- [Media jobs](docs/media-jobs.md) — ring-centric media planning, the durable queue, and the legacy host path.
 - [Roadmap](docs/roadmap.md) — direction, not promises.
 - [Screenshots](docs/screenshots.md) — how the demo images are produced.
 

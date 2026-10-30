@@ -39,6 +39,7 @@ export function planRingModeTransition({
   idempotencyKey = null,
   mediaEngine = null,
   devProfile = null,
+  watchdogModeAware = false,
   now = Date.now(),
 } = {}) {
   const at = Number.isFinite(now) ? now : Date.now();
@@ -59,6 +60,7 @@ export function planRingModeTransition({
     guard('maintenance_clear', !!ring && !ring.maintenance, ring?.maintenance ? `Ring ${ringId} is under maintenance; finish or release that work first.` : 'No maintenance state is recorded.'),
     guard('head_present', !needsRecipePeer || !!text(ring?.head, 160), needsRecipePeer ? (ring?.head ? `Ring head ${ring.head} is recorded.` : 'A ring head is required for this transition.') : 'A recipe-to-recipe plan needs no head change.'),
     guard('recipe_peer', !needsRecipePeer || recipePeers > 0, needsRecipePeer ? (recipePeers > 0 ? `${recipePeers} other ring${recipePeers === 1 ? '' : 's'} remain on recipe.` : 'This would leave no other ring on recipe.') : 'The target is recipe; no recipe peer guard is needed.'),
+    guard('watchdog_mode', target === 'recipe' || watchdogModeAware === true, target === 'recipe' ? 'The recipe watchdog does not need a mode switch.' : watchdogModeAware ? 'The watchdog is mode-aware.' : 'The watchdog is recipe-only; it must be mode-aware before this ring changes mode.'),
     guard('media_engine', target !== 'media' || engine !== null, target !== 'media' ? 'Media engine is not needed.' : engine ? `Media engine ${engine.kind} is configured for ${engine.target ?? 'the ring head'}.` : 'Media mode requires a configured engine descriptor.'),
     guard('recipe_profile', target !== 'recipe' || !!recipeProfile, target !== 'recipe' ? 'Recipe profile is not needed.' : recipeProfile ? 'A recipe profile reference is recorded.' : 'Starting recipe mode requires the ring recipe profile.'),
     guard('dev_profile', target !== 'dev' || !!profile, target !== 'dev' ? 'Development profile is not needed.' : profile ? 'A development profile reference is recorded.' : 'Starting development mode requires a development profile.'),

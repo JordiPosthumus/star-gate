@@ -56,6 +56,12 @@ intentionally small:
         {"name": "spark-c", "role": "head", "hardware": "spark-c"}
       ],
       "mode": "recipe",
+      "media": {
+        "engine": "h3",
+        "target": "spark-c",
+        "state": "configured",
+        "note": "Example: the ring head runs the media engine; the recipe is stopped during media mode."
+      },
       "recipe": {
         "checkout": "spark-ds41f",
         "profile": "config/site-ring-a.local.json",
@@ -122,7 +128,9 @@ reads its existing files:
 
 A missing or stale probe is **unknown**, never green. A disarmed or canary-paused
 watchdog is shown as a warning even when the ring is healthy. The console never
-arms, disarms, starts, stops or reconfigures the watchdog.
+arms, disarms, starts, stops or reconfigures the watchdog. The **Use for media**
+action opens a plan-only ring-media dialog; it does not drain or switch the ring.
+See [Media jobs](media-jobs.md#ring-media).
 
 The current watchdog probes recipe endpoints only. `mode_aware` and
 `supported_modes` record that coverage. If a ring is marked `media` or `dev`

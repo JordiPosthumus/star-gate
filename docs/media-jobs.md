@@ -3,14 +3,52 @@
 These endpoints provide the durable queue and retained downloads. Downloads support
 single HTTP byte ranges, including open-ended and suffix ranges, so players can
 seek without downloading the whole result again. Authentication and retained file
-bytes are unchanged. Genie can now
-inspect the queue and assign a video job to an enrolled ComfyUI host. Its separate
-runner drains that host, generates the result, saves the files, restores the
-original LLM and verifies responses/cache reuse before readmission. A real
-production Genie-led H3 cycle has passed, including retained downloads and LLM
-return. A real ACE-Step XL/4B music cycle has also passed: normal API submission
-woke Genie automatically, he assigned the host, and the runner generated audio,
-retained it and verified LLM return. The Media view exposes saved host choices, per-member engine inventories and job results. Existing-host setup has passed native generation, retained-output decoding and verified LLM return on connected Sparks. Each installation still needs its own qualification; these receipts do not establish installation on pristine hardware.
+bytes are unchanged.
+
+## Ring media
+
+Media is being reorganized around the **ring**, not a loose host. A TP3 triangle
+or TP4 ring is one serving unit. One ring can be assigned to media while at least
+one other ring stays on the recipe.
+
+The intended flow is:
+
+1. Open **Rings**.
+2. Choose **Use for media** on a ring.
+3. Pick **ACE-Step** (music) or **MiniMax H3** (video).
+4. Preview the transition plan: drain → stop the recipe → start the media
+   engine on the ring head → verify → ready.
+5. Return the ring to the recipe when the media window is finished.
+
+The **Media** tab now shows the ring decision first. The old host list, setup
+wizard and per-host qualification are folded into **Legacy host setup** because
+they predate rings. Existing jobs and results remain below.
+
+The plan is currently **plan-only**. The runtime has no ring media executor yet:
+no ring is drained, stopped, started or switched by the UI or API. A plan that
+would leave no recipe ring, a ring under recipe work, a ring with no media target,
+a recipe-only watchdog, or a missing media engine is blocked before any action.
+
+### Ring media API
+
+- `GET /api/media` includes a `ring_media` catalog: per-ring mode, media target,
+  engine choices, plan blockers, active job and queue. It is read-only.
+- `GET /api/rings/{ring_id}/media-plan?engine={ace-step|h3}` returns the
+  deterministic transition plan and its guards. It does not execute.
+- The existing `POST /v1/music/jobs` and `POST /v1/video/jobs` endpoints remain
+  the job queue. They do not yet carry a ring id; existing jobs are not assigned
+  to a ring by the catalog.
+
+The catalog never calls a host ready because a container name exists. A ring is
+`configured` only when its private metadata records an engine and target; it is
+`ready` only after the ring is actually in media mode and executor evidence
+exists.
+
+## Legacy host execution (pre-ring)
+
+The text below describes the current host-centric execution path. It is kept for
+existing enrollments and receipts while the ring executor is built. It is not the
+primary media model.
 
 > **Migration note:** the media runtime no longer requires Genie. The neutral
 > `media_runtime` block is preferred, and the legacy `genie_chat` fields are a
@@ -217,7 +255,7 @@ expose the observed phase and failure detail.
 
 ## Submit from the dashboard
 
-Open **Media → MiniMax H3**, describe the scene and choose **Queue video**.
+Open **Media → Legacy host setup → MiniMax H3**, describe the scene and choose **Queue video**. This is the legacy path; ring media is planned from **Rings → Use for media**.
 The form uses the same text-video API and shipped short-video recipe as agents.
 Genie chooses an eligible machine; progress, results and LLM return appear in the
 existing job cards. If media placement is off, the request stays queued.

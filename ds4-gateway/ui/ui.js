@@ -1231,6 +1231,7 @@ function ringCardMarkup(ring){
 <p class="ring-verdict">${esc(verdict)}</p>
 ${conflict?`<p class="ring-conflict">${esc(conflict.text)}</p>`:''}
 <div class="ring-inline"><span>${active} active</span><span>${queued} queued</span><span>${cacheText} cache</span><span>${sessions} sessions</span></div>
+<div class="ring-actions"><button type="button" class="button ring-media-action" data-ring-media="${esc(ring.id)}" data-ring-media-label="${esc(ring.label??ring.id)}">Use for media</button></div>
 <details class="ring-details"><summary>Ring details</summary>
 <dl class="ring-facts"><dt>Work · 1h</dt><dd>${esc(workShare)} · ${esc(workText)}</dd><dt>KV gate</dt><dd>${esc(kvText)}</dd><dt>Long chat</dt><dd>${esc(longText)}</dd><dt>Watchdog</dt><dd>${esc(watchdogLabel)} · ${esc(watchdog.mode_aware?'mode-aware':'recipe-only')}</dd><dt>Engine sample</dt><dd>${esc(rates.connected?'connected':'not connected')}${rates.error?` · ${esc(rates.error)}`:''}</dd></dl>
 <p class="ring-recipe-line">${esc(recipeBits.join(' · ')||'recipe identity unavailable')}</p>
@@ -1829,8 +1830,71 @@ machineHistoryDialog.addEventListener('close',()=>{machineHistoryTarget?.button?
 machineHistoryDialog.addEventListener('click',event=>{const button=event.target.closest?.('[data-history-hours]');if(!button)return;setMachineHistoryHours(Number(button.dataset.historyHours));void loadMachineHistory();});
 document.body.append(machineHistoryDialog);
 
+const ringMediaDialog=document.createElement('dialog');
+ringMediaDialog.className='performance-dialog ring-media-dialog';
+ringMediaDialog.setAttribute('aria-labelledby','ring-media-title');
+ringMediaDialog.setAttribute('aria-describedby','ring-media-status');
+ringMediaDialog.innerHTML='<form method="dialog"><button class="button" aria-label="Close media ring dialog">Close</button></form><h2 id="ring-media-title">Use a ring for media</h2><p id="ring-media-status" class="ring-media-status"></p><div class="ring-media-engines" role="group" aria-label="Media model"></div><div class="ring-media-result"></div><div class="ring-media-actions"><button type="button" class="button" id="ring-media-preview" disabled>Preview switch</button><span class="muted">Plan only. No ring is drained, stopped or switched here.</span></div>';
+let ringMediaTarget=null,ringMediaRing=null,ringMediaEngine=null,ringMediaRequest=0;
+const ringMediaEngines=()=>ringMediaRing?.media?.engines??[];
+const setRingMediaEngine=id=>{ringMediaEngine=id;for(const button of ringMediaDialog.querySelectorAll('[data-ring-media-engine]'))button.setAttribute('aria-pressed',String(button.dataset.ringMediaEngine===id));const preview=ringMediaDialog.querySelector('#ring-media-preview');if(preview)preview.disabled=!id;};
+function renderRingMediaDialog(){
+  const status=ringMediaDialog.querySelector('#ring-media-status'),engines=ringMediaDialog.querySelector('.ring-media-engines'),result=ringMediaDialog.querySelector('.ring-media-result');
+  if(!ringMediaRing){status.textContent='This ring is not in the ring media catalog.';engines.replaceChildren();result.replaceChildren();return;}
+  status.textContent=`${ringMediaRing.label} · ${ringMediaRing.mode}${ringMediaRing.maintenance?' · recipe work, switching blocked':''} · head ${ringMediaRing.head??'unknown'}.`;
+  engines.replaceChildren(...ringMediaEngines().map(engine=>{
+    const button=document.createElement('button');button.type='button';button.className='ring-media-engine';button.dataset.ringMediaEngine=engine.id;button.setAttribute('aria-pressed',String(engine.id===ringMediaEngine));button.title=engine.reason??'';
+    const strong=document.createElement('strong');strong.textContent=engine.label;const kind=document.createElement('span');kind.textContent=engine.kind;const small=document.createElement('small');small.textContent=engine.configured?'Configured':'Not configured';button.append(strong,kind,small);return button;
+  }));
+  const blockers=ringMediaRing.media?.switch_blockers??[];
+  result.replaceChildren();
+  if(blockers.length){const list=document.createElement('ul');list.className='ring-media-blockers';for(const text of blockers.slice(0,4)){const item=document.createElement('li');item.textContent=text;list.append(item);}result.append(list);}
+  else result.append(Object.assign(document.createElement('p'),{textContent:'This ring is ready to plan a media switch. The executor is still plan-only.'}));
+  setRingMediaEngine(ringMediaEngines().find(engine=>engine.configured)?.id??ringMediaEngines()[0]?.id??null);
+}
+async function openRingMedia(button){
+  ringMediaTarget={button,id:button.dataset.ringMedia,label:button.dataset.ringMediaLabel||button.dataset.ringMedia};
+  ringMediaRing=null;ringMediaEngine=null;ringMediaRequest++;
+  ringMediaDialog.querySelector('h2').textContent=`${ringMediaTarget.label} · media`;
+  ringMediaDialog.querySelector('#ring-media-status').textContent='Reading media status…';
+  ringMediaDialog.querySelector('.ring-media-engines').replaceChildren();
+  ringMediaDialog.querySelector('.ring-media-result').replaceChildren();
+  ringMediaDialog.querySelector('#ring-media-preview').disabled=true;
+  ringMediaDialog.showModal();
+  const request=ringMediaRequest;
+  try{
+    const response=await fetch('/api/media',{headers:{accept:'application/json'}}),body=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(body.error||`Media status failed (${response.status})`);
+    if(request!==ringMediaRequest)return;
+    ringMediaRing=body.ring_media?.rings?.find(ring=>ring.id===ringMediaTarget.id)??null;
+    renderRingMediaDialog();
+  }catch(error){if(request===ringMediaRequest)ringMediaDialog.querySelector('#ring-media-status').textContent=`Media status unavailable: ${error.message}`;}
+}
+async function previewRingMedia(){
+  if(!ringMediaTarget||!ringMediaEngine)return;
+  const button=ringMediaDialog.querySelector('#ring-media-preview'),result=ringMediaDialog.querySelector('.ring-media-result');
+  button.disabled=true;result.replaceChildren(Object.assign(document.createElement('p'),{textContent:'Building the plan…'}));
+  try{
+    const response=await fetch(`/api/rings/${encodeURIComponent(ringMediaTarget.id)}/media-plan?engine=${encodeURIComponent(ringMediaEngine)}`,{headers:{accept:'application/json'}}),plan=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(plan.error||`Plan failed (${response.status})`);
+    result.replaceChildren();
+    const title=document.createElement('p');title.textContent=plan.ok?'Plan ready. Nothing has been switched.':'Plan blocked. Nothing has been switched.';result.append(title);
+    if(Array.isArray(plan.guards)&&plan.guards.some(guard=>!guard.ok)){const list=document.createElement('ul');list.className='ring-media-blockers';for(const guard of plan.guards.filter(row=>!row.ok)){const item=document.createElement('li');item.textContent=`${guard.id}: ${guard.detail}`;list.append(item);}result.append(list);}
+    if(Array.isArray(plan.phases)&&plan.phases.length){const list=document.createElement('ol');list.className='ring-media-phases';for(const phase of plan.phases){const item=document.createElement('li');item.textContent=`${phase.phase}: ${phase.detail}`;list.append(item);}result.append(list);}
+    if(plan.ok){const note=document.createElement('p');note.className='muted';note.textContent='The executor is not connected, so this dialog cannot switch the ring.';result.append(note);}
+  }catch(error){result.replaceChildren(Object.assign(document.createElement('p'),{className:'media-ring-blocker',textContent:`Plan unavailable: ${error.message}`}));}
+  finally{button.disabled=!ringMediaEngine;}
+}
+ringMediaDialog.addEventListener('close',()=>{ringMediaTarget?.button?.focus({preventScroll:true});});
+ringMediaDialog.addEventListener('click',event=>{
+  const engine=event.target.closest?.('[data-ring-media-engine]');if(engine){setRingMediaEngine(engine.dataset.ringMediaEngine);return;}
+  if(event.target.closest?.('#ring-media-preview'))void previewRingMedia();
+});
+document.body.append(ringMediaDialog);
+
 document.addEventListener('click',event=>{
   const powerButton=event.target.closest?.('[data-power-action]');if(powerButton&&!powerButton.disabled){void powerAction(powerButton.dataset.powerWorker,powerButton.dataset.powerAction);return;}
+  const ringMediaButton=event.target.closest?.('[data-ring-media]');if(ringMediaButton){void openRingMedia(ringMediaButton);return;}
   const machineButton=event.target.closest?.('[data-machine-history]');if(machineButton){void openMachineHistory(machineButton);return;}
   const button=event.target.closest?.('.performance-light, .temperature-reading, #fleet-speed-value');if(!button)return;
   performanceDialogTarget={id:button.id,worker:button.closest('.device')?.dataset.workerId,service:button.closest('.alternative-service')?.dataset.serviceId,kind:button.dataset.light};

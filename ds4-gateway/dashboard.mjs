@@ -48,6 +48,7 @@ import {EngineAttribution} from './attribution.mjs';
 import {clientWatchForDisplay} from './client-watch.mjs';
 import {piClientForDisplay} from './pi-client-reports.mjs';
 import {readRingMetadata,readWatchdogState,ringConsoleForDisplay} from './ring-console.mjs';
+import {ringMediaCatalog,planRingMedia} from './ring-media.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const managementStates=new Set(['local','pending','connecting','ssh_process_active','verified','ssh_error','retrying']);
@@ -126,7 +127,7 @@ export function proxyMediaFile(config,req,res,route){
       res.on('close',()=>upstream.destroy());upstream.end();
     }
 
-export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 'ui'), management = null, requestHistory = null, currentJobs = null, testing = null, lanSharing = null, mediaTools = null, powerTools = null, soul = null, brain = null, memory = null, temperatureHistory = null} = {}) {
+export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 'ui'), management = null, requestHistory = null, currentJobs = null, testing = null, lanSharing = null, mediaTools = null, powerTools = null, soul = null, brain = null, memory = null, temperatureHistory = null, ringMediaPlan = null} = {}) {
   const csrf = randomBytes(32).toString('base64url');
   // Freeze one complete release in memory: edits on disk cannot expose half an
   // update to a live browser. Only the dashboard needs a reload to promote it.
@@ -218,7 +219,7 @@ export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 
       void workloadRead.then(value=>reply(200,value)).catch(()=>reply(503,{error:'Media status unavailable; existing work may still be running.'})).finally(()=>clearTimeout(timer));return;
     }
     if(req.url==='/api/media'&&req.method==='GET'){
-      void (mediaTools?mediaTools.tool({action:'status'}):management?.media?.()??Promise.resolve({configured:false,enabled:false,jobs:[],hosts:[]})).then(value=>{const snapshot=getSnapshot(),devices=snapshot.devices??[];reply(200,{...value,hosts:(value.hosts??[]).map(host=>{const h=devices.find(d=>d.id===host.id)?.hardware,w=snapshot.gateway?.workers?.find(w=>w.id===host.id);return {...host,memory:h?.state==='connected'?h.current:null,llm_model:snapshot.gateway?.model??null,maintenance:(w?.maintenance_locks??[]).map(lock=>lock.name),holds:(w?.holds??[]).map(hold=>hold.name),paused:w?.drained===true,quarantined:!!w?.quarantine};}),controls_enabled:!!management,csrf_token:csrf});}).catch(()=>reply(503,{error:'Media status is unavailable. Existing work may still be running.'}));return;
+      void (mediaTools?.tool?.({action:'status'})??mediaTools?.media?.()??management?.media?.()??Promise.resolve({configured:false,enabled:false,jobs:[],hosts:[]})).then(value=>{const snapshot=getSnapshot(),devices=snapshot.devices??[],ringMedia=ringMediaCatalog({rings:snapshot.ring_console?.rings??[],media:value,now:Date.now()});reply(200,{...value,hosts:(value.hosts??[]).map(host=>{const h=devices.find(d=>d.id===host.id)?.hardware,w=snapshot.gateway?.workers?.find(w=>w.id===host.id);return {...host,memory:h?.state==='connected'?h.current:null,llm_model:snapshot.gateway?.model??null,maintenance:(w?.maintenance_locks??[]).map(lock=>lock.name),holds:(w?.holds??[]).map(hold=>hold.name),paused:w?.drained===true,quarantined:!!w?.quarantine};}),ring_media:ringMedia,controls_enabled:!!management,csrf_token:csrf});}).catch(()=>reply(503,{error:'Media status is unavailable. Existing work may still be running.'}));return;
     }
     // Content-bearing previews belong only on this same-origin local surface.
     if(req.url==='/api/current-jobs'&&req.method==='GET'){
@@ -299,6 +300,13 @@ export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 
       let hours=24;
       try{const params=new URL(req.url,'http://localhost').searchParams;if([...params.keys()].some(key=>key!=='hours'))throw new Error();if(params.has('hours')){if(!/^\d{1,2}$/.test(params.get('hours')))throw new Error();hours=Number(params.get('hours'));if(![1,6,24].includes(hours))throw new Error();}}catch{return reply(400,{error:'hours must be 1, 6 or 24'});}
       return reply(200,temperatureHistory.snapshot(id,{hours}));
+    }
+    if(req.method==='GET'&&req.url?.split('?')[0]?.match(/^\/api\/rings\/[\w-]{1,64}\/media-plan$/)){
+      if(!ringMediaPlan)return reply(503,{error:'Ring media planning is not configured'});
+      const pathname=req.url.split('?')[0],id=pathname.split('/')[3];
+      let engine=null,reason=null,idempotencyKey=null;
+      try{const params=new URL(req.url,'http://localhost').searchParams;if([...params.keys()].some(key=>!['engine','reason','idempotency_key'].includes(key)))throw new Error();engine=params.get('engine');reason=params.get('reason');idempotencyKey=params.get('idempotency_key');if(!engine)throw new Error();}catch{return reply(400,{error:'engine is required; allowed query keys are engine, reason and idempotency_key'});}
+      return reply(200,ringMediaPlan({ringId:id,engineId:engine,reason,idempotencyKey}));
     }
     if(req.url?.split('?')[0]==='/api/cache-cost') {
       try {
@@ -578,6 +586,7 @@ export async function runDashboard(configPath, port) {
   const nativeMedia=createNativeMediaStatus(config);
   const fleetCatalogue=async()=>{const s=snapshot();let media={workloads:[],native_engines:[]};try{if(managementEnabled&&config.control_socket){const value=await workerControl(config.control_socket,'/media-jobs',undefined,{channel:'dashboard'});media={...fleetMediaWorkloads(value),native_engines:nativeMedia?.(value)??[]};}}catch{/* Media evidence stays empty; the catalogue stays truthful about what it could observe. */}return buildCatalogue({members:s.fleet_machines??[],workers:s.gateway?.workers??[],devices:s.devices??[],media,routes:s.gateway?.model_routes??{},now:Date.now()});};
 
+  const ringMediaPlan=input=>planRingMedia({rings:(ringMetadata.rings??[]).map(ring=>({...ring,watchdog:{mode_aware:ringMetadata.watchdog?.mode_aware===true}})),...input,now:Date.now()});
   const server = createDashboard(snapshot, {assetsDirectory:path.join(here,'ui'), management:managementEnabled ? {
     read:()=>workerControl(config.control_socket,'/workers',undefined,{channel:'dashboard'}),
     catalogue:()=>fleetCatalogue(),
@@ -585,7 +594,7 @@ export async function runDashboard(configPath, port) {
     nativeMedia,
     mediaFile:(req,res,route)=>proxyMediaFile(config,req,res,route),
     act:async(action,input)=>{if(action==='power'){if(input?.mode==='check')return powerTools.tool({...input,action:'power'});if(input?.power_action==='status'){void powerTools.tool({action:'power',worker:input.worker,power_action:'status',action_id:input.action_id}).catch(()=>{});return {started:true,worker:input.worker,power_action:'status'};}const check=await powerTools.tool({action:'power',mode:'check',worker:input.worker,power_action:input.power_action,action_id:input.action_id});void powerTools.tool({action:'power',worker:input.worker,power_action:input.power_action,action_id:input.action_id}).catch(()=>{});return {started:true,...check};}if(action==='media-video-submit')return submitVideoFromDashboard(config,input);if(action==='media-inspect')return createMediaResources(config,{isEnabled:()=>true}).inspect(input.worker_id,input.member);if(action==='media-setup')return workerControl(config.control_socket,'/genie-media-setup',input,{channel:'dashboard'});const value=await workerControl(config.control_socket,({'media-eligibility':'/media-host-eligibility','job-priority':'/set-job-priority',concurrency:'/set-worker-concurrency','kv-gate':'/set-kv-gate','execution-capacity':'/set-execution-capacity','direct-reserve':'/set-direct-reserve',add:'/add-worker',endpoint:'/edit-endpoint',test:'/check-endpoint',remove:'/remove-worker',archive:'/archive-worker',drain:'/drain-workers',resume:'/resume-workers',lock:'/maintenance-lock',unlock:'/release-maintenance-lock',fallbacks:'/set-ssh-fallbacks',context:'/set-context-limit','conversation-turns':'/set-conversation-turns','queue-timeout':'/set-queue-timeout','routing-margin':'/set-routing-margin',protection:'/set-protection',relocate:'/relocate-queued',recover:'/recover-worker','genie-capability':'/genie-capability','genie-thinking':'/set-genie-thinking','recovery-policy':'/recovery-policy','recovery-handback-policy':'/recovery-handback-policy','recovery-recheck':'/recovery-recheck'})[action],input,{channel:'dashboard'});if(action==='genie-capability'&&gateway)gateway.genie_capabilities=value;return value;},
-  } : null, requestHistory:()=>({...requestHistory.snapshot(),dataset:(()=>{try{return snapshot()?.gateway?.dataset??null;}catch{return null;}})(),fleet_speed:fleetSpeed.snapshot(Date.now(),gateway?.workers?.map(worker=>worker.id)??[])}), temperatureHistory, currentJobs:config.control_socket?{
+  } : null, requestHistory:()=>({...requestHistory.snapshot(),dataset:(()=>{try{return snapshot()?.gateway?.dataset??null;}catch{return null;}})(),fleet_speed:fleetSpeed.snapshot(Date.now(),gateway?.workers?.map(worker=>worker.id)??[])}), temperatureHistory, ringMediaPlan, currentJobs:config.control_socket?{
     read:()=>workerControl(config.control_socket,'/current-jobs',undefined,{channel:'dashboard'}),
   }:null, testing:continuityEnabled(config)?{
     read:async()=>{const value=await doorControl(doorSocket(config),'/status');if(!value.testing)throw new Error('Testing mode not deployed');return {testing:value.testing,genie_draining:false,endpoint:`http://127.0.0.1:${config.port}/testing/v1`};},

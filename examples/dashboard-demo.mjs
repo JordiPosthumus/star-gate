@@ -233,6 +233,7 @@ return createDashboard(()=>({...snapshot,time:Date.now(),gateway_at:Date.now(),
   },
   management: {read:async()=>registry(), act:managementAct},
   temperatureHistory:demoTemperatureHistory,
+  ringMediaPlan:({ringId,engineId})=>({schema:1,read_only:true,execution:'plan_only',ok:false,ring_id:ringId,from:'recipe',to:'media',blocked_by:['media_engine'],guards:[{id:'media_engine',ok:false,detail:`Synthetic demo: ${engineId} has no ring media target.`}],phases:[],note:'Synthetic demo; no ring is switched.'}),
   // Synthetic observed handovers, so the demo shows a populated panel without a
   // real dataset behind it. Marked demo so no one reads it as live evidence.
   requestHistory:()=>({demo:true,source:'observed_applied_relocations',counterfactual:'unknown',

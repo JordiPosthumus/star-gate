@@ -18,7 +18,9 @@
     "log_file": "watchdog.log",
     "interval_ms": 120000,
     "mode_aware": false,
-    "supported_modes": ["recipe"]
+    "supported_modes": [
+      "recipe"
+    ]
   },
   "rings": [
     {
@@ -27,9 +29,24 @@
       "shape": "tp3-triangle",
       "head": "spark-c",
       "nodes": [
-        {"name": "spark-a", "recipe_name": "node-a", "role": "worker", "hardware": "spark-a"},
-        {"name": "spark-b", "recipe_name": "node-b", "role": "worker", "hardware": "spark-b"},
-        {"name": "spark-c", "recipe_name": "node-c", "role": "head", "hardware": "spark-c"}
+        {
+          "name": "spark-a",
+          "recipe_name": "node-a",
+          "role": "worker",
+          "hardware": "spark-a"
+        },
+        {
+          "name": "spark-b",
+          "recipe_name": "node-b",
+          "role": "worker",
+          "hardware": "spark-b"
+        },
+        {
+          "name": "spark-c",
+          "recipe_name": "node-c",
+          "role": "head",
+          "hardware": "spark-c"
+        }
       ],
       "mode": "recipe",
       "recipe": {
@@ -51,7 +68,13 @@
         "kv_gate_tokens": 4765898
       },
       "context_policy": "The pool context limit is an operator choice; this console does not change it.",
-      "maintenance": null
+      "maintenance": null,
+      "media": {
+        "engine": "h3",
+        "target": "spark-c",
+        "state": "configured",
+        "note": "Example only: the ring head runs the media engine; the recipe is stopped while media mode is active."
+      }
     },
     {
       "id": "ring-b",
@@ -59,10 +82,30 @@
       "shape": "tp4-ring",
       "head": "spark-g",
       "nodes": [
-        {"name": "spark-d", "recipe_name": "node-d", "role": "worker", "hardware": "spark-d"},
-        {"name": "spark-e", "recipe_name": "node-e", "role": "worker", "hardware": "spark-e"},
-        {"name": "spark-f", "recipe_name": "node-f", "role": "worker", "hardware": "spark-f"},
-        {"name": "spark-g", "recipe_name": "node-g", "role": "head", "hardware": "spark-g"}
+        {
+          "name": "spark-d",
+          "recipe_name": "node-d",
+          "role": "worker",
+          "hardware": "spark-d"
+        },
+        {
+          "name": "spark-e",
+          "recipe_name": "node-e",
+          "role": "worker",
+          "hardware": "spark-e"
+        },
+        {
+          "name": "spark-f",
+          "recipe_name": "node-f",
+          "role": "worker",
+          "hardware": "spark-f"
+        },
+        {
+          "name": "spark-g",
+          "recipe_name": "node-g",
+          "role": "head",
+          "hardware": "spark-g"
+        }
       ],
       "mode": "recipe",
       "recipe": {
