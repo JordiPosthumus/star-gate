@@ -105,9 +105,15 @@ can be recorded under `media`:
 
 Each card puts the engine's **decode** and **prefill** rates first. A live value
 is the current sample; a session average is the last completed-request average,
-and is labelled stale when the endpoint sample is disconnected. The card then
+and is labelled stale when the endpoint sample is disconnected. Below the rates,
+a stacked bar shows the **last-hour token work**: newly processed prefill tokens
+(`prompt_tokens - cached_tokens`) versus generated decode tokens
+(`completion_tokens`). The percentages describe measured token work, not wall
+time; cached prompt tokens are excluded from the prefill segment. If an older
+gateway snapshot omits completion tokens, decode is derived from total minus
+prompt tokens and labelled **derived**. The card then
 shows a compact line for active, queued, cache and assigned sessions. Last-hour
-tokens, work share, KV headroom, long-chat occupancy, watchdog and alignment are
+totals, work share, KV headroom, long-chat occupancy, watchdog and alignment are
 behind **Ring details**.
 
 These are observed values, not a prediction. A ring with no measured work says

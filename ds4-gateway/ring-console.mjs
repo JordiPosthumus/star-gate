@@ -380,11 +380,33 @@ function cacheFor(raw) {
     tokens: integer(work.tokens),
     prompt_tokens: integer(work.prompt_tokens),
     cached_tokens: integer(work.cached_tokens),
+    completion_tokens: integer(work.completion_tokens),
     cache_hit: number(work.cache_hit),
     cache_health: ['green', 'amber', 'unknown'].includes(work.cache_health) ? work.cache_health : 'unknown',
   };
 }
 
+function prefillTokens(cache) {
+  if (!cache || !Number.isSafeInteger(cache.prompt_tokens) || !Number.isSafeInteger(cache.cached_tokens) || cache.cached_tokens < 0 || cache.cached_tokens > cache.prompt_tokens) return null;
+  return cache.prompt_tokens - cache.cached_tokens;
+}
+function decodeWork(cache) {
+  if (!cache) return {tokens: null, evidence: null};
+  if (Number.isSafeInteger(cache.completion_tokens) && cache.completion_tokens >= 0) return {tokens: cache.completion_tokens, evidence: 'reported'};
+  // Older gateway snapshots expose total and prompt tokens but not completion
+  // tokens. The total is prompt + completion, so the difference is the decode
+  // count for the rows that reported a total. It is labelled derived, never
+  // presented as a reported measurement.
+  if (Number.isSafeInteger(cache.tokens) && Number.isSafeInteger(cache.prompt_tokens) && cache.tokens >= cache.prompt_tokens) {
+    return {tokens: cache.tokens - cache.prompt_tokens, evidence: 'derived'};
+  }
+  return {tokens: null, evidence: null};
+}
+function workShareFor(cache, kind) {
+  const prefill = prefillTokens(cache), decode = decodeWork(cache).tokens;
+  if (prefill === null || decode === null || prefill + decode <= 0) return null;
+  return kind === 'prefill' ? prefill / (prefill + decode) : decode / (prefill + decode);
+}
 function telemetryFor(ring, worker, cache, workShare, gatewayReady, production) {
   const admission = gatewayReady && isObject(worker.admission) ? worker.admission : {};
   const longChat = isObject(admission.long_chat) ? admission.long_chat : {};
@@ -399,6 +421,13 @@ function telemetryFor(ring, worker, cache, workShare, gatewayReady, production) 
     tokens: cache?.tokens ?? null,
     prompt_tokens: cache?.prompt_tokens ?? null,
     cached_tokens: cache?.cached_tokens ?? null,
+    completion_tokens: cache?.completion_tokens ?? null,
+    prefill_tokens: prefillTokens(cache),
+    decode_tokens: decodeWork(cache).tokens,
+    decode_evidence: decodeWork(cache).evidence,
+    prefill_share: workShareFor(cache, 'prefill'),
+    decode_share: workShareFor(cache, 'decode'),
+    token_work_basis: 'last_hour_completed',
     cache_hit: cache?.cache_hit ?? null,
     cache_health: cache?.cache_health ?? 'unknown',
     work_share: number(workShare),

@@ -1193,6 +1193,20 @@ function ringNodeMarkup(node){
 function ringWatchdogLabel(protection){
   return protection==='canary_paused'?'Canary paused':protection==='armed'?'Armed':protection==='disarmed'?'Disarmed':'Unknown';
 }
+const ringWorkWidths=new Map();
+function ringWorkBar(ring){
+  const t=ring.telemetry??{},prefill=Number.isFinite(t.prefill_tokens)?t.prefill_tokens:null,decode=Number.isFinite(t.decode_tokens)?t.decode_tokens:null;
+  const total=prefill!==null&&decode!==null?prefill+decode:null;
+  if(total===null||total<=0)return '<div class="ring-workbar unknown" role="img" aria-label="Last hour token work unavailable"><span>Token work unavailable</span></div>';
+  const p=Math.round(prefill/total*100),d=100-p,previous=ringWorkWidths.get(ring.id),start=Number.isFinite(previous)?previous:0;
+  ringWorkWidths.set(ring.id,p);
+  const derived=t.decode_evidence==='derived'?' · derived':'';
+  return `<div class="ring-workbar" role="img" aria-label="Last hour token work: ${p}% prefill, ${d}% decode. Prefill counts newly processed prompt tokens; cached prompt tokens are excluded.${derived?' Decode is derived from total minus prompt tokens.':''}"><span class="ring-workbar-prefill" data-width="${p}" style="width:${start}%"></span><span class="ring-workbar-decode" data-width="${d}" style="width:${100-start}%"></span></div><div class="ring-workbar-legend"><span>PREFILL ${p}% · ${fmtWhole(prefill)} new tok</span><span>DECODE ${d}% · ${fmtWhole(decode)} gen tok${derived}</span></div>`;
+}
+function animateRingWorkBars(){
+  const bars=[...document.querySelectorAll?.('.ring-workbar [data-width]')??[]],apply=()=>{for(const bar of bars)bar.style.width=bar.dataset.width+'%';};
+  if(typeof requestAnimationFrame==='function')requestAnimationFrame(apply);else apply();
+}
 function ringRateMarkup(kind,label,value,scope,connected){
   const available=Number.isFinite(value);
   const scopeText=!available?'not measured':scope==='live'?'live':scope==='session average'?(connected?'session avg':'session avg · stale'):'measured';
@@ -1228,6 +1242,7 @@ function ringCardMarkup(ring){
   return `<article class="ring-card" data-state="${esc(state)}" data-mode="${esc(mode)}">
 <div class="ring-card-head"><div><p class="ring-eyebrow">${esc(ring.shape??'unknown shape')} · ${fmtWhole(ring.nodes?.length??0)} nodes</p><h3>${esc(ring.label??ring.id)}</h3><p class="ring-head">head ${esc(ring.head??'unknown')}</p></div><div class="ring-badges"><span class="ring-state" data-state="${esc(state)}">${esc(ringStateLabel(state))}</span>${thermalCount?`<span class="ring-thermal" title="ACPI/CPU thermal warning; the gateway health badge is separate.">${fmtWhole(thermalCount)} hot</span>`:''}</div></div>
 <div class="ring-rates">${ringRateMarkup('decode','DECODE',rates.decode_tps,rates.decode_scope,rates.connected)}${ringRateMarkup('prefill','PREFILL',rates.prefill_tps,rates.prefill_scope,rates.connected)}</div>
+${ringWorkBar(ring)}
 <p class="ring-verdict">${esc(verdict)}</p>
 ${conflict?`<p class="ring-conflict">${esc(conflict.text)}</p>`:''}
 <div class="ring-inline"><span>${active} active</span><span>${queued} queued</span><span>${cacheText} cache</span><span>${sessions} sessions</span></div>
@@ -1272,6 +1287,7 @@ function renderRings(s,now){
 <div><h3>Watchdog</h3><p>${esc(ringWatchdogLabel(protection))} · ${esc(watchdog.mode_aware?'mode-aware':'recipe-only')}<br>${esc(watchdog.launchd_label??'no LaunchAgent')} · ${Number.isFinite(watchdog.last_probe_at)?`probe ${age(watchdog.last_probe_at,now)}`:'probe unknown'}</p><p>${esc(watchdog.note??'')}</p></div>
 </div><h3>All checks</h3><ul class="ring-notes">${notes||'<li>No checks recorded.</li>'}</ul>`;
   grid.innerHTML=rings.map(ringCardMarkup).join('')||'<p class="muted">No rings configured.</p>';
+  animateRingWorkBars();
 }
 function render(s) {
   renderServerRecords(s.server_records);

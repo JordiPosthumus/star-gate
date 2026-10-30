@@ -721,6 +721,7 @@ export class SessionTransplant {
           tokens: row.tokens,
           prompt_tokens: row.promptTokens,
           cached_tokens: row.cachedTokens,
+          completion_tokens: row.completionTokens,
           cache_known: row.cacheKnown,
           cache_hit: cacheRatio === null ? null : Math.round(cacheRatio * 1000) / 1000,
           cache_health: cacheLevel,

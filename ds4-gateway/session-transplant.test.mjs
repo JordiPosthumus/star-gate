@@ -235,6 +235,10 @@ test('SessionTransplant proposes twice, applies once, and verifies the second tu
   const env = fakeEnvironment();
   try {
     for (let i = 0; i < 3; i++) env.finish('ring1');
+    const work = env.transplant.status().rings.find(row => row.id === 'ring1').work_last_hour;
+    assert.equal(work.completion_tokens, 300);
+    assert.equal(work.prompt_tokens, 3000);
+    assert.equal(work.cached_tokens, 2700);
     env.transplant.evaluate();
     assert.equal(env.calls.length, 0, 'first confirmation must not write');
     assert.equal(env.transplant.status().proposal.count, 1);

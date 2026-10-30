@@ -130,7 +130,7 @@ test('ring console keeps production, maintenance and unknown states separate and
       {id: 'ring1', is_healthy: true, drained: false, load: 2, queued: 0, assigned_sessions: 5, context_length: 1048576, max_concurrent_requests: 8, served_model: 'deepseek-v4.1-flash', execution_capacity: {running: 2, waiting: 0}, admission: {kv_gate: {enabled: true, pool_tokens: 3885523}, kv_cache_usage: 0.1, headroom_tokens: 3000000, long_chat: {enabled: true, min_prompt_tokens: 64000, slots: 4, in_flight: 1}}},
       {id: 'ring2', is_healthy: false, drained: true, assigned_sessions: 210, context_length: 1048576, max_concurrent_requests: 8, served_model: 'deepseek-v4.1-flash'},
     ],
-    session_transplant: {enabled: true, mode: 'active', paused: true, paused_reason: 'second_turn_regressed', rings: [{id: 'ring1', work_last_hour: {completed: 10, tokens: 1000, prompt_tokens: 900, cached_tokens: 800, cache_hit: 0.88, cache_health: 'green'}}]},
+    session_transplant: {enabled: true, mode: 'active', paused: true, paused_reason: 'second_turn_regressed', rings: [{id: 'ring1', work_last_hour: {completed: 10, tokens: 1000, prompt_tokens: 900, cached_tokens: 800, completion_tokens: 300, cache_hit: 0.88, cache_health: 'green'}}]},
   };
   const hardware = ['spark1', 'spark2', 'spark3', 'spark4', 'spark5', 'spark6'].map(id => ({
     id,
@@ -205,7 +205,7 @@ test('ring modes and watchdog coverage are explicit, and media mode is not claim
       {id: 'ring1', is_healthy: true, drained: false, load: 1, queued: 0, assigned_sessions: 1, context_length: 1048576, max_concurrent_requests: 8, execution_capacity: {running: 1, waiting: 0}, admission: {kv_gate: {enabled: true, pool_tokens: 3885523}, kv_cache_usage: 0.1, headroom_tokens: 3000000, long_chat: {enabled: true, min_prompt_tokens: 64000, slots: 4, in_flight: 1}}},
       {id: 'ring2', is_healthy: true, drained: false, load: 0, queued: 0, assigned_sessions: 0, context_length: 1048576, max_concurrent_requests: 8},
     ],
-    session_transplant: {rings: [{id: 'ring1', work_last_hour: {completed: 2, tokens: 1000, prompt_tokens: 900, cached_tokens: 800, cache_hit: 0.88, cache_health: 'green'}}]},
+    session_transplant: {rings: [{id: 'ring1', work_last_hour: {completed: 2, tokens: 1000, prompt_tokens: 900, cached_tokens: 800, completion_tokens: 300, cache_hit: 0.88, cache_health: 'green'}}]},
   };
   const watchdog = {protection: 'armed', armed: true, paused: false, launchd_label: 'label', interval_ms: 120000, last_probe_at: 1000, stale: false, mode_aware: false, supported_modes: ['recipe'], rings: {
     ring1: {protection: 'armed', armed: true, paused: false, last_probe_at: 1000, failures: 0, last_restart_at: null, last_event: null, last_result: null, stale: false, launchd_label: 'label'},
@@ -216,6 +216,10 @@ test('ring modes and watchdog coverage are explicit, and media mode is not claim
   assert.equal(result.rings[0].mode, 'recipe');
   assert.equal(result.rings[0].watchdog.mode_compatible, true);
   assert.equal(result.rings[0].telemetry.work_share, 1);
+  assert.equal(result.rings[0].telemetry.prefill_tokens, 100);
+  assert.equal(result.rings[0].telemetry.decode_tokens, 300);
+  assert.equal(result.rings[0].telemetry.prefill_share, 0.25);
+  assert.equal(result.rings[0].telemetry.decode_share, 0.75);
   assert.equal(result.rings[1].mode, 'media');
   assert.equal(result.rings[1].media.engine, 'video');
   assert.equal(result.rings[1].watchdog.mode_compatible, false);
@@ -268,4 +272,18 @@ test('ring console reports unknown hardware and missing metadata honestly', () =
   fs.rmSync(invalidPath, {force: true});
   assert.equal(invalid.available, false);
   assert.match(invalid.error, /schema/i);
+});
+
+test('derives decode tokens when the gateway omits completion tokens', () => {
+  const gateway = {
+    workers: [{id: 'ring1', is_healthy: true, drained: false, load: 1, queued: 0, assigned_sessions: 1, context_length: 1048576, max_concurrent_requests: 8}],
+    session_transplant: {rings: [{id: 'ring1', work_last_hour: {completed: 2, tokens: 500, prompt_tokens: 450, cached_tokens: 400}}]},
+  };
+  const result = ringConsoleForDisplay({metadata, gateway, hardwareMachines: [], watchdog: null, now: 1000});
+  const telemetry = result.rings[0].telemetry;
+  assert.equal(telemetry.prefill_tokens, 50);
+  assert.equal(telemetry.decode_tokens, 50);
+  assert.equal(telemetry.decode_evidence, 'derived');
+  assert.equal(telemetry.prefill_share, 0.5);
+  assert.equal(telemetry.decode_share, 0.5);
 });
