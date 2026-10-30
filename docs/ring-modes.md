@@ -10,8 +10,10 @@ modes:
 | `dev` | A development profile is using the ring; no production claim. |
 | `paused` | The ring is intentionally stopped. |
 
-A ring under recipe work is a **maintenance** state, not a fifth mode. It is
-expected to be dark and must not be switched until the work is released.
+A ring under recipe work is a **maintenance annotation**, not a fifth mode and
+not a separate switch. The gateway's drain state is authoritative; the
+annotation only explains why the ring is held. It is expected to be dark and
+must not be switched until the work is released.
 
 ## Plan first
 
@@ -31,6 +33,12 @@ The plan names the ring head for media, the recipe profile for a recipe restart,
 and the development profile for a dev start. Those are references, not
 commands. The private executor resolves the actual commands from the recipe and
 media adapters.
+
+For a recipe target, `verifying` means `/health` and `/v1/models` return 200, a
+two-token completion returns 200, and the recipe emits **cluster ready** with
+its memory guards active on every node. A failed probe during boot is not a
+fault: cold boot can take up to about 480 seconds. The recipe agent's explicit
+safe-to-readmit signal is required; a listening port is not enough.
 
 ## Guards
 
@@ -80,7 +88,9 @@ operator decision.
 ## Current state
 
 The planner and its fixture tests are in the repository. The runtime has **not**
-been wired to execute a transition, and no ring is switched by the dashboard.
+been wired to execute a transition, no ring is switched by the dashboard, and
+there is no ring-maintenance write API. Drain and resume use the existing
+gateway control socket.
 Ring 2 is still under recipe work. The mode-aware watchdog policy is also tested
 but not wired; see [Ring watchdog policy](ring-watchdog-policy.md).
 

@@ -419,3 +419,4 @@ button.machine:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .ring-workbar.unknown span{height:auto;transition:none}
 .ring-workbar-legend{display:flex;justify-content:space-between;gap:10px;font-size:10px;color:var(--muted);margin-bottom:5px}
 @media(prefers-reduced-motion:reduce){.ring-workbar span{transition:none}}
+.ring-drained{color:var(--orange);font-weight:600}

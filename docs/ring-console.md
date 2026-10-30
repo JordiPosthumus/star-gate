@@ -7,7 +7,7 @@ four-node `tp4-ring`.
 
 ## What it reads
 
-- gateway worker health, queue, sessions, execution capacity and admission;
+- gateway worker health, drain state, queue, sessions, execution capacity and admission;
 - the conversation-transplant ring evidence, when that policy is enabled;
 - per-node hardware telemetry;
 - the existing `runtime/ring-watchdog/` files and the launchd job state;
@@ -66,17 +66,18 @@ intentionally small:
         "checkout": "spark-ds41f",
         "profile": "config/site-ring-a.local.json",
         "revision": "promoted-baseline",
+        "vllm_tree": "recorded-vllm-tree",
         "image": "spark-ds41f:recorded-image",
         "image_role": "candidate"
       },
       "nominal": {
         "context_length": 1048576,
         "max_num_seqs": 8,
-        "max_num_batched_tokens": 8192,
-        "long_prefill_token_threshold": 4048,
+        "max_num_batched_tokens": 6144,
+        "long_prefill_token_threshold": 6096,
         "max_parallel_prefills": 1,
         "prefix_cache_retention_interval": 512,
-        "kv_gate_tokens": 4765898
+        "kv_gate_tokens": 5366846
       },
       "maintenance": null
     }
@@ -84,17 +85,25 @@ intentionally small:
 }
 ```
 
-`maintenance` marks an intentional recipe-work or readmission window. It is shown
-as **Recipe work**, not as a healthy ring and not as an outage. A ring with
-maintenance still exposes its assigned-session count, watchdog state and thermal
-evidence.
+`maintenance` is an annotation, not a switch. The gateway's `drained` state is
+the single source of truth. The console shows **Recipe work** only when the
+gateway reports the ring drained and the annotation exists. If the annotation
+exists but the gateway is not drained, the console warns and keeps showing the
+live mode; if the ring is drained without an annotation, it shows **Drained**.
+A ring with recipe work still exposes its assigned-session count, watchdog state
+and thermal evidence.
 
-The recipe image is a recorded identity, not a live container fingerprint. The
-console says **image unknown** when it has not been recorded. `image_role` is
+There is no ring-maintenance write API. Drain and resume through the existing
+gateway control socket; clear the annotation when readmitting. The console only
+reads the drain state and renders it.
+
+The recipe image and vLLM tree are recorded identities, not live container
+fingerprints. The console says **image unknown** when it has not been recorded. `image_role` is
 `baseline` or `candidate`; a candidate is not presented as the promoted baseline.
 
-`mode` is one of `recipe`, `media`, `dev` or `paused`; a maintenance window is
-shown as `maintenance`. The mode is a label today, not a switch. A media target
+`mode` is one of `recipe`, `media`, `dev` or `paused`; a drained ring with a
+recipe-work annotation is shown as `maintenance`. The mode is a label today,
+not a switch. A media target
 can be recorded under `media`:
 
 ```json
@@ -177,6 +186,23 @@ values:
 
 A mismatch is evidence to review, not an automatic change. The console has no
 apply button yet.
+
+## Readmission evidence
+
+The console does not readmit a ring. A future executor must require all of:
+
+- the gateway reports the ring **not drained** after an explicit resume;
+- `/health` returns 200, `/v1/models` returns 200, and a two-token completion
+  returns 200;
+- the recipe emits its **cluster ready** marker and the memory guards are active
+  on every node (`+Ns`) after the API/JIT readiness gate and the switch from the
+  4 GiB prelaunch guard to the 3 GiB steady guard.
+
+A failed probe during boot is **not** a fault. Cold boot can take up to about
+480 seconds; warm boot is roughly 76–131 seconds. A ring must not be restarted
+or marked failed only because `/v1/models` is not ready while the engine is
+still loading. The recipe agent's explicit safe-to-readmit signal is required;
+health alone is not consent.
 
 ## Current limits
 

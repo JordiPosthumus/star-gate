@@ -72,6 +72,7 @@ Star Gate records the recipe identity in private runtime metadata:
     "repository": "christopherowen/spark-ds41f",
     "baseline": "promoted-baseline",
     "revision": "promoted-baseline",
+    "vllm_tree": "recorded-vllm-tree",
     "model": "DeepSeek-V4.1-Flash-1017",
     "served_model": "deepseek-v4.1-flash",
     "topology": "tp3-triangle or tp4-ring"

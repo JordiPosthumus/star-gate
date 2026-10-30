@@ -74,6 +74,7 @@ export function sanitizeRingMetadata(raw) {
     repository: text(raw.recipe.repository, 120),
     baseline: text(raw.recipe.baseline, 120),
     revision: text(raw.recipe.revision, 120),
+    vllm_tree: text(raw.recipe.vllm_tree, 80),
     model: text(raw.recipe.model, 120),
     served_model: text(raw.recipe.served_model, 120),
     topology: text(raw.recipe.topology, 40),
@@ -99,12 +100,13 @@ export function sanitizeRingMetadata(raw) {
       checkout: text(item.recipe.checkout, 120),
       profile: text(item.recipe.profile, 160),
       revision: text(item.recipe.revision, 120),
+      vllm_tree: text(item.recipe.vllm_tree, 80),
       image: text(item.recipe.image, 160),
       image_role: oneOf(item.recipe.image_role, ['baseline', 'candidate', 'unknown']),
       image_observed_at: timestamp(item.recipe.image_observed_at),
     } : {};
     const maintenance = maintenanceForDisplay(item.maintenance);
-    const mode = maintenance ? 'maintenance' : oneOf(item.mode, ['recipe', 'media', 'dev', 'paused'], 'recipe');
+    const mode = oneOf(item.mode, ['recipe', 'media', 'dev', 'paused'], 'recipe');
     const media = isObject(item.media) ? {
       configured: true,
       engine: text(item.media.engine, 40),
@@ -362,13 +364,18 @@ function alignmentRow(key, label, live, recipe, state, note) {
   return {key, label, live, recipe, state, note};
 }
 
-function healthFor(ring, worker) {
-  if (ring.maintenance) return {state: 'maintenance', label: 'Recipe work', reason: ring.maintenance.note};
+function healthFor(ring, worker, maintenance) {
+  if (maintenance) return {state: 'maintenance', label: 'Recipe work', reason: maintenance.note};
   if (!worker.present) return {state: 'unknown', label: 'Not registered', reason: 'No gateway worker uses this ring id.'};
   if (worker.archived) return {state: 'archived', label: 'Archived', reason: 'Registered but hidden from the fleet.'};
-  if (!worker.is_healthy && worker.drained) return {state: 'down', label: 'Down', reason: worker.probe_error ? `Last probe: ${worker.probe_error}` : 'Endpoint unavailable; routing is paused.'};
+  if (worker.drained) return {
+    state: 'paused',
+    label: 'Drained',
+    reason: worker.operator_paused
+      ? `Gateway routing is paused by the operator${worker.probe_error ? `; last probe: ${worker.probe_error}` : ''}. No recipe-work annotation is recorded.`
+      : `Gateway routing is paused${worker.probe_error ? `; last probe: ${worker.probe_error}` : ''}. No recipe-work annotation is recorded.`,
+  };
   if (!worker.is_healthy) return {state: 'degraded', label: 'Unavailable', reason: worker.probe_error ? `Last probe: ${worker.probe_error}` : 'Endpoint readiness is unavailable.'};
-  if (worker.drained) return {state: 'paused', label: 'Paused', reason: 'Routing is paused; the engine may still be running.'};
   return {state: 'healthy', label: 'Healthy', reason: 'Endpoint ready; routing is enabled.'};
 }
 
@@ -491,14 +498,21 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
   const queueTimeout = integer(gateway?.queue_timeout_ms);
   const rings = metadata.rings.map(ring => {
     const worker = workerForDisplay(workers.get(ring.id));
-    const health = healthFor(ring, worker);
+    // The gateway drain is the single source of truth. The metadata annotation
+    // only explains why a drained ring is held; it never overrides the gateway.
+    const maintenance = ring.maintenance && worker.drained ? ring.maintenance : null;
+    const maintenanceAnnotation = ring.maintenance;
+    const mode = worker.drained
+      ? (maintenance ? 'maintenance' : 'paused')
+      : (ring.mode === 'maintenance' ? 'recipe' : ring.mode);
+    const health = healthFor(ring, worker, maintenance);
     const serving = worker.present && worker.is_healthy && !worker.drained && !worker.archived;
-    const production = !ring.maintenance && serving;
+    const production = serving;
     const ringWatchdog = watchdog?.rings?.[ring.id] ?? {protection: 'unknown', armed: false, paused: false, interval_ms: null, last_probe_at: null, failures: null, last_restart_at: null, last_event: null, last_result: null, stale: true, launchd_label: null};
     const cache = workByRing.get(ring.id);
     const workShare = cache && cache.completed !== null && cache.completed > 0 && totalWorkTokens > 0 ? cache.tokens / totalWorkTokens : null;
     const telemetry = telemetryFor(ring, worker, cache, workShare, serving, production);
-    const modeCompatible = ring.mode === 'maintenance' || supportedModes.includes(ring.mode);
+    const modeCompatible = mode === 'maintenance' || supportedModes.includes(mode);
     const nominal = ring.nominal;
     const liveLong = worker.admission?.long_chat;
     const liveKv = worker.admission?.kv_gate;
@@ -547,14 +561,15 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
     ];
     const nodes = ring.nodes.map(node => nodeForDisplay(node, hardware.get(node.hardware)));
     const alerts = [];
-    if (ring.maintenance) alerts.push({level: 'info', text: `${ring.label} is down for recipe work; readmission is pending.`});
+    if (maintenance) alerts.push({level: 'info', text: `${ring.label} is drained for recipe work; readmission is pending.`});
+    else if (maintenanceAnnotation) alerts.push({level: 'warn', kind: 'maintenance_conflict', text: `${ring.label} has a recipe-work annotation, but the gateway is not drained. The annotation is not a switch; drain the worker or clear the annotation.`});
+    else if (worker.drained) alerts.push({level: 'info', text: `${ring.label} is drained; no recipe-work annotation is recorded.`});
     else if (!production) alerts.push({level: 'warn', text: `${ring.label} is not serving production traffic.`});
-    if (ring.maintenance && serving && ((worker.load ?? 0) > 0 || (worker.queued ?? 0) > 0 || (cache?.completed ?? 0) > 0)) alerts.push({level: 'warn', kind: 'maintenance_conflict', text: `${ring.label} is under recipe work, but the gateway is routing ${formatTokens(worker.load)} active and ${formatTokens(cache?.completed)} turns in the last hour. Drain it from the gateway to protect recipe work.`});
-    if (worker.assigned_sessions !== null && worker.assigned_sessions > 0 && !production) alerts.push({level: 'warn', text: `${formatTokens(worker.assigned_sessions)} sessions are assigned to ${ring.label} while it is not serving production.`});
+    if (worker.assigned_sessions !== null && worker.assigned_sessions > 0 && !production) alerts.push({level: 'warn', text: `${formatTokens(worker.assigned_sessions)} conversation-affinity assignments are recorded for ${ring.label} while it is not serving production.`});
     if (ringWatchdog.protection === 'disarmed') alerts.push({level: 'warn', text: `The watchdog is disarmed; ${ring.label} will not be restarted automatically.`});
     if (ringWatchdog.stale) alerts.push({level: 'warn', text: `The watchdog probe for ${ring.label} is stale or missing.`});
-    if (!modeCompatible) alerts.push({level: 'warn', kind: 'watchdog_mode', text: `${ring.label} is in ${ring.mode} mode, but the watchdog manages ${supportedModes.join('/') || 'no modes'}. Do not switch this ring until the watchdog is mode-aware.`});
-    if (ring.mode === 'dev') alerts.push({level: 'info', text: `${ring.label} is in dev mode; the recipe watchdog must not restart it.`});
+    if (!modeCompatible) alerts.push({level: 'warn', kind: 'watchdog_mode', text: `${ring.label} is in ${mode} mode, but the watchdog manages ${supportedModes.join('/') || 'no modes'}. Do not switch this ring until the watchdog is mode-aware.`});
+    if (mode === 'dev') alerts.push({level: 'info', text: `${ring.label} is in dev mode; the recipe watchdog must not restart it.`});
     if (transplant?.paused) alerts.push({level: 'info', text: `Conversation transplant is paused: ${transplant.paused_reason ?? 'automatic moves stopped'}.`});
     for (const node of nodes) {
       if (!node.thermal_warning) continue;
@@ -569,8 +584,10 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
       nodes,
       recipe: ring.recipe,
       nominal,
-      maintenance: ring.maintenance,
-      mode: ring.mode,
+      maintenance,
+      maintenance_annotation: maintenanceAnnotation,
+      mode,
+      mode_annotation: ring.mode,
       mode_note: ring.mode_note,
       media: ring.media,
       context_policy: ring.context_policy,
@@ -584,7 +601,7 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
         supported_modes: supportedModes,
         mode_aware: watchdogModeAware,
         mode_compatible: modeCompatible,
-        mode_note: modeCompatible ? null : `The watchdog manages ${supportedModes.join('/') || 'no modes'}; ${ring.mode} is not covered.`,
+        mode_note: modeCompatible ? null : `The watchdog manages ${supportedModes.join('/') || 'no modes'}; ${mode} is not covered.`,
       },
       cache,
       transplant: transplant ? {enabled: transplant.enabled === true, mode: transplant.mode ?? null, paused: transplant.paused === true, reason: transplant.paused_reason ?? null} : null,

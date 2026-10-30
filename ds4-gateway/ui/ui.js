@@ -1236,7 +1236,7 @@ function ringCardMarkup(ring){
   const alignment=(ring.alignment??[]).map(row=>`<tr data-state="${esc(row.state??'unknown')}"><th scope="row">${esc(row.label)}</th><td>${esc(row.live??'unknown')}</td><td>${esc(row.recipe??'—')}</td><td>${esc(row.note??'')}</td></tr>`).join('');
   const alerts=(ring.alerts??[]).filter(alert=>alert.kind!=='maintenance_conflict').map(alert=>`<li data-level="${esc(alert.level??'info')}">${esc(alert.text)}</li>`).join('');
   const recipe=ring.recipe??{};
-  const recipeBits=[recipe.checkout?`checkout ${recipe.checkout}`:null,recipe.profile?`profile ${recipe.profile}`:null,recipe.revision?`revision ${recipe.revision}`:null,recipe.image?`image ${recipe.image} (${ringImageRoleLabel(recipe.image_role)})`:'image unknown'].filter(Boolean);
+  const recipeBits=[recipe.checkout?`checkout ${recipe.checkout}`:null,recipe.profile?`profile ${recipe.profile}`:null,recipe.revision?`revision ${recipe.revision}`:null,recipe.vllm_tree?`tree ${recipe.vllm_tree}`:null,recipe.image?`image ${recipe.image} (${ringImageRoleLabel(recipe.image_role)})`:'image unknown'].filter(Boolean);
   const media=ring.media??{};
   const mediaNote=media.configured?`Media target ${media.target??'unknown'}; engine ${media.engine??'unknown'}; state ${media.state??'unknown'}.`:'No media target is configured.';
   return `<article class="ring-card" data-state="${esc(state)}" data-mode="${esc(mode)}">
@@ -1245,7 +1245,7 @@ function ringCardMarkup(ring){
 ${ringWorkBar(ring)}
 <p class="ring-verdict">${esc(verdict)}</p>
 ${conflict?`<p class="ring-conflict">${esc(conflict.text)}</p>`:''}
-<div class="ring-inline"><span>${active} active</span><span>${queued} queued</span><span>${cacheText} cache</span><span>${sessions} sessions</span></div>
+<div class="ring-inline"><span>${active} active</span><span>${queued} queued</span><span>${cacheText} cache</span><span>${sessions} sessions</span>${ring.worker?.drained===true?'<span class="ring-drained">drained</span>':''}</div>
 <div class="ring-actions"><button type="button" class="button ring-media-action" data-ring-media="${esc(ring.id)}" data-ring-media-label="${esc(ring.label??ring.id)}">Use for media</button></div>
 <details class="ring-details"><summary>Ring details</summary>
 <dl class="ring-facts"><dt>Work · 1h</dt><dd>${esc(workShare)} · ${esc(workText)}</dd><dt>KV gate</dt><dd>${esc(kvText)}</dd><dt>Long chat</dt><dd>${esc(longText)}</dd><dt>Watchdog</dt><dd>${esc(watchdogLabel)} · ${esc(watchdog.mode_aware?'mode-aware':'recipe-only')}</dd><dt>Engine sample</dt><dd>${esc(rates.connected?'connected':'not connected')}${rates.error?` · ${esc(rates.error)}`:''}</dd></dl>

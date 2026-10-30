@@ -55,17 +55,18 @@
         "revision": "replace-with-your-promoted-baseline",
         "image": "spark-ds41f:replace-me",
         "image_role": "candidate",
-        "image_observed_at": null
+        "image_observed_at": null,
+        "vllm_tree": "recorded-vllm-tree"
       },
       "nominal": {
         "context_length": 1048576,
         "max_num_seqs": 8,
-        "max_num_batched_tokens": 8192,
-        "long_prefill_token_threshold": 4048,
+        "max_num_batched_tokens": 6144,
+        "long_prefill_token_threshold": 6096,
         "max_parallel_prefills": 1,
         "prefix_cache_retention_interval": 512,
         "kv_cache_memory_gb": 5.27,
-        "kv_gate_tokens": 4765898
+        "kv_gate_tokens": 5366846
       },
       "context_policy": "The pool context limit is an operator choice; this console does not change it.",
       "maintenance": null,
@@ -114,7 +115,8 @@
         "revision": "replace-with-your-promoted-baseline",
         "image": "spark-ds41f:replace-me",
         "image_role": "candidate",
-        "image_observed_at": null
+        "image_observed_at": null,
+        "vllm_tree": "recorded-vllm-tree"
       },
       "nominal": {
         "context_length": 1048576,
