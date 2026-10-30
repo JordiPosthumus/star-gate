@@ -569,6 +569,46 @@ test('hardware cards stay compact, label unified memory honestly and preserve mi
   assert.match(temperature,/GPU clock · unavailable/);assert.doesNotMatch(temperature,/GPU clock · 0–1 MHz/);
 
 });
+test('machine temperature history is bounded, read-only and validates the window',async t=>{
+  const calls=[];
+  const temperatureHistory={snapshot:(id,options)=>{calls.push({id,...options});return {schema:1,node:id,hours:options.hours,status:'ready',points:[],sensors:[]};}};
+  const server=createDashboard(()=>({hardware_machines:[{id:'spark-1'}]}),{temperatureHistory});
+  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>{server.closeAllConnections();server.close();});
+  const base=`http://127.0.0.1:${server.address().port}`;
+  let response=await fetch(`${base}/api/hardware/spark-1/temperature?hours=6`),body=await response.json();
+  assert.equal(response.status,200);assert.equal(body.node,'spark-1');assert.equal(body.hours,6);assert.deepEqual(calls,[{id:'spark-1',hours:6}]);
+  response=await fetch(`${base}/api/hardware/spark-1/temperature`);body=await response.json();
+  assert.equal(response.status,200);assert.equal(body.hours,24);
+  response=await fetch(`${base}/api/hardware/missing/temperature`);assert.equal(response.status,404);
+  response=await fetch(`${base}/api/hardware/spark-1/temperature?hours=12`);assert.equal(response.status,400);
+  response=await fetch(`${base}/api/hardware/spark-1/temperature?extra=1`);assert.equal(response.status,400);
+  response=await fetch(`${base}/api/hardware/spark-1/temperature`,{method:'POST'});assert.equal(response.status,405);
+});
+test('machine heat uses the kernel critical trip and never invents a normal range',()=>{
+  const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
+  const context=vm.createContext({});vm.runInContext(source,context);
+  const heat=(temp,critical)=>vm.runInContext(`machineHeat(${temp},null,null,undefined,${critical})`,context);
+  assert.equal(heat(80,104.8).key,'ok');assert.match(heat(80,104.8).reason,/24.8 °C below/);
+  assert.equal(heat(100,104.8).key,'critical');assert.match(heat(100,104.8).reason,/kernel critical trip/);
+  assert.equal(heat(80,null).key,'unknown');assert.match(heat(80,null).reason,/not reported/);
+  assert.doesNotMatch(heat(80,null).reason,/normal|healthy/);
+  assert.match(source,/data-machine-history/);
+});
+test('temperature history UI shows minute peaks, board zones and the kernel critical trip without a normal-range claim',()=>{
+  const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
+  const context=vm.createContext({});vm.runInContext(source,context);
+  const snapshot={schema:1,node:'spark-1',status:'ready',hours:24,last_sample_at:100000,points:[
+    {time:40000,samples:2,temperatures:[{sensor:'nvidia_gpu',scope:'gpu',celsius:62},{sensor:'acpitz0',scope:'board',celsius:81,critical_celsius:104.8}]},
+    {time:100000,samples:1,temperatures:[{sensor:'nvidia_gpu',scope:'gpu',celsius:70},{sensor:'acpitz0',scope:'board',celsius:86,critical_celsius:104.8}]},
+  ],sensors:[
+    {sensor:'nvidia_gpu',scope:'gpu',critical_celsius:null,last_celsius:70,min_celsius:62,max_celsius:70,points:2},
+    {sensor:'acpitz0',scope:'board',critical_celsius:104.8,last_celsius:86,min_celsius:81,max_celsius:86,points:2},
+  ]};
+  const html=vm.runInContext(`machineHistoryMarkup(${JSON.stringify(snapshot)},100001)`,context);
+  assert.match(html,/one-minute peak/);assert.match(html,/GPU temperature/);assert.match(html,/Board\/ACPI temperature/);
+  assert.match(html,/kernel critical 104.8/);assert.match(html,/Kernel critical trip 104.8 °C/);
+  assert.match(html,/Gaps stay empty/);assert.doesNotMatch(html,/normal range|healthy range/);
+});
 async function fixture(t, management = null) {
   const server = createDashboard(() => ({ version:1, read_only:true, devices:[] }), {management});
   server.listen(0, '127.0.0.1'); await once(server, 'listening');

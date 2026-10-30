@@ -59,6 +59,7 @@ share.
   planned gateway maintenance uneventful; it is not crash recovery.
 - **A dashboard** (loopback only) with per-server speed, queue state, request
   history, quarantine state, optional hardware telemetry, and evidence views.
+  Click any machine for its 1/6/24-hour temperature history.
 - **Scoped agent access.** A versioned local API plus `agents.sh` lets a coding
   agent drain a named server, do its work, and release only its own hold.
 - **Opt-in recovery, media jobs, and hardware telemetry** for specific platforms
@@ -242,7 +243,7 @@ Start here:
 - [Client continuity](docs/client-continuity.md) — waiting, errors, no replay.
 - [Agent API](docs/agent-api.md) and [Agent Watch](docs/agent-watch.md).
 - [Worker recovery](docs/worker-recovery.md) — opt-in, guarded.
-- [Hardware telemetry](docs/hardware-telemetry.md) — opt-in adapters.
+- [Hardware telemetry](docs/hardware-telemetry.md) — opt-in adapters and the click-through 24-hour temperature history.
 - [Ring console](docs/ring-console.md) — the Rings home view: recipe identity, measured last-hour telemetry, mode/watchdog coverage and ACPI thermal evidence.
 - [Media jobs](docs/media-jobs.md) — experimental.
 - [Roadmap](docs/roadmap.md) — direction, not promises.

@@ -55,8 +55,8 @@ service.
 A second fixed read-only observer queries GPU temperature and the driver's
 hardware/software thermal-slowdown flags once per minute. This preserves the
 existing RAM/GPU/power/clock command and cadence. Temperature has independent
-freshness (120 seconds) and a bounded 15-minute history; it never refreshes stale
-power. Unsupported temperature or flags remain unknown. Closing or removing a
+freshness (120 seconds) and a bounded 15-minute live history; a separate 24-hour
+history backs the click-through charts. Neither refreshes stale power. Unsupported temperature or flags remain unknown. Closing or removing a
 worker closes both observers. The compact temperature control opens sensor,
 time and throttling evidence; temperature alone does not establish a cooling
 fault. Compare GPU temperature, activity and clock under similar load; ambient
@@ -149,6 +149,39 @@ treated as a warning. On the Sparks, every `acpitz` zone exposes one `critical`
 trip at 104.8 °C; no lower passive or hot trip is exposed. That is the only hard
 threshold we can prove, and it is not a labelled CPU package limit. The adapter
 never changes fan control, scheduling or the watchdog.
+
+## Temperature history
+
+Clicking a machine card on the Servers page opens a read-only history dialog with
+1-hour, 6-hour and 24-hour windows. The source is the same thermal observer; no
+new SSH command, inference call or control path is added.
+
+- One point per machine per minute, keeping the hottest reading from each sensor
+  in that minute. The UI labels it **one-minute peak**; it is not an average.
+- The chart draws the GPU sensor and the highest ACPI/board zone separately. The
+  board chart says how many zones it is reducing; it does not call the ACPI zone a
+  CPU package.
+- A dashed line marks the kernel's critical trip point when the sensor reports
+  one. If it does not, the chart says **kernel critical trip not reported** and
+  makes no heat judgement. There is no invented normal band.
+- Gaps longer than five minutes break the line. Missing samples are not
+  interpolated, and a stale machine keeps its old history visible with the age
+  stated.
+- The history is bounded to 24 hours and persisted in the ignored private
+  `runtime/dashboard/temperature-history.json` (mode `0600`). It stores only node
+  IDs, timestamps, allowlisted sensor names/scopes, temperatures, critical trips
+  and thermal flags. Paths, SSH aliases, raw command output and prompts never
+  enter it.
+- The local read-only route is
+  `GET /api/hardware/<machine>/temperature?hours=1|6|24`. It accepts no other
+  parameters and is available only on the loopback dashboard.
+
+The machine card itself shows the hottest ACPI/CPU sensor and its margin to the
+kernel critical trip, not a generic 75/85 °C band. It turns critical only within
+5 °C of that trip; without a critical trip it stays neutral and says **limit
+unknown**. The GPU temperature remains in the card tooltip and in the history
+dialog. Apple machines keep macOS's own thermal verdict because Apple publishes
+no numeric throttle temperature.
 
 ## Honest energy boundary
 

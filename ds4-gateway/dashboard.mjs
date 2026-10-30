@@ -19,6 +19,7 @@ import {doorControl} from './door-client.mjs';
 import http from 'node:http';
 import {EndpointTelemetry} from './endpoint-telemetry.mjs';
 import {MonitoringHistory} from './monitoring-history.mjs';
+import {TemperatureHistory} from './temperature-history.mjs';
 import {lanSharingDetails} from './lan-sharing.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -125,7 +126,7 @@ export function proxyMediaFile(config,req,res,route){
       res.on('close',()=>upstream.destroy());upstream.end();
     }
 
-export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 'ui'), management = null, requestHistory = null, currentJobs = null, testing = null, lanSharing = null, mediaTools = null, powerTools = null, soul = null, brain = null, memory = null} = {}) {
+export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 'ui'), management = null, requestHistory = null, currentJobs = null, testing = null, lanSharing = null, mediaTools = null, powerTools = null, soul = null, brain = null, memory = null, temperatureHistory = null} = {}) {
   const csrf = randomBytes(32).toString('base64url');
   // Freeze one complete release in memory: edits on disk cannot expose half an
   // update to a live browser. Only the dashboard needs a reload to promote it.
@@ -290,6 +291,15 @@ export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 
       return;
     }
     if (req.method !== 'GET') { res.writeHead(405, headers); return res.end(dsgReport('Read-only')); }
+    if(req.method==='GET'&&req.url?.split('?')[0]?.match(/^\/api\/hardware\/[\w-]{1,64}\/temperature$/)){
+      if(!temperatureHistory)return reply(503,{error:'Temperature history is not configured'});
+      const pathname=req.url.split('?')[0],id=pathname.split('/')[3];
+      const machine=getSnapshot().hardware_machines?.find(row=>row.id===id);
+      if(!machine)return reply(404,{error:'Unknown hardware machine'});
+      let hours=24;
+      try{const params=new URL(req.url,'http://localhost').searchParams;if([...params.keys()].some(key=>key!=='hours'))throw new Error();if(params.has('hours')){if(!/^\d{1,2}$/.test(params.get('hours')))throw new Error();hours=Number(params.get('hours'));if(![1,6,24].includes(hours))throw new Error();}}catch{return reply(400,{error:'hours must be 1, 6 or 24'});}
+      return reply(200,temperatureHistory.snapshot(id,{hours}));
+    }
     if(req.url?.split('?')[0]==='/api/cache-cost') {
       try {
         const p=new URL(req.url,'http://localhost').searchParams;
@@ -348,6 +358,7 @@ export async function runDashboard(configPath, port) {
   const requestHistory=new RequestHistoryReader(path.join(path.dirname(config.state_file),'requests'),{enabled:config.dataset_enabled===true});
   fs.mkdirSync(runtime, { recursive: true, mode: 0o700 });
   const monitoringHistory=new MonitoringHistory(path.join(runtime,'monitoring-history.json'));
+  const temperatureHistory=new TemperatureHistory(path.join(runtime,'temperature-history.json'));
   const fleetSpeed=new FleetSpeedReader(runtime);
   const performanceHistory=new PerformanceReader(runtime,config.performance_lights??{});
   const ratePeaks=new RatePeaks(runtime);
@@ -361,7 +372,7 @@ export async function runDashboard(configPath, port) {
     try { fs.appendFileSync(path.join(runtime, `metrics-${new Date().toISOString().slice(0, 10)}.jsonl`), JSON.stringify(entry) + '\n', { mode: 0o600 }); }
     catch { writeError = 'Telemetry file could not be written; live monitoring continues'; }
   };
-  const hardware=new HardwareTelemetry(config.hardware_telemetry,row=>appendMetric(row));
+  const hardware=new HardwareTelemetry(config.hardware_telemetry,row=>{appendMetric(row);temperatureHistory.observe(row);});
   // Physical machines observed as independent read-only sensors. These are shown
   // on the home page as a machine temperature/clock panel; they are never added to
   // the gateway worker roster and never influence routing or readiness.
@@ -536,7 +547,7 @@ export async function runDashboard(configPath, port) {
     const ringWatchdog=ringMetadata.available?readWatchdogState({metadata:ringMetadata,runtimeDir:path.dirname(config.state_file),now}):null;
     const ringDevices=[...devices.values()].map(d=>({id:d.id,endpoint_metrics:endpointTelemetry.snapshot(d.id)}));
     const ringConsole=ringConsoleForDisplay({metadata:ringMetadata,gateway,hardwareMachines,devices:ringDevices,watchdog:ringWatchdog,now});
-    return cachedSnapshot=({server_records:serverRecords.snapshot(gateway?.workers?.map(w=>w.id)??[]),service:'dwarf-star-gate-dashboard', version: 1, time: now, started, read_only: !managementEnabled, worker_management:managementEnabled, gateway, gateway_at: gatewayAt, gateway_error: gatewayError, telemetry_error: writeError,monitoring_history:monitoringHistory.snapshot(),
+    return cachedSnapshot=({server_records:serverRecords.snapshot(gateway?.workers?.map(w=>w.id)??[]),service:'dwarf-star-gate-dashboard', version: 1, time: now, started, read_only: !managementEnabled, worker_management:managementEnabled, gateway, gateway_at: gatewayAt, gateway_error: gatewayError, telemetry_error: writeError,monitoring_history:monitoringHistory.snapshot(),temperature_history:temperatureHistory.meta(),
     ring_console:ringConsole,
     continuity_door:continuityDoor,continuity_door_error:continuityDoorError,rate_peaks:ratePeaks.snapshot(),cache_continuity:requestHistory.cacheSnapshot(),generation_alerts:requestHistory.generationEvidence.snapshot(),
     performance_lights:performanceHistory.snapshot(Date.now(),[...devices.values()].map(d=>({...d.snapshot(),connected:d.connected&&!gatewayError,active:performanceActive(d,gateway?.workers?.find(w=>w.id===d.id))}))),
@@ -574,7 +585,7 @@ export async function runDashboard(configPath, port) {
     nativeMedia,
     mediaFile:(req,res,route)=>proxyMediaFile(config,req,res,route),
     act:async(action,input)=>{if(action==='power'){if(input?.mode==='check')return powerTools.tool({...input,action:'power'});if(input?.power_action==='status'){void powerTools.tool({action:'power',worker:input.worker,power_action:'status',action_id:input.action_id}).catch(()=>{});return {started:true,worker:input.worker,power_action:'status'};}const check=await powerTools.tool({action:'power',mode:'check',worker:input.worker,power_action:input.power_action,action_id:input.action_id});void powerTools.tool({action:'power',worker:input.worker,power_action:input.power_action,action_id:input.action_id}).catch(()=>{});return {started:true,...check};}if(action==='media-video-submit')return submitVideoFromDashboard(config,input);if(action==='media-inspect')return createMediaResources(config,{isEnabled:()=>true}).inspect(input.worker_id,input.member);if(action==='media-setup')return workerControl(config.control_socket,'/genie-media-setup',input,{channel:'dashboard'});const value=await workerControl(config.control_socket,({'media-eligibility':'/media-host-eligibility','job-priority':'/set-job-priority',concurrency:'/set-worker-concurrency','kv-gate':'/set-kv-gate','execution-capacity':'/set-execution-capacity','direct-reserve':'/set-direct-reserve',add:'/add-worker',endpoint:'/edit-endpoint',test:'/check-endpoint',remove:'/remove-worker',archive:'/archive-worker',drain:'/drain-workers',resume:'/resume-workers',lock:'/maintenance-lock',unlock:'/release-maintenance-lock',fallbacks:'/set-ssh-fallbacks',context:'/set-context-limit','conversation-turns':'/set-conversation-turns','queue-timeout':'/set-queue-timeout','routing-margin':'/set-routing-margin',protection:'/set-protection',relocate:'/relocate-queued',recover:'/recover-worker','genie-capability':'/genie-capability','genie-thinking':'/set-genie-thinking','recovery-policy':'/recovery-policy','recovery-handback-policy':'/recovery-handback-policy','recovery-recheck':'/recovery-recheck'})[action],input,{channel:'dashboard'});if(action==='genie-capability'&&gateway)gateway.genie_capabilities=value;return value;},
-  } : null, requestHistory:()=>({...requestHistory.snapshot(),dataset:(()=>{try{return snapshot()?.gateway?.dataset??null;}catch{return null;}})(),fleet_speed:fleetSpeed.snapshot(Date.now(),gateway?.workers?.map(worker=>worker.id)??[])}), currentJobs:config.control_socket?{
+  } : null, requestHistory:()=>({...requestHistory.snapshot(),dataset:(()=>{try{return snapshot()?.gateway?.dataset??null;}catch{return null;}})(),fleet_speed:fleetSpeed.snapshot(Date.now(),gateway?.workers?.map(worker=>worker.id)??[])}), temperatureHistory, currentJobs:config.control_socket?{
     read:()=>workerControl(config.control_socket,'/current-jobs',undefined,{channel:'dashboard'}),
   }:null, testing:continuityEnabled(config)?{
     read:async()=>{const value=await doorControl(doorSocket(config),'/status');if(!value.testing)throw new Error('Testing mode not deployed');return {testing:value.testing,genie_draining:false,endpoint:`http://127.0.0.1:${config.port}/testing/v1`};},
@@ -585,8 +596,8 @@ export async function runDashboard(configPath, port) {
   }:null, powerTools, soul:createSoulStore(hermesHome(config)), brain:createBrainStore(hermesHome(config)), memory:createMemoryView(hermesHome(config))});
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   operations?.bind(server.address().port);
-  await poll(); endpointTelemetry.poll(); const interval = setInterval(poll, 2000), endpointTimer=setInterval(()=>endpointTelemetry.poll(),2000), historyTimer=setInterval(()=>monitoringHistory.save(activity,endpointTelemetry),10000);
-  const close = () => { monitoringHistory.save(activity,endpointTelemetry);endpointTelemetry.close(); closed = true; clearInterval(interval);clearInterval(endpointTimer);clearInterval(historyTimer);operations?.close();hardware.close(); for (const t of timers) clearTimeout(t); for (const child of children) child.kill(); server.closeAllConnections(); server.close(); process.removeListener('SIGTERM', close); process.removeListener('SIGINT', close); };
+  await poll(); endpointTelemetry.poll(); const interval = setInterval(poll, 2000), endpointTimer=setInterval(()=>endpointTelemetry.poll(),2000), historyTimer=setInterval(()=>{monitoringHistory.save(activity,endpointTelemetry);temperatureHistory.save();},10000);
+  const close = () => { monitoringHistory.save(activity,endpointTelemetry);temperatureHistory.save();endpointTelemetry.close(); closed = true; clearInterval(interval);clearInterval(endpointTimer);clearInterval(historyTimer);operations?.close();hardware.close(); for (const t of timers) clearTimeout(t); for (const child of children) child.kill(); server.closeAllConnections(); server.close(); process.removeListener('SIGTERM', close); process.removeListener('SIGINT', close); };
 
   process.once('SIGTERM', close); process.once('SIGINT', close);
   console.log(`Star Gate: http://127.0.0.1:${server.address().port} (${managementEnabled ? 'local worker controls' : 'read-only'})`);

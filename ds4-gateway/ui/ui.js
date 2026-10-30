@@ -11,6 +11,11 @@ const clock = t => {
   const date=new Date(t);
   return Number.isFinite(date.getTime())?date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }):'unknown';
 };
+const historyAxisTime = (t, span) => {
+  const date=new Date(t);
+  if(!Number.isFinite(date.getTime()))return 'unknown';
+  return date.toLocaleString([], span>12*60*60*1000?{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}:{hour:'2-digit',minute:'2-digit'});
+};
 function knownWaiting(gateway,door) {
   const core=Number.isSafeInteger(gateway?.queued)&&gateway.queued>=0?gateway.queued:0;
   const held=door?.holding&&Number.isSafeInteger(door.held)&&door.held>=0?door.held:0;
@@ -91,6 +96,47 @@ function hardwareMiniChart(series,value,ceiling,label,{now,gapMs=60000}={}){
   const groups=[];for(const row of rows.filter(row=>row.time>=from&&row.time<=newest)){const current=groups.at(-1);if(!current||row.time-current.at(-1).time>gapMs)groups.push([row]);else current.push(row);}
   return `<svg class="hardware-mini-chart" viewBox="0 0 100 24" preserveAspectRatio="none" role="img" aria-label="${esc(label)} over the last 15 minutes">${groups.map(group=>group.length===1?`<circle cx="${point(group[0]).split(',')[0]}" cy="${point(group[0]).split(',')[1]}" r="1.4"/>`:`<polyline points="${group.map(point).join(' ')}"/>`).join('')}</svg>`;
 }
+function temperatureHistoryChart(points,{value,critical=null,from,to,label}){
+  const width=620,height=180,left=44,right=14,top=16,bottom=30;
+  const rows=(points??[]).map(point=>({time:point.time,value:value(point)})).filter(row=>Number.isFinite(row.time)&&Number.isFinite(row.value)&&row.time>=from&&row.time<=to).sort((a,b)=>a.time-b.time);
+  if(!rows.length)return `<p class="machine-history-empty">No ${esc(label.toLowerCase())} samples in this window.</p>`;
+  const maxY=Number.isFinite(critical)&&critical>110?Math.ceil((critical+5)/10)*10:110;
+  const x=t=>left+Math.max(0,Math.min(1,(t-from)/(to-from)))*(width-left-right);
+  const y=v=>top+(1-Math.max(0,Math.min(maxY,v))/maxY)*(height-top-bottom);
+  const groups=[];for(const row of rows){const current=groups.at(-1);if(!current||row.time-current.at(-1).time>5*60000)groups.push([row]);else current.push(row);}
+  const lines=groups.map(group=>group.length===1?`<circle class="machine-history-point" cx="${x(group[0].time).toFixed(1)}" cy="${y(group[0].value).toFixed(1)}" r="2.4"/>`:`<polyline class="machine-history-line" points="${group.map(row=>`${x(row.time).toFixed(1)},${y(row.value).toFixed(1)}`).join(' ')}"/>`).join('');
+  const grid=[0,25,50,75,100].map(v=>`<line class="machine-history-grid" x1="${left}" y1="${y(v).toFixed(1)}" x2="${width-right}" y2="${y(v).toFixed(1)}"/><text class="machine-history-axis" x="${left-6}" y="${(y(v)+3).toFixed(1)}" text-anchor="end">${v}</text>`).join('');
+  const criticalLine=Number.isFinite(critical)&&critical<=maxY?`<line class="machine-history-critical" x1="${left}" y1="${y(critical).toFixed(1)}" x2="${width-right}" y2="${y(critical).toFixed(1)}"/><text class="machine-history-critical-label" x="${width-right}" y="${(y(critical)-4).toFixed(1)}" text-anchor="end">kernel critical ${fmt(critical)}°C</text>`:'';
+  const ticks=[from,from+(to-from)/3,from+2*(to-from)/3,to].map((t,i)=>`<text class="machine-history-axis" x="${x(t).toFixed(1)}" y="${height-8}" text-anchor="${i===0?'start':i===3?'end':'middle'}">${esc(historyAxisTime(t,to-from))}</text>`).join('');
+  return `<svg class="machine-history-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(label)} over ${esc(historyAxisTime(from,to-from))} to ${esc(historyAxisTime(to,to-from))}; one-minute peak, 0 to ${maxY} degrees Celsius; gaps are not interpolated"><title>${esc(label)} · one-minute peak · 0–${maxY} °C</title>${grid}${criticalLine}${lines}${ticks}</svg>`;
+}
+function machineHistoryMarkup(snapshot,now){
+  if(!snapshot||snapshot.schema!==1)return '<p class="machine-history-empty">Temperature history is unavailable.</p>';
+  const points=snapshot.points??[],sensors=snapshot.sensors??[],hours=snapshot.hours??24,from=now-hours*60*60*1000,last=snapshot.last_sample_at;
+  const ageText=last?age(last,now):'no sample';
+  const status=snapshot.status==='stale'?`No sample in the last 5 minutes; last ${ageText}.` : snapshot.status==='ready'?`Last sample ${ageText}.` : 'No sample in this window.';
+  const samples=points.reduce((sum,point)=>sum+(point.samples??1),0);
+  const thermalState=points.at(-1)?.thermal_state;
+  const stateLabel=Number.isInteger(thermalState)?['nominal','fair','serious','critical'][thermalState]:null;
+  const throttle=points.some(point=>point.thermal_throttling===true);
+  const summary=`<p class="machine-history-summary"><strong>${esc(status)}</strong> ${samples?`${fmt(samples)} sample${samples===1?'':'s'} · one-minute peak.`:'The collector records one point per minute when this machine reports.'}${stateLabel?` macOS thermal verdict: ${esc(stateLabel)}.`:''}${throttle?' GPU thermal throttling was flagged in at least one sample.':''}${points.length?' Gaps stay empty; no cooling diagnosis is inferred.':''}</p>`;
+  if(!points.length)return summary;
+  const chartFor=(scope,label)=>{
+    const rows=sensors.filter(sensor=>sensor.scope===scope);
+    if(!rows.length)return '';
+    const critical=rows.map(row=>row.critical_celsius).filter(Number.isFinite).sort((a,b)=>b-a)[0]??null;
+    const latest=rows.reduce((best,row)=>Number.isFinite(row.last_celsius)&&(!best||row.last_celsius>best.last_celsius)?row:best,null);
+    const peak=rows.reduce((best,row)=>Number.isFinite(row.max_celsius)&&(!best||row.max_celsius>best.max_celsius)?row:best,null);
+    const value=point=>{const values=(point.temperatures??[]).filter(row=>row.scope===scope).map(row=>row.celsius).filter(Number.isFinite);return values.length?Math.max(...values):null;};
+    return `<div class="machine-history-chart"><div class="machine-history-chart-head"><strong>${esc(label)}</strong><span>${latest?`latest ${fmt(latest.last_celsius)} °C · ${hours}h peak ${fmt(peak?.max_celsius)} °C`:'no reading'}</span></div>${temperatureHistoryChart(points,{value,critical,from,to:now,label})}<small>${critical!==null&&latest?`Kernel critical trip ${fmt(critical)} °C; ${fmt(critical-latest.last_celsius)} °C margin at the latest reading.`:critical!==null?'Kernel critical trip reported, but the latest sensor reading is unavailable.':'Kernel critical trip not reported; no heat warning is inferred.'}</small></div>`;
+  };
+  const charts=[chartFor('gpu','GPU temperature')];
+  const board=sensors.filter(sensor=>sensor.scope==='board');
+  if(board.length)charts.push(chartFor('board',`Board/ACPI temperature · highest of ${board.length} zone${board.length===1?'':'s'}`));
+  const cpu=sensors.filter(sensor=>sensor.scope==='cpu');
+  if(cpu.length)charts.push(chartFor('cpu','CPU temperature'));
+  return summary+(charts.filter(Boolean).join('')||'<p class="machine-history-empty">No chartable temperature sensor is present; the thermal verdict is shown above.</p>');
+}
 function temperatureMarkup(h,now){
   const current=h.temperature_current,temps=current?.temperatures??[];
   const reading=temps.find(row=>row.scope==='gpu')??temps.find(row=>row.scope==='cpu');
@@ -114,31 +160,28 @@ function hardwareMarkup(h,now){
   const item=(kind,label,display,chart,secondary,detail)=>`<div class="hardware-reading ${kind}${stale?' stale':''}" title="${esc(`${detail} · ${status}`)}"><span>${label}</span><strong>${display}</strong>${chart}<small>${secondary}</small></div>`;
   return `<div class="hardware-strip" aria-label="Read-only hardware telemetry; ${esc(status)}">${item('memory','RAM',Number.isFinite(memoryPct)?fmtWhole(memoryPct)+'%':'—',hardwareMiniChart(series,s=>Number.isFinite(s.memory_used_bytes)&&Number.isFinite(s.memory_total_bytes)&&s.memory_total_bytes>0?100*s.memory_used_bytes/s.memory_total_bytes:null,100,'host memory used'),current.memory_scope==='host_unified'?'unified host':'host',current.memory_scope==='host_unified'?'Unified host memory used; not dedicated GPU RAM':'Host memory used')}${item('accelerator','GPU',Number.isFinite(activity)?fmtWhole(activity)+'%':'—',hardwareMiniChart(series,s=>s.accelerator_activity_pct,100,'accelerator activity'),`${Number.isFinite(clockMhz)?`${fmtWhole(clockMhz)} MHz${current.clock_scope==='sm'?' SM':''}`:'clock —'} ${temperatureMarkup(h,now)}`,current.accelerator_scope==='gpu_kernel_time'?'Share of the sample period with GPU kernels executing':'Accelerator activity')}${item('power','POWER',Number.isFinite(power)?fmtWhole(power)+' W':'—',hardwareMiniChart(series,s=>s.power_watts,powerMax,'measured power draw'),current.power_scope==='compute_module'?'compute module':current.power_scope==='system'?'whole system':current.power_scope==='gpu_only'?'GPU only':'scope —',current.power_scope==='compute_module'?'Measured compute-module power used for energy integration':current.power_scope==='system'?'Measured whole-system power used for energy integration':current.power_scope==='gpu_only'?'Measured GPU power only; excluded from whole-machine energy estimates':'Power unavailable; no TDP estimate is substituted')}</div>`;
 }
-// Physical machine temperature and clock, read-only. These numbers only compare a
-// measured GPU against operator-set reference thresholds; they never gate, cap,
-// throttle or command a machine. Thresholds are named here so the console states
-// its own rule rather than implying a hardware limit.
-// Evidence-based heat bands. The sparks are GB10 boxes: on stock cooling,
-// sustained 78–88 °C ended in thermal shutdowns (a monitored node ran 62 of 73
-// hours at ≥85 °C before dying); the 2200 MHz clock-capped regime runs 65–69 °C.
-// Green below 75 °C keeps a dust-drifting box visible well before shutdown
-// territory; red at 85 °C is the documented danger zone. The Mac does NOT get
-// numeric bands: Apple publishes no throttle temperature, so its colour follows
-// macOS's own thermal verdict (NSProcessInfo.thermalState), and without a
-// verdict the card stays neutral rather than guessing.
-const MACHINE_BANDS = { warn: 75, critical: 85 }, MACHINE_STALE_MS = 120000;
-function machineHeat(temp, clock, ceiling, macVerdict) {
+// Physical machine temperature and clock, read-only. A Spark's ACPI zones expose
+// the kernel's own critical trip point (104.8 °C on the current fleet); the card
+// reports the margin to that trip, never an invented "normal" band. Apple
+// machines keep macOS's own thermal verdict because Apple publishes no numeric
+// throttle temperature.
+const MACHINE_CRITICAL_MARGIN = 5, MACHINE_STALE_MS = 120000;
+function machineHeat(temp, clock, ceiling, macVerdict, critical) {
   if (macVerdict !== undefined) {
     if (macVerdict === 0) return { key: 'ok', label: 'nominal', reason: 'macOS reports the system thermally nominal.' };
     if (macVerdict === 1) return { key: 'warn', label: 'thermal pressure: fair', reason: 'macOS reports thermal pressure “fair” — the system is actively managing heat. Normal under sustained inference; sustained readings here merit a look.' };
     if (macVerdict === 2 || macVerdict === 3) return { key: 'critical', label: `thermal pressure: ${macVerdict === 2 ? 'serious' : 'critical'}`, reason: `macOS reports thermal pressure “${macVerdict === 2 ? 'serious' : 'critical'}” — the system is throttling or near it. Investigate now.` };
     return { key: 'unknown', label: 'no verdict', reason: 'Apple publishes no throttle temperature and macOS gave no thermal verdict this sample, so the colour stays neutral instead of guessing.' };
   }
-  if (!Number.isFinite(temp)) return { key: 'unknown', label: 'no reading', reason: 'No GPU temperature sample has arrived yet.' };
-  if (temp >= MACHINE_BANDS.critical) return { key: 'critical', label: 'very hot', reason: `${fmtWhole(temp)} °C is at or above the ${MACHINE_BANDS.critical} °C line — the zone where GB10 boxes have been documented to thermally shut down. Investigate cooling: airflow, dust, fan floor or room ambient.` };
-  if (temp >= MACHINE_BANDS.warn) return { key: 'warn', label: 'hot', reason: `${fmtWhole(temp)} °C is above the ${MACHINE_BANDS.warn} °C advisory line — warmer than the healthy clock-capped regime (65–69 °C). A box drifting up here is the first sign of clogged airflow.` };
+  if (!Number.isFinite(temp)) return { key: 'unknown', label: 'no reading', reason: 'No temperature sample has arrived yet.' };
+  if (Number.isFinite(critical)) {
+    const margin = critical - temp;
+    if (margin <= MACHINE_CRITICAL_MARGIN) return { key: 'critical', label: 'at critical trip', reason: `${fmtWhole(temp)} °C is ${fmt(margin)} °C from the kernel critical trip ${fmt(critical)} °C. Investigate cooling now.` };
+    if (Number.isFinite(clock) && Number.isFinite(ceiling) && clock > ceiling) return { key: 'warn', label: 'clock above ceiling', reason: `${fmtWhole(clock)} MHz exceeds the declared ${fmtWhole(ceiling)} MHz ceiling.` };
+    return { key: 'ok', label: 'below critical trip', reason: `${fmtWhole(temp)} °C is ${fmt(margin)} °C below the kernel critical trip ${fmt(critical)} °C.` };
+  }
   if (Number.isFinite(clock) && Number.isFinite(ceiling) && clock > ceiling) return { key: 'warn', label: 'clock above ceiling', reason: `${fmtWhole(clock)} MHz exceeds the declared ${fmtWhole(ceiling)} MHz ceiling.` };
-  return { key: 'ok', label: 'normal', reason: `Within the documented healthy regime (below ${MACHINE_BANDS.warn} °C; the clock-capped fleet idles 65–69 °C).` };
+  return { key: 'unknown', label: 'limit unknown', reason: `${fmtWhole(temp)} °C, but the kernel critical trip is not reported. No heat verdict is inferred.` };
 }
 function renderHardwareFleet(s, now) {
   const container = $('hardware-fleet'), status = $('hardware-fleet-status');
@@ -155,33 +198,36 @@ function renderHardwareFleet(s, now) {
   const cards = rows.map(m => {
     const h = m.hardware, cur = h.current ?? {};
     const temps = h.temperature_current?.temperatures ?? [];
-    const gpu = temps.find(t => t.sensor === 'nvidia_gpu') ?? temps[0] ?? null;
-    const temp = gpu ? gpu.celsius : null;
+    const gpu = temps.find(t => t.sensor === 'nvidia_gpu') ?? temps.find(t => t.scope === 'gpu') ?? null;
+    const hot = [...temps].filter(t => t.scope === 'board' || t.scope === 'cpu').sort((a, b) => b.celsius - a.celsius)[0] ?? gpu ?? temps[0] ?? null;
+    const temp = hot ? hot.celsius : null;
+    const critical = hot && Number.isFinite(hot.critical_celsius) ? hot.critical_celsius : null;
     const clock = Number.isFinite(cur.clock_mhz) ? cur.clock_mhz : null;
     const at = Math.max(h.temperature_at ?? 0, h.last_sample_at ?? 0) || null;
     const stale = !at || now - at > MACHINE_STALE_MS;
     // Apple machines are judged by macOS's own thermal verdict, not by a
     // numeric band; the verdict travels with the newest thermal sample.
     const macVerdict = h.adapter === 'macos-local' ? h.temperature_current?.thermal_state : undefined;
-    const heat = stale ? { key: 'unknown', label: 'stale', reason: `The newest sample is ${age(at, now)}; not used for a heat judgement.` } : machineHeat(temp, clock, ceiling, macVerdict);
-    return { id: m.id, label: machineLabel(m.id), temp, clock, heat, throttle: h.temperature_current?.thermal_throttling, at };
+    const heat = stale ? { key: 'unknown', label: 'stale', reason: `The newest sample is ${age(at, now)}; not used for a heat judgement.` } : machineHeat(temp, clock, ceiling, macVerdict, critical);
+    return { id: m.id, label: machineLabel(m.id), temp, gpuTemp: gpu?.celsius ?? null, sensor: hot?.sensor ?? null, critical, clock, heat, throttle: h.temperature_current?.thermal_throttling, at };
   });
   cards.sort((a, b) => (Number.isFinite(b.temp) ? b.temp : -1) - (Number.isFinite(a.temp) ? a.temp : -1));
-  // Mini thermometer: tube fill rises from 30 °C to a full column at 85 °C.
-  // Colour comes from the card's heat verdict — for the sparks that is the
-  // documented GB10 band (green <75 °C, amber to the 85 °C shutdown zone, red
-  // at or above it); for the Mac it is macOS's own thermal verdict. When no
+  // Mini thermometer: tube fill rises from 30 °C to a full column at the
+  // sensor's kernel critical trip (or 105 °C when none is exposed). Colour comes
+  // from the card's heat verdict — for the Sparks only the 5 °C margin to that
+  // trip is a warning; for the Mac it is macOS's own thermal verdict. When no
   // verdict exists the glyph stays neutral grey instead of inventing one.
-  const thermo = (celsius, band) => {
-    const f = Number.isFinite(celsius) ? Math.min(1, Math.max(.08, (celsius - 30) / 55)) : .08;
+  const thermo = (celsius, band, critical) => {
+    const max = Number.isFinite(critical) ? critical : 105;
+    const f = Number.isFinite(celsius) ? Math.min(1, Math.max(.08, (celsius - 30) / Math.max(1, max - 30))) : .08;
     const h = +(32.5 * f).toFixed(1), y = +(35 - h).toFixed(1);
     return { band, glyph: `<rect class="thermo-tube" x="3.5" y="1.5" width="5" height="33.5" rx="2.5"/><rect class="thermo-fill" x="4.75" y="${y}" width="2.5" height="${h}" rx="1.25"/><circle class="thermo-bulb" cx="6" cy="39" r="4"/>` };
   };
   const attention = cards.filter(c => c.heat.key === 'warn' || c.heat.key === 'critical');
   const hottest = cards.find(c => Number.isFinite(c.temp));
   container.dataset.level = cards.some(c => c.heat.key === 'critical') ? 'critical' : attention.length ? 'warn' : 'ok';
-  status.textContent = `${cards.length} machine${cards.length === 1 ? '' : 's'} reporting · hottest ${hottest ? `${hottest.label} at ${fmtWhole(hottest.temp)} °C` : 'unknown'}${ceiling ? ` · declared ceiling ${fmtWhole(ceiling)} MHz` : ''} · ${attention.length ? `${attention.length} needing attention` : 'all within advisory limits'}.`;
-  container.innerHTML = cards.map(c => { const t = thermo(c.temp, c.heat.key); return `<div class="machine ${esc(c.heat.key)}" role="listitem" title="${esc(`${c.label}: ${c.heat.reason}${c.throttle === true ? ' · thermal throttling flagged' : ''}`)}"><span class="machine-name">${esc(c.label)}</span><div class="machine-values"><svg class="machine-thermo" viewBox="0 0 12 44" data-band="${t.band}" role="img" aria-label="temperature ${Number.isFinite(c.temp) ? `${fmtWhole(c.temp)} degrees, ${t.band}` : 'no verdict'}">${t.glyph}</svg><div class="machine-readings"><strong>${Number.isFinite(c.temp) ? `${fmtWhole(c.temp)}<span>°C</span>` : '—'}</strong><span class="machine-clock">${Number.isFinite(c.clock) ? `${fmtWhole(c.clock)}<span>MHz</span>` : '—'}</span></div></div>${c.throttle === true ? '<small class="machine-throttle">throttling flagged</small>' : ''}</div>`; }).join('');
+  status.textContent = `${cards.length} machine${cards.length === 1 ? '' : 's'} reporting · hottest ${hottest ? `${hottest.label} at ${fmtWhole(hottest.temp)} °C` : 'unknown'}${ceiling ? ` · declared ceiling ${fmtWhole(ceiling)} MHz` : ''} · ${attention.length ? `${attention.length} needing attention` : 'none within 5 °C of the critical trip'}.`;
+  container.innerHTML = cards.map(c => { const t = thermo(c.temp, c.heat.key, c.critical); return `<div class="machine-item" role="listitem"><button type="button" class="machine ${esc(c.heat.key)}" data-machine-history="${esc(c.id)}" data-machine-label="${esc(c.label)}" aria-label="Open temperature history for ${esc(c.label)}" title="${esc(`${c.label}: ${c.heat.reason}${Number.isFinite(c.gpuTemp) && c.sensor && c.sensor !== 'nvidia_gpu' ? ` GPU ${fmtWhole(c.gpuTemp)} °C.` : ''}${c.throttle === true ? ' · thermal throttling flagged' : ''} · Click for 1, 6 or 24-hour temperature history.`)}"><span class="machine-name">${esc(c.label)}</span><div class="machine-values"><svg class="machine-thermo" viewBox="0 0 12 44" data-band="${t.band}" role="img" aria-label="temperature ${Number.isFinite(c.temp) ? `${fmtWhole(c.temp)} degrees, ${t.band}` : 'no verdict'}">${t.glyph}</svg><div class="machine-readings"><strong>${Number.isFinite(c.temp) ? `${fmtWhole(c.temp)}<span>°C</span>` : '—'}</strong><span class="machine-clock">${Number.isFinite(c.clock) ? `${fmtWhole(c.clock)}<span>MHz</span>` : '—'}</span></div></div>${c.throttle === true ? '<small class="machine-throttle">throttling flagged</small>' : ''}</button></div>`; }).join('');
 }
 function telemetryStatus(d) {
   if (d.telemetry_configured === false) return 'Engine timings not configured';
@@ -1747,8 +1793,45 @@ performanceDialog.addEventListener('close',()=>{
   source?.querySelector(`[data-light="${performanceDialogTarget?.kind}"]`)?.focus({preventScroll:true});
 });
 document.body.append(performanceDialog);
+
+const machineHistoryDialog=document.createElement('dialog');
+machineHistoryDialog.className='performance-dialog machine-history-dialog';
+machineHistoryDialog.setAttribute('aria-labelledby','machine-history-title');
+machineHistoryDialog.setAttribute('aria-describedby','machine-history-status');
+machineHistoryDialog.innerHTML='<form method="dialog"><button class="button" aria-label="Close temperature history">Close</button></form><h2 id="machine-history-title">Temperature history</h2><p id="machine-history-status" class="machine-history-status"></p><div class="machine-history-controls" role="group" aria-label="History window"><button type="button" class="button" data-history-hours="1" aria-pressed="false">1 hour</button><button type="button" class="button" data-history-hours="6" aria-pressed="false">6 hours</button><button type="button" class="button" data-history-hours="24" aria-pressed="true">24 hours</button></div><div class="machine-history-plots"></div>';
+let machineHistoryTarget=null,machineHistoryHours=24,machineHistoryRequest=0;
+const machineHistoryButtons=()=>[...machineHistoryDialog.querySelectorAll('[data-history-hours]')];
+const setMachineHistoryHours=hours=>{machineHistoryHours=hours;for(const button of machineHistoryButtons())button.setAttribute('aria-pressed',String(Number(button.dataset.historyHours)===hours));};
+async function loadMachineHistory(){
+  const target=machineHistoryTarget;if(!target)return;
+  const request=++machineHistoryRequest,status=machineHistoryDialog.querySelector('#machine-history-status'),plots=machineHistoryDialog.querySelector('.machine-history-plots');
+  status.textContent=`Loading ${machineHistoryHours}-hour history…`;plots.innerHTML='';
+  try{
+    const response=await fetch(`/api/hardware/${encodeURIComponent(target.id)}/temperature?hours=${machineHistoryHours}`,{headers:{accept:'application/json'}});
+    const body=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(body.error||`History request failed (${response.status})`);
+    if(body.node!==target.id)throw new Error('History response did not match this machine');
+    if(request!==machineHistoryRequest)return;
+    status.textContent='';plots.innerHTML=machineHistoryMarkup(body,Date.now());
+  }catch(error){
+    if(request!==machineHistoryRequest)return;
+    status.textContent=`History unavailable: ${error.message}`;
+  }
+}
+function openMachineHistory(button){
+  machineHistoryTarget={button,id:button.dataset.machineHistory,label:button.dataset.machineLabel||button.dataset.machineHistory};
+  machineHistoryDialog.querySelector('h2').textContent=`${machineHistoryTarget.label} · temperature history`;
+  setMachineHistoryHours(24);
+  machineHistoryDialog.showModal();
+  void loadMachineHistory();
+}
+machineHistoryDialog.addEventListener('close',()=>{machineHistoryTarget?.button?.focus({preventScroll:true});});
+machineHistoryDialog.addEventListener('click',event=>{const button=event.target.closest?.('[data-history-hours]');if(!button)return;setMachineHistoryHours(Number(button.dataset.historyHours));void loadMachineHistory();});
+document.body.append(machineHistoryDialog);
+
 document.addEventListener('click',event=>{
   const powerButton=event.target.closest?.('[data-power-action]');if(powerButton&&!powerButton.disabled){void powerAction(powerButton.dataset.powerWorker,powerButton.dataset.powerAction);return;}
+  const machineButton=event.target.closest?.('[data-machine-history]');if(machineButton){void openMachineHistory(machineButton);return;}
   const button=event.target.closest?.('.performance-light, .temperature-reading, #fleet-speed-value');if(!button)return;
   performanceDialogTarget={id:button.id,worker:button.closest('.device')?.dataset.workerId,service:button.closest('.alternative-service')?.dataset.serviceId,kind:button.dataset.light};
   performanceDialog.querySelector('h2').textContent=button.dataset.lightTitle;

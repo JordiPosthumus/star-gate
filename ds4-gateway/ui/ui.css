@@ -349,3 +349,26 @@ dialog#help-dialog p{font-size:12px;line-height:1.55;color:var(--muted,#9a9a9a);
 @media(max-width:620px){.rings-hero{display:block}.rings-status{text-align:left;margin-top:8px;white-space:normal}.ring-rates{grid-template-columns:1fr 1fr}.ring-rate strong{font-size:22px}.ring-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.ring-card{padding:16px}.ring-alignment th{width:30%}}
 
 footer a{color:var(--text);border-bottom:1px solid var(--line)}footer a:hover{color:var(--accent);border-color:var(--accent)}
+
+/* Temperature history is a click-through evidence view, not another card line. */
+.machine-item{min-width:0}
+button.machine{width:100%;font:inherit;color:inherit;text-align:left;appearance:none;cursor:pointer}
+button.machine:hover{border-color:#526643}
+button.machine:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.machine-history-dialog{width:min(760px,94vw);max-width:min(760px,94vw)}
+.machine-history-status{min-height:1.4em;color:var(--orange)}
+.machine-history-controls{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+.machine-history-controls [aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+.machine-history-summary{border-top:1px solid var(--line);padding-top:12px}
+.machine-history-chart{margin:18px 0;border-top:1px solid var(--line);padding-top:14px}
+.machine-history-chart-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.machine-history-chart-head span{color:var(--muted);font-size:12px}
+.machine-history-chart-svg{display:block;width:100%;height:180px;margin-top:8px;overflow:visible}
+.machine-history-grid{stroke:var(--line);stroke-width:.7}
+.machine-history-axis{fill:var(--muted);font-size:10px}
+.machine-history-line{fill:none;stroke:var(--accent);stroke-width:2;vector-effect:non-scaling-stroke}
+.machine-history-point{fill:var(--accent)}
+.machine-history-critical{stroke:var(--error);stroke-width:1.2;stroke-dasharray:5 4;vector-effect:non-scaling-stroke}
+.machine-history-critical-label{fill:var(--error);font-size:10px}
+.machine-history-chart small{color:var(--muted);font-size:11px}
+.machine-history-empty{color:var(--muted)}

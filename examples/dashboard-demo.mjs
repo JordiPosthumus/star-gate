@@ -128,7 +128,32 @@ const snapshot = { version:1,demo:true,time:now,started:now-900000,read_only:fal
   continuity_door:{service:'dwarf-star-gate-continuity-door',version:1,holding:false,held:0,active:2,core_ready:true,body_spooling:false,replay:false,last_transition:{action:'release',at:new Date(now-300000).toISOString()}},continuity_door_error:null,
   gateway:{model:'deepseek-v4-flash',context_length:262144,queue_timeout_ms:72000000000,conversation_turns:5,conversation_turn_idle_ms:2000,total:3,healthy:3,available:3,active:2,queued:1,draining:false,workers,dataset,recovery,client_watch_version:1,client_watch:clientWatch,
     continuity:{patient_wait:true,queued_relocation:true,automatic_relocation:true,automatic_relocation_scope:'first_unaffined_or_affinity_wait_expired',automatic_affinity_rebalance_min_wait_ms:300000,relocation:{completed:2,rejected:0,offers:1,diagnostics:relocationDiagnostics}}},devices,events };
+const demoHardwareMachines=workers.map((worker,index)=>{
+  const hardware=devices[index].hardware;
+  if(index===2)return {id:worker.id,hardware:{...hardware,adapter:'macos-local',temperature_current:{...hardware.temperature_current,thermal_state:0}}};
+  const board=[84,80][index];
+  return {id:worker.id,hardware:{...hardware,temperature_current:{...hardware.temperature_current,temperatures:[...hardware.temperature_current.temperatures,{sensor:'acpitz0',scope:'board',celsius:board,critical_celsius:104.8,time:now-1000}]},temperature_series:hardware.temperature_series.map((row,j)=>({...row,temperatures:[...row.temperatures,{sensor:'acpitz0',scope:'board',celsius:board+Math.sin(j/3)*2,critical_celsius:104.8,time:row.time}]}))}};
+});
+snapshot.hardware_machines=demoHardwareMachines;
+const demoTemperatureHistory={
+  snapshot:(id,{hours=24}={})=>{
+    const machine=demoHardwareMachines.find(row=>row.id===id);
+    if(!machine)return {schema:1,node:id,status:'empty',hours,points:[],sensors:[]};
+    const points=Array.from({length:1440},(_,i)=>{
+      const time=Math.floor((now-(1439-i)*60000)/60000)*60000;
+      const temperatures=machine.hardware.temperature_current.temperatures.map((row,j)=>({...row,time,celsius:row.celsius+Math.sin((i+j*7)/19)*3}));
+      return {time,samples:1,temperatures};
+    });
+    const sensors=new Map();
+    for(const point of points)for(const row of point.temperatures){
+      const value=sensors.get(row.sensor)??{sensor:row.sensor,scope:row.scope,critical_celsius:row.critical_celsius??null,last_celsius:null,min_celsius:null,max_celsius:null,points:0};
+      value.critical_celsius=row.critical_celsius??value.critical_celsius;value.last_celsius=row.celsius;value.min_celsius=value.min_celsius===null?row.celsius:Math.min(value.min_celsius,row.celsius);value.max_celsius=value.max_celsius===null?row.celsius:Math.max(value.max_celsius,row.celsius);value.points++;sensors.set(row.sensor,value);
+    }
+    return {schema:1,node:id,status:'ready',hours,bucket_ms:60000,retention_ms:86400000,last_sample_at:now,points:points.filter(point=>point.time>=now-hours*3600000),sensors:[...sensors.values()]};
+  }
+};
 const currentJobs={read:async()=>({schema:1,demo:true,jobs:[
+
   {request_id:'demo-job-a',title:'Synthetic: repair export',state:'running',machine:'sparkA',waiting_ms:1200,running_ms:60000},
   {request_id:'demo-job-b',title:'Synthetic: background documentation',state:'running',machine:'sparkB',waiting_ms:5000,running_ms:30000},
   {request_id:'demo-job-c',title:'Synthetic: <review> next steps',state:'queued',machine:'sparkA',waiting_ms:45000,running_ms:null},
@@ -207,6 +232,7 @@ return createDashboard(()=>({...snapshot,time:Date.now(),gateway_at:Date.now(),
   act:managementAct,
   },
   management: {read:async()=>registry(), act:managementAct},
+  temperatureHistory:demoTemperatureHistory,
   // Synthetic observed handovers, so the demo shows a populated panel without a
   // real dataset behind it. Marked demo so no one reads it as live evidence.
   requestHistory:()=>({demo:true,source:'observed_applied_relocations',counterfactual:'unknown',
