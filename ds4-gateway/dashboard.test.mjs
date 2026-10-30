@@ -826,6 +826,16 @@ test('dashboard uses accessible persistent views instead of one overwhelming ver
   assert.match(js,/function activateWorkspaceTab/);assert.match(js,/ArrowRight/);assert.match(js,/history\?\.replaceState/);assert.match(js,/activateWorkspaceTab\('settings',\{updateHash:true\}\)/);assert.match(js,/workspaceNames=\['rings','media','activity','analytics','fleet','settings'\]/);assert.doesNotMatch(html,/data-workspace-tab="brain"|data-workspace-tab="memory"|data-workspace-tab="soul"/);assert.match(html,/id="rings-title"/);
   assert.match(css,/\.workspace-tabs\{/);assert.match(css,/\.workspace-view\[hidden\]\{display:none\}/);assert.match(css,/\.workspace-tabs button\[aria-selected="true"\]/);
 });
+test('an idle live ring is labelled idle, not failed',()=>{
+  const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
+  const context=vm.createContext({});
+  vm.runInContext(source,context);
+  const ring={id:'ring2',label:'Ring 2',shape:'tp3-triangle',head:'spark1',nodes:[],mode:'recipe',production:true,health:{state:'healthy',label:'Healthy',reason:''},worker:{present:true,is_healthy:true,drained:false},telemetry:{serving:true,active:0,queued:0,assigned_sessions:210,cache_hit:0.9},rates:{decode_tps:0,decode_scope:'live',prefill_tps:0,prefill_scope:'live',connected:true,phase:'idle'},recipe:{},media:{configured:false},watchdog:{},cache:{},transplant:{},alignment:[],alerts:[]};
+  const html=vm.runInContext(`ringCardMarkup(${JSON.stringify(ring)})`,context);
+  assert.match(html,/live · idle/);
+  assert.match(html,/Serving normally/);
+  assert.doesNotMatch(html,/Unavailable|Down/);
+});
 test('ring console UI renders 3- and 4-node rings, maintenance and ACPI thermal evidence',()=>{
   const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
   const nodes=new Map();

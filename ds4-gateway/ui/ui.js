@@ -1210,7 +1210,7 @@ function animateRingWorkBars(){
 }
 function ringRateMarkup(kind,label,value,scope,connected){
   const available=Number.isFinite(value);
-  const scopeText=!available?'not measured':scope==='live'?'live':scope==='session average'?(connected?'session avg':'session avg · stale'):'measured';
+  const scopeText=!available?'not measured':scope==='live'||scope==='live · idle'?scope:scope==='session average'?(connected?'session avg':'session avg · stale'):'measured';
   return `<div class="ring-rate ${kind}"><span class="label">${label}</span><strong>${available?`${fmt(value)} <span>t/s</span>`:'—'}</strong><small>${esc(scopeText)}</small></div>`;
 }
 function ringCardMarkup(ring){
@@ -1226,6 +1226,7 @@ function ringCardMarkup(ring){
   const workShare=Number.isFinite(telemetry.work_share)?`${Math.round(telemetry.work_share*100)}% of measured work`:'no measured work';
   const kvText=Number.isFinite(telemetry.headroom_tokens)?`${fmtWhole(telemetry.headroom_tokens)} headroom`:'no live sample';
   const longText=Number.isFinite(telemetry.long_chat_slots)?`${fmtWhole(telemetry.long_chat_slots)} slots · ${fmtWhole(telemetry.long_chat_in_flight)} in flight`:'no live sample';
+  const idle=rates.connected===true&&rates.phase==='idle'&&rates.decode_tps===0;
   const watchdogLabel=ringWatchdogLabel(watchdog.protection??'unknown');
   const verdict=conflict
     ?'Recipe work underway. Gateway traffic is still being routed to this ring.'
@@ -1242,7 +1243,7 @@ function ringCardMarkup(ring){
   const mediaNote=media.configured?`Media target ${media.target??'unknown'}; engine ${media.engine??'unknown'}; state ${media.state??'unknown'}.`:'No media target is configured.';
   return `<article class="ring-card" data-state="${esc(state)}" data-mode="${esc(mode)}">
 <div class="ring-card-head"><div><p class="ring-eyebrow">${esc(ring.shape??'unknown shape')} · ${fmtWhole(ring.nodes?.length??0)} nodes</p><h3>${esc(ring.label??ring.id)}</h3><p class="ring-head">head ${esc(ring.head??'unknown')}</p></div><div class="ring-badges"><span class="ring-state" data-state="${esc(state)}">${esc(ringStateLabel(state))}</span>${thermalCount?`<span class="ring-thermal" title="ACPI/CPU thermal warning; the gateway health badge is separate.">${fmtWhole(thermalCount)} hot</span>`:''}</div></div>
-<div class="ring-rates">${ringRateMarkup('decode','DECODE',rates.decode_tps,rates.decode_scope,rates.connected)}${ringRateMarkup('prefill','PREFILL',rates.prefill_tps,rates.prefill_scope,rates.connected)}</div>
+<div class="ring-rates">${ringRateMarkup('decode','DECODE',rates.decode_tps,idle?'live · idle':rates.decode_scope,rates.connected)}${ringRateMarkup('prefill','PREFILL',rates.prefill_tps,rates.prefill_scope,rates.connected)}</div>
 ${ringWorkBar(ring)}
 <p class="ring-verdict">${esc(verdict)}</p>
 ${conflict?`<p class="ring-conflict">${esc(conflict.text)}</p>`:''}
