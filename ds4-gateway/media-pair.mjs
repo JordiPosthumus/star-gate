@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {mediaContainerSignature} from './spark-media-cycle.mjs';
+import {mediaRuntime} from './media-runtime.mjs';
 
 export function mediaPair(config,worker){
- const p=config.media_jobs?.pairs?.[worker?.id],inspection=config.genie_chat?.inspection?.workers?.[worker?.id];
+ const p=config.media_jobs?.pairs?.[worker?.id],inspection=mediaRuntime(config).inspection?.workers?.[worker?.id];
  if(!p||!worker||!inspection)return null;
  const route=w=>Object.fromEntries(['id','url','ssh','ssh_fallbacks','remote_port'].filter(k=>w[k]!==undefined).map(k=>[k,w[k]]));
  if(!isDeepStrictEqual(p.worker_binding,route(worker)))return null;

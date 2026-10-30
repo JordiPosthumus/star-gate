@@ -3,6 +3,7 @@ import {createHash} from 'node:crypto';
 import {mediaEngine} from './media-enrollment.mjs';
 import {mediaPair} from './media-pair.mjs';
 import {mediaStandardTargets} from './media-standard-targets.mjs';
+import {mediaRuntime} from './media-runtime.mjs';
 
 // Read-only native checks. Enrollment is retained even when its container is absent.
 export function createMediaStandardAudit({config,store,workers,isEnabled,isInspectionEnabled,active,transport,backup,now=Date.now}){
@@ -12,7 +13,7 @@ export function createMediaStandardAudit({config,store,workers,isEnabled,isInspe
  const targets=()=>mediaStandardTargets(config);
  const selection=t=>{
   const e=mediaEngine(config,t.worker_id,t.engine==='h3'?'video':'music',t.member);if(!e)return null;
-  const inspection=config.genie_chat?.inspection?.workers?.[t.worker_id],pair=mediaPair(config,workers().find(w=>w.id===t.worker_id));
+  const inspection=mediaRuntime(config).inspection?.workers?.[t.worker_id],pair=mediaPair(config,workers().find(w=>w.id===t.worker_id));
   const member=pair?.members[t.member??e.member??0];
   if(t.member!==undefined&&!member)return null;
   const target={ssh:member?.ssh??inspection?.ssh?.[0]},expected=Object.fromEntries(['container','image','kind','port'].map(k=>[k,e[k]]));

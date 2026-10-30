@@ -1,6 +1,7 @@
 import {mediaEngine,mediaMemberInput} from './media-enrollment.mjs';
 import fs from 'node:fs';
 import {execFile} from 'node:child_process';
+import {mediaRuntime} from './media-runtime.mjs';
 
 const collector=fs.readFileSync(new URL('./media_input_placement.py',import.meta.url),'utf8');
 const quote=v=>"'"+v.replaceAll("'","'\\''")+"'";
@@ -18,7 +19,7 @@ export async function inspectMediaJobInputs(config,jobs,input,{inspect=remoteIns
   if(!input||!mediaMemberInput(input,'job_id,worker_id'))throw Error('Choose a saved job_id and enrolled worker_id.');
   const job=jobs.get(input.job_id),requirements=mediaInputRequirements(job);
   const engine=mediaEngine(config,input.worker_id,job.kind,input.member);
-  let connection=config.genie_chat?.inspection?.workers?.[input.worker_id];
+  let connection=mediaRuntime(config).inspection?.workers?.[input.worker_id];
   if(engine?.member!==undefined){
     const pair=config.media_jobs?.pairs?.[input.worker_id];
     if(![0,1].includes(engine.member)||pair?.kind!=='glm53-docker-pair'||pair.members?.[0]?.ssh!==connection?.ssh?.[0]||pair.members?.[0]?.container!==connection?.container)throw Error('Paired media inspection binding changed');

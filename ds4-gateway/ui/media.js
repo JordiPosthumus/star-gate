@@ -5,7 +5,7 @@ let state=null,selected='ace-step',busy=false,signature='',submitting=false,pend
 try{const saved=JSON.parse(sessionStorage.getItem('sg-pending-video'));if(typeof saved?.prompt==='string'&&typeof saved?.key==='string'){pendingVideo=saved;$('media-video-prompt').value=saved.prompt;$('media-video-message').textContent='A previous submission was not confirmed. Retry this prompt to check the same job.';}}catch{}
 function render(){
   if(!state)return;
-  $('media-status').textContent=state.enabled?'Genie media placement is on':'Genie media placement is off — change it under Gate Genie → Capabilities';
+  $('media-status').textContent=state.enabled?'Media placement is on':'Media placement is off — enable media_jobs in the gateway configuration';
   const engines=state.engines??[{id:'ace-step',label:'ACE-Step',kind:'music',supported:true},{id:'h3',label:'MiniMax H3',kind:'video',supported:true},{id:'minimax-m3',label:'MiniMax M3',supported:false},{id:'ltx',label:'LTX',supported:false}];
   $('media-engines').replaceChildren(...engines.map(engine=>{
     const button=el('button',undefined,'button media-engine-tab');button.dataset.supported=String(!!engine.supported);button.append(el('span',engine.label+(engine.supported?'':' · planned')));if(engine.supported){const count=el('span',String((state.jobs??[]).filter(job=>job.kind===engine.kind).length),'media-engine-count');count.title='Jobs for this engine';button.append(count);}button.type='button';button.setAttribute('role','tab');button.setAttribute('aria-selected',String(engine.id===selected));button.addEventListener('click',()=>{selected=engine.id;signature='';render();});return button;
@@ -22,7 +22,7 @@ function render(){
     const maintenance=host.maintenance?.filter(Boolean)??[],holds=host.holds?.filter(Boolean)??[];
     const current=host.execution?`${engineNames[state.jobs?.find(j=>j.id===host.execution.job_id)?.kind]??'Media job'} · ${host.execution.phase.replaceAll('_',' ')}`:maintenance.length?`Maintenance · ${maintenance.join(', ')}`:holds.length?`Held · ${holds.join(', ')}`:host.quarantined?'LLM quarantined':host.paused?'LLM paused':host.llm_serving?`Serving LLM${host.llm_model?' · '+host.llm_model:''}`:'LLM unavailable';
     card.append(el('p',`Current: ${current}`,'media-readiness'));
-    card.append(el('p',choice.enrolled?'Setup: qualified engine enrolled':'Setup: not enrolled'),el('p',!host.llm_serving&&maintenance.length?`Unavailable for media: ${maintenance.join(', ')}`:(choice.reason??(choice.ready?'Available for Genie to select':choice.enrolled?'Pair availability or placement prevents selection':'Setup and qualification needed')),'muted'));
+    card.append(el('p',choice.enrolled?'Setup: qualified engine enrolled':'Setup: not enrolled'),el('p',!host.llm_serving&&maintenance.length?`Unavailable for media: ${maintenance.join(', ')}`:(choice.reason??(choice.ready?'Available for media placement':choice.enrolled?'Pair availability or placement prevents selection':'Setup and qualification needed')),'muted'));
     card.append(el('p',`LLM: ${host.llm_serving?'available for routing':'not available for new routing'} · ${host.active_requests} active · ${host.queued_requests} queued`,'muted'));
     if(host.execution?.detail)card.append(el('p',host.execution.detail));
     const memory=host.memory,fresh=memory&&Date.now()-memory.time>=0&&Date.now()-memory.time<60000;

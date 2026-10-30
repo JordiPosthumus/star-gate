@@ -38,8 +38,8 @@ const ring = (id, overrides = {}) => ({
 
 const metadata = sanitizeRingMetadata({
   schema: 1,
-  recipe: {name: 'spark-ds41f', repository: 'christopherowen/spark-ds41f', baseline: 'r6x', model: 'DeepSeek-V4.1-Flash-1017', served_model: 'deepseek-v4.1-flash'},
-  watchdog: {launchd_label: 'com.example.ring-watchdog', state_dir: 'ring-watchdog', arm_file: 'ring-watchdog.armed', paused_file: 'ring-watchdog.armed.canary-paused', interval_ms: 120000},
+  recipe: {name: 'spark-ds41f', display_name: 'DeepSeek-V4.1-Flash', repository: 'christopherowen/spark-ds41f', baseline: 'r6x', revision: 'r6x', model: 'DeepSeek-V4.1-Flash-1017', served_model: 'deepseek-v4.1-flash', topology: 'tp3-triangle'},
+  watchdog: {launchd_label: 'com.example.ring-watchdog', state_dir: 'ring-watchdog', arm_file: 'ring-watchdog.armed', paused_file: 'ring-watchdog.armed.canary-paused', interval_ms: 120000, mode_aware: false, supported_modes: ['recipe']},
   rings: [
     ring('ring1'),
     ring('ring2', {shape: 'tp4-ring', head: 'Spark 1', nodes: [
@@ -158,6 +158,11 @@ test('ring console keeps production, maintenance and unknown states separate and
   assert.equal(console.rings[0].nodes[0].thermal_warning, true);
   assert.ok(console.rings[0].alerts.some(alert => alert.kind === 'thermal'));
   assert.ok(console.notes.some(note => /ACPI\/CPU/i.test(note.text)));
+  assert.equal(console.recipe.display_name, 'DeepSeek-V4.1-Flash');
+  assert.equal(console.rings[0].mode, 'recipe');
+  assert.equal(console.rings[0].telemetry.cache_hit, 0.88);
+  assert.equal(console.rings[0].telemetry.work_share, 1);
+  assert.equal(console.rings[0].watchdog.mode_compatible, true);
   assert.equal(console.rings[0].cache.cache_hit, 0.88);
   assert.equal(console.rings[0].alignment.find(row => row.key === 'context').state, 'by-design');
   assert.equal(console.rings[0].alignment.find(row => row.key === 'long_chat').state, 'review');
@@ -172,6 +177,65 @@ test('ring console keeps production, maintenance and unknown states separate and
   assert.ok(console.notes.some(note => /watchdog is paused/i.test(note.text)));
   assert.ok(console.notes.some(note => /210 assigned sessions/i.test(note.text)));
   assert.doesNotMatch(JSON.stringify(console), /NaN|undefined/);
+});
+
+test('ring modes and watchdog coverage are explicit, and media mode is not claimed as covered', () => {
+  const modeMetadata = sanitizeRingMetadata({
+    schema: 1,
+    recipe: {name: 'spark-ds41f', display_name: 'DeepSeek-V4.1-Flash', repository: 'repo', baseline: 'r6x', revision: 'r6x', model: 'model', served_model: 'served', topology: 'tp3-triangle'},
+    watchdog: {launchd_label: 'label', mode_aware: false, supported_modes: ['recipe']},
+    rings: [
+      ring('ring1', {mode: 'recipe', recipe: {checkout: 'c', profile: 'p', revision: 'r6x', image: 'image-a', image_role: 'candidate'}}),
+      ring('ring2', {mode: 'media', media: {engine: 'video', state: 'ready', target: 'ring2'}}),
+    ],
+  });
+  const gateway = {
+    context_length: 524288,
+    workers: [
+      {id: 'ring1', is_healthy: true, drained: false, load: 1, queued: 0, assigned_sessions: 1, context_length: 1048576, max_concurrent_requests: 8, execution_capacity: {running: 1, waiting: 0}, admission: {kv_gate: {enabled: true, pool_tokens: 3885523}, kv_cache_usage: 0.1, headroom_tokens: 3000000, long_chat: {enabled: true, min_prompt_tokens: 64000, slots: 4, in_flight: 1}}},
+      {id: 'ring2', is_healthy: true, drained: false, load: 0, queued: 0, assigned_sessions: 0, context_length: 1048576, max_concurrent_requests: 8},
+    ],
+    session_transplant: {rings: [{id: 'ring1', work_last_hour: {completed: 2, tokens: 1000, prompt_tokens: 900, cached_tokens: 800, cache_hit: 0.88, cache_health: 'green'}}]},
+  };
+  const watchdog = {protection: 'armed', armed: true, paused: false, launchd_label: 'label', interval_ms: 120000, last_probe_at: 1000, stale: false, mode_aware: false, supported_modes: ['recipe'], rings: {
+    ring1: {protection: 'armed', armed: true, paused: false, last_probe_at: 1000, failures: 0, last_restart_at: null, last_event: null, last_result: null, stale: false, launchd_label: 'label'},
+    ring2: {protection: 'armed', armed: true, paused: false, last_probe_at: 1000, failures: 0, last_restart_at: null, last_event: null, last_result: null, stale: false, launchd_label: 'label'},
+  }};
+  const result = ringConsoleForDisplay({metadata: modeMetadata, gateway, hardwareMachines: [], watchdog, now: 2000});
+  assert.equal(result.recipe.display_name, 'DeepSeek-V4.1-Flash');
+  assert.equal(result.rings[0].mode, 'recipe');
+  assert.equal(result.rings[0].watchdog.mode_compatible, true);
+  assert.equal(result.rings[0].telemetry.work_share, 1);
+  assert.equal(result.rings[1].mode, 'media');
+  assert.equal(result.rings[1].media.engine, 'video');
+  assert.equal(result.rings[1].watchdog.mode_compatible, false);
+  assert.ok(result.rings[1].alerts.some(alert => alert.kind === 'watchdog_mode'));
+  assert.equal(result.counts.recipe, 1);
+  assert.equal(result.counts.media, 1);
+  assert.equal(result.watchdog.mode_aware, false);
+  assert.deepEqual(result.watchdog.supported_modes, ['recipe']);
+});
+
+test('maintenance is not allowed to hide live serving evidence', () => {
+  const maintenanceMetadata = sanitizeRingMetadata({
+    schema: 1,
+    recipe: {name: 'spark-ds41f', display_name: 'DeepSeek-V4.1-Flash'},
+    watchdog: {supported_modes: ['recipe']},
+    rings: [ring('ring2', {mode: 'maintenance', maintenance: {state: 'recipe_work', note: 'readmission pending'}})],
+  });
+  const gateway = {
+    workers: [{id: 'ring2', is_healthy: true, drained: false, load: 1, queued: 0, assigned_sessions: 10, context_length: 1048576, max_concurrent_requests: 8}],
+    session_transplant: {rings: [{id: 'ring2', work_last_hour: {completed: 5, tokens: 500, prompt_tokens: 450, cached_tokens: 400, cache_hit: 0.8, cache_health: 'green'}}]},
+  };
+  const result = ringConsoleForDisplay({metadata: maintenanceMetadata, gateway, hardwareMachines: [], watchdog: null, now: 1000});
+  assert.equal(result.rings[0].health.state, 'maintenance');
+  assert.equal(result.rings[0].production, false);
+  assert.equal(result.rings[0].telemetry.serving, true);
+  assert.equal(result.rings[0].telemetry.admission_evidence, 'live');
+  assert.ok(result.rings[0].alerts.some(alert => alert.kind === 'maintenance_conflict'));
+  assert.ok(result.rings[0].alerts.some(alert => alert.kind === 'maintenance_work'));
+  assert.ok(result.notes.some(note => /gateway reports it ready/i.test(note.text)));
+  assert.ok(result.notes.some(note => /maintenance label may be stale/i.test(note.text)));
 });
 
 test('ring console reports unknown hardware and missing metadata honestly', () => {

@@ -13,6 +13,7 @@ import {fileURLToPath} from 'node:url';
 import {saveMediaReceipt} from './media-execution.mjs';
 import {bundleRecipes,setupTransport} from './spark-setup-transport.mjs';
 import {mediaPlanIdentity} from './spark-media-cycle.mjs';
+import {mediaRuntime} from './media-runtime.mjs';
 
 const kinds={'ace-step':'music',h3:'video'},terminal=new Set(['enrolled','failed_returned','failed_unchanged']);
 // A changed native reader permits one new read-only source decision. This
@@ -23,9 +24,9 @@ const launch=async folder=>{
  try{const child=spawn(process.execPath,[fileURLToPath(new URL('./media-setup-runner.mjs',import.meta.url)),folder],{detached:true,stdio:['ignore',log,log]});await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});child.unref();return {pid:child.pid};}finally{fs.closeSync(log);}
 };
 export function createMediaSetup(config,store,{directory,workers,binding,isEnabled,isAllowed,isInspectionEnabled=()=>true,bundle=bundleRecipes,transport=setupTransport,launchRunner=launch}){
- const restoreErrors={};
+ const restoreErrors={},runtime=mediaRuntime(config);
  const identity=(id,reuse=config.media_jobs?.reuse?.[id])=>{
-  const worker=workers().find(w=>w.id===id),recovery=config.recovery?.workers?.find(w=>w.id===id),inspection=config.genie_chat?.inspection?.workers?.[id];
+  const worker=workers().find(w=>w.id===id),recovery=config.recovery?.workers?.find(w=>w.id===id),inspection=runtime.inspection?.workers?.[id];
   const pair=mediaPair(config,worker);
   if(!worker||(!recovery&&!pair)||!inspection)return null;
   const route=Object.fromEntries(['id','url','ssh','ssh_fallbacks','remote_port'].filter(k=>worker[k]!==undefined).map(k=>[k,worker[k]]));
@@ -117,10 +118,10 @@ export function createMediaSetup(config,store,{directory,workers,binding,isEnabl
   return {...saved,...progress,preparation,qualification,...(failure_context?{failure_context}:{}),...(retry_ready?{retry_ready:true}:{}),...(enrollmentError?{enrollment_error:enrollmentError}:{})};
  };
  const canSetup=id=>{
-  const recovery=config.recovery?.workers?.find(w=>w.id===id),inspection=config.genie_chat?.inspection?.workers?.[id];
+  const recovery=config.recovery?.workers?.find(w=>w.id===id),inspection=runtime.inspection?.workers?.[id];
   const pair=mediaPair(config,workers().find(w=>w.id===id));
-  if(pair)return !!(config.control_socket&&path.isAbsolute(config.genie_chat?.python??''));
-  return !!(config.control_socket&&path.isAbsolute(config.genie_chat?.python??'')&&recovery?.adapter==='docker'&&recovery.verification==='qwen_vllm'&&recovery.ssh&&inspection?.ssh?.[0]&&/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(inspection.container??'')&&binding(id,recovery));
+  if(pair)return !!(config.control_socket&&path.isAbsolute(runtime.python??''));
+  return !!(config.control_socket&&path.isAbsolute(runtime.python??'')&&recovery?.adapter==='docker'&&recovery.verification==='qwen_vllm'&&recovery.ssh&&inspection?.ssh?.[0]&&/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(inspection.container??'')&&binding(id,recovery));
  };
  const standardAudit=createMediaStandardAudit({config,store,workers,isEnabled,isInspectionEnabled,transport,backup,active:id=>Object.values(store.data.media_setups??{}).some(s=>s.worker_id===id&&!terminal.has(read(s.operation_id).phase))});
  const status=()=>({connected:true,source_repair_supported:true,source_repair_revision:sourceRepairRevision,standard_audit:standardAudit.status(),enabled:isEnabled(),operations:Object.keys(store.data.media_setups??{}).map(id=>{const {binding,infrastructure_binding,...row}=read(id);return row;}),hosts:workers().map(w=>({worker_id:w.id,available:canSetup(w.id),error:restoreErrors[w.id]??null}))});
@@ -190,13 +191,13 @@ export function createMediaSetup(config,store,{directory,workers,binding,isEnabl
   assert.ok(isEnabled(),'Media capability is switched off');assert.ok(isAllowed(input.worker_id,kinds[input.engine]),'Allow this engine on the machine before setup');assert.ok(canSetup(input.worker_id),'This machine needs a matching Docker LLM inspection/recovery enrollment');
   assert.ok(!mediaEngine(config,input.worker_id,kinds[input.engine],selectedMember),'This engine is already enrolled; its working installation is preserved');
   assert.ok(!Object.values(store.data.media_setups??{}).some(s=>s.worker_id===input.worker_id&&!terminal.has(read(s.operation_id).phase)),'A setup already owns this machine');
-  const operation_id=prior?.operation_id??randomUUID(),folder=path.join(directory,operation_id),worker=workers().find(w=>w.id===input.worker_id),recovery=config.recovery?.workers?.find(w=>w.id===input.worker_id),inspection=config.genie_chat.inspection.workers[input.worker_id];
+  const operation_id=prior?.operation_id??randomUUID(),folder=path.join(directory,operation_id),worker=workers().find(w=>w.id===input.worker_id),recovery=config.recovery?.workers?.find(w=>w.id===input.worker_id),inspection=runtime.inspection?.workers?.[input.worker_id];
   const enrolled=mediaPair(config,worker),pair=enrolled?{...enrolled,media_member:selectedMember}:null;
   const member=pair?.members[pair.media_member],reuse=mediaReuse(config,input.worker_id,input.engine,selectedMember);
   const recipes=bundle();
   if(retry){const history=path.join(directory,'history',operation_id);fs.mkdirSync(history,{recursive:true,mode:0o700});fs.renameSync(folder,path.join(history,`attempt-${prior.attempt??1}`));}
   fs.mkdirSync(folder,{recursive:true,mode:0o700});saveMediaReceipt(folder,'recipe-bundle.json',recipes);
-  saveMediaReceipt(folder,'plan.json',{operation_id,worker_id:input.worker_id,separate_workers:workers().filter(w=>!machinesFor(w.id,config).some(m=>machinesFor(input.worker_id,config).includes(m))).map(w=>w.id),engines:[input.engine],target:{ssh:member?.ssh??inspection.ssh[0],...(reuse?.directory?{directory:reuse.directory}:{})},...(reuse?{reuse}:{}),llm_container:member?.container??inspection.container,recovery:pair?{profile:'glm53-docker-pair',url:worker.url}:recovery,...(pair?{llm_pair:pair}:{}),endpoint:worker,model:config.model,context_length:worker.context_length??config.context_length,control_socket:config.control_socket,python:config.genie_chat.python});
+  saveMediaReceipt(folder,'plan.json',{operation_id,worker_id:input.worker_id,separate_workers:workers().filter(w=>!machinesFor(w.id,config).some(m=>machinesFor(input.worker_id,config).includes(m))).map(w=>w.id),engines:[input.engine],target:{ssh:member?.ssh??inspection.ssh[0],...(reuse?.directory?{directory:reuse.directory}:{})},...(reuse?{reuse}:{}),llm_container:member?.container??inspection.container,recovery:pair?{profile:'glm53-docker-pair',url:worker.url}:recovery,...(pair?{llm_pair:pair}:{}),endpoint:worker,model:config.model,context_length:worker.context_length??config.context_length,control_socket:config.control_socket,python:runtime.python});
   const row={operation_id,worker_id:input.worker_id,engine:input.engine,...(input.member!==undefined?{member:input.member}:{}),binding:identity(input.worker_id),infrastructure_binding:identity(input.worker_id,null),attempt:prior?(prior.attempt??1)+1:1,phase:'starting',at:new Date().toISOString()};backup();store.save({...store.data,media_setups:{...store.data.media_setups,[operation_id]:row}});
   try{saveMediaReceipt(folder,'launched.json',await launchRunner(folder));}catch(e){saveMediaReceipt(folder,'progress.json',{phase:'needs_attention',detail:'Setup launch was not confirmed; inspect this operation before retrying.'});throw e;}
   return read(operation_id);

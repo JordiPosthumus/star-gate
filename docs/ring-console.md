@@ -27,17 +27,22 @@ intentionally small:
   "schema": 1,
   "recipe": {
     "name": "spark-ds41f",
+    "display_name": "DeepSeek-V4.1-Flash",
     "repository": "christopherowen/spark-ds41f",
     "baseline": "promoted-baseline",
+    "revision": "promoted-baseline",
     "model": "DeepSeek-V4.1-Flash-1017",
-    "served_model": "deepseek-v4.1-flash"
+    "served_model": "deepseek-v4.1-flash",
+    "topology": "tp3-triangle"
   },
   "watchdog": {
     "launchd_label": "com.example.ring-watchdog",
     "state_dir": "ring-watchdog",
     "arm_file": "ring-watchdog.armed",
     "paused_file": "ring-watchdog.armed.canary-paused",
-    "interval_ms": 120000
+    "interval_ms": 120000,
+    "mode_aware": false,
+    "supported_modes": ["recipe"]
   },
   "rings": [
     {
@@ -50,10 +55,13 @@ intentionally small:
         {"name": "spark-b", "role": "worker", "hardware": "spark-b"},
         {"name": "spark-c", "role": "head", "hardware": "spark-c"}
       ],
+      "mode": "recipe",
       "recipe": {
         "checkout": "spark-ds41f",
         "profile": "config/site-ring-a.local.json",
-        "image": "spark-ds41f:recorded-image"
+        "revision": "promoted-baseline",
+        "image": "spark-ds41f:recorded-image",
+        "image_role": "candidate"
       },
       "nominal": {
         "context_length": 1048576,
@@ -76,7 +84,24 @@ maintenance still exposes its assigned-session count, watchdog state and thermal
 evidence.
 
 The recipe image is a recorded identity, not a live container fingerprint. The
-console says **image unknown** when it has not been recorded.
+console says **image unknown** when it has not been recorded. `image_role` is
+`baseline` or `candidate`; a candidate is not presented as the promoted baseline.
+
+`mode` is one of `recipe`, `media`, `dev` or `paused`; a maintenance window is
+shown as `maintenance`. The mode is a label today, not a switch. A media target
+can be recorded under `media`:
+
+```json
+"media": {"engine": "video", "state": "not_configured", "target": "ring-a"}
+```
+
+## Recipe-aware telemetry
+
+Each card shows measured last-hour work from the gateway's ring evidence:
+tokens, completed turns, work share, cache hit and cache-health evidence, active
+and queued requests, assigned sessions, KV headroom and long-chat occupancy.
+These are observed values, not a prediction. A ring with no measured work says
+**unknown** rather than implying zero load.
 
 ## Watchdog boundary
 
@@ -91,6 +116,12 @@ reads its existing files:
 A missing or stale probe is **unknown**, never green. A disarmed or canary-paused
 watchdog is shown as a warning even when the ring is healthy. The console never
 arms, disarms, starts, stops or reconfigures the watchdog.
+
+The current watchdog probes recipe endpoints only. `mode_aware` and
+`supported_modes` record that coverage. If a ring is marked `media` or `dev`
+while the watchdog only supports `recipe`, the card raises a warning and the
+media mode is not presented as safe. The watchdog must become mode-aware before
+a ring can be switched.
 
 ## Thermal evidence
 
@@ -127,8 +158,12 @@ apply button yet.
 ## Current limits
 
 - No live container image, fan or cooling-device state.
-- No per-ring control surface yet; `production`, `dev` and `paused` are design
-  work, not shipped controls.
-- The watchdog's existing script has a fixed ring list. A new four-node ring needs
-  its own watchdog entry and a shape-appropriate site-invariants profile; the
-  console itself is shape-agnostic.
+- No per-ring control surface yet. The Rings page is read-only; media/dev/paused
+  modes are labels, not switches.
+- The watchdog's existing script has a fixed ring list and is recipe-only. A new
+  four-node ring needs its own watchdog entry and a shape-appropriate
+  site-invariants profile; the console itself is shape-agnostic.
+- Media execution is still enrolled per worker/pair. A ring-level media adapter
+  and a mode-aware watchdog are prerequisites for a switch.
+- The dashboard no longer exposes Brain, Memory or Soul. The Genie backend
+  removal is a separate, staged change.

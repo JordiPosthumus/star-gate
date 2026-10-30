@@ -1,4 +1,5 @@
 import {mediaEngine,mediaMemberInput} from './media-enrollment.mjs';
+import {mediaRuntime} from './media-runtime.mjs';
 import {machinesFor} from './fleet-machines.mjs';
 import {mediaPair} from './media-pair.mjs';
 // One detached process owns a selected job/batch and its single LLM return.
@@ -25,6 +26,7 @@ const launch=async folder=>{
 };
 export function createMediaExecution(config,jobs,{isEnabled=()=>false,launchRunner=launch,matchesWorker=()=>true,isAllowed=()=>true,workers=()=>config.workers??[]}={}){
   const targets=()=>config.media_jobs?.workers??{};
+  const runtime=()=>mediaRuntime(config);
   const terminal=new Set(['returned','failed_returned','failed_unchanged']);
   const busy=worker=>jobs.list().some(j=>j.execution?.worker_id===worker&&!terminal.has(j.execution.phase));
   return {
@@ -53,13 +55,14 @@ export function createMediaExecution(config,jobs,{isEnabled=()=>false,launchRunn
       if(pair&&![0,1].includes(pair.media_member))throw Error('Invalid media pair member');
       const member=pair?.members[pair.media_member];
       const recovery=config.recovery?.workers?.find(w=>w.id===input.worker_id);
-      const inspection=config.genie_chat?.inspection?.workers?.[input.worker_id];
-      if(!engine||!inspection?.container||(!pair&&(!recovery||recovery.adapter!=='docker'||recovery.verification!=='qwen_vllm'))||!config.control_socket||!path.isAbsolute(config.genie_chat?.python??''))throw new Error('This worker lacks a qualified media and LLM-return enrollment.');
+      const media= runtime();
+      const inspection=media.inspection?.workers?.[input.worker_id];
+      if(!engine||!inspection?.container||(!pair&&(!recovery||recovery.adapter!=='docker'||recovery.verification!=='qwen_vllm'))||!config.control_socket||!path.isAbsolute(media.python??''))throw new Error('This worker lacks a qualified media and LLM-return enrollment.');
       if(!pair&&!matchesWorker(input.worker_id,recovery))throw new Error('Media enrollment no longer matches the registered worker; no engine was changed.');
       if(engine.kind!==(job.kind==='video'?'comfyui':'ace-step')||!/^[a-f0-9]{64}$/.test(engine.container)||!/^sha256:[a-f0-9]{64}$/.test(engine.image)||!Number.isSafeInteger(engine.port)||engine.port<1||engine.port>65535)throw new Error('Enroll an exact native media container, image and port.');
       const ssh=member?.ssh??inspection.ssh?.[0];if(typeof ssh!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_.@-]*$/.test(ssh)||(!pair&&!recovery.ssh))throw new Error('Media execution needs its enrolled SSH host.');
       const folder=jobs.executionFolder(job.id);fs.mkdirSync(folder,{recursive:true,mode:0o700});
-      const plan={operation_id:job.id,...(ids.length>1?{job_ids:ids}:{}),worker_id:input.worker_id,separate_workers:workers().filter(w=>!machinesFor(w.id,config).some(m=>machinesFor(input.worker_id,config).includes(m))).map(w=>w.id),host:ssh,llm_container:member?.container??inspection.container,engine,python:config.genie_chat.python,control_socket:config.control_socket,
+      const plan={operation_id:job.id,...(ids.length>1?{job_ids:ids}:{}),worker_id:input.worker_id,separate_workers:workers().filter(w=>!machinesFor(w.id,config).some(m=>machinesFor(input.worker_id,config).includes(m))).map(w=>w.id),host:ssh,llm_container:member?.container??inspection.container,engine,python:media.python,control_socket:config.control_socket,
         recovery:pair?{profile:'glm53-docker-pair',url:pair.worker_binding.url}:recovery,...(pair?{llm_pair:pair,endpoint:workers().find(w=>w.id===input.worker_id)}:{}),model:config.model,context_length:config.context_length,results_directory:jobs.results.directory,inputs_directory:jobs.inputs.directory};
       saveMediaReceipt(folder,'plan.json',plan);
       saveMediaReceipt(folder,'media-jobs.json',{schema:1,jobs:selected});

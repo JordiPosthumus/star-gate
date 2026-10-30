@@ -1,54 +1,19 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Star Gate — Seamless Continuity. Keep your agents working across a local inference fleet."><meta name="robots" content="noindex,nofollow"><title>Star Gate · Seamless Continuity</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Star Gate — dedicated to DeepSeek-V4.1-Flash. Seamless continuity for a local inference ring."><meta name="robots" content="noindex,nofollow"><title>Star Gate · DeepSeek-V4.1-Flash</title>
 <link rel="shortcut icon" href="/favicon-v2.ico"><link rel="icon" href="/favicon-v2.ico" sizes="16x16 32x32"><link rel="icon" type="image/png" sizes="32x32" href="/favicon-v2.png"><link rel="icon" type="image/svg+xml" sizes="any" href="/favicon-v2.svg"><link rel="mask-icon" href="/dsg-pinned-v2.svg" color="#71913b"><link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-v2.png"><meta name="apple-mobile-web-app-title" content="Star Gate">
-<link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/brand.css"><script type="module" src="/ui.js"></script><script type="module" src="/current-jobs.js"></script><script type="module" src="/media.js"></script><link rel="stylesheet" href="/soul.css"><script type="module" src="/soul.js"></script><script type="module" src="/brain.js"></script><link rel="stylesheet" href="/brain.css"><script type="module" src="/memory.js"></script><link rel="stylesheet" href="/memory.css"></head>
+<link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/brand.css"><script type="module" src="/ui.js"></script><script type="module" src="/current-jobs.js"></script><script type="module" src="/media.js"></script></head>
 <body><main>
 <header class="intro dashboard-header"><img class="gate-art" src="/logo.svg" width="148" height="111" alt="Star Gate logo"><div class="intro-copy"><h1>Star Gate</h1><p class="tagline">Seamless Continuity</p><p id="model" class="muted">Model gateway · reading live status</p></div><div class="dashboard-utilities"><div class="connection-tools"><span id="connection" class="connection" role="status">Connecting</span><button id="testing-toggle" class="button testing-toggle" type="button" role="switch" aria-checked="false" disabled>Testing off</button><button id="help-toggle" class="button help-toggle" type="button" aria-haspopup="dialog" title="How the numbers on this page are measured">?</button><a class="debug-download" href="/api/diagnostics" download title="Download a Star Gate debug snapshot" aria-label="Download a Star Gate debug snapshot">↓ Debug</a></div><div class="read-only"><span id="control-mode">[ read only ]</span><br><small id="control-note">No model controls.</small></div></div></header>
 <div id="testing-status" class="testing-status" hidden><div id="testing-summary" role="status"></div><div class="testing-endpoint"><label for="testing-url">Testing base URL</label><input id="testing-url" type="text" readonly spellcheck="false" value="" aria-label="Testing base URL"><button id="testing-copy" class="button" type="button">Copy URL</button><span id="testing-copy-result" role="status" aria-live="polite"></span></div></div>
 <div id="warning" class="warning" role="status" hidden></div>
 <nav class="workspace-tabs" role="tablist" aria-label="Star Gate views">
-<button id="tab-fleet" type="button" role="tab" aria-selected="true" aria-controls="view-fleet" tabindex="0" data-workspace-tab="fleet">Fleet</button>
-<button id="tab-rings" type="button" role="tab" aria-selected="false" aria-controls="view-rings" tabindex="-1" data-workspace-tab="rings">Rings</button>
+<button id="tab-rings" type="button" role="tab" aria-selected="true" aria-controls="view-rings" tabindex="0" data-workspace-tab="rings">Rings</button>
 <button id="tab-media" type="button" role="tab" aria-selected="false" aria-controls="view-media" tabindex="-1" data-workspace-tab="media">Media</button>
-<button id="tab-analytics" type="button" role="tab" aria-selected="false" aria-controls="view-analytics" tabindex="-1" data-workspace-tab="analytics">Load balancing</button>
 <button id="tab-activity" type="button" role="tab" aria-selected="false" aria-controls="view-activity" tabindex="-1" data-workspace-tab="activity">Activity</button>
-<button id="tab-brain" type="button" role="tab" aria-selected="false" aria-controls="view-brain" tabindex="-1" data-workspace-tab="brain">Brain</button>
-<button id="tab-memory" type="button" role="tab" aria-selected="false" aria-controls="view-memory" tabindex="-1" data-workspace-tab="memory">Memory</button>
-<button id="tab-soul" type="button" role="tab" aria-selected="false" aria-controls="view-soul" tabindex="-1" data-workspace-tab="soul">Soul</button>
+<button id="tab-analytics" type="button" role="tab" aria-selected="false" aria-controls="view-analytics" tabindex="-1" data-workspace-tab="analytics">Routing</button>
+<button id="tab-fleet" type="button" role="tab" aria-selected="false" aria-controls="view-fleet" tabindex="-1" data-workspace-tab="fleet">Servers</button>
 <button id="tab-settings" class="settings-tab" type="button" role="tab" aria-selected="false" aria-controls="view-settings" tabindex="-1" data-workspace-tab="settings" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.6 2h4.8l.6 2.4 2.1 1.2 2.4-.7 2.4 4.2-1.8 1.7v2.4l1.8 1.7-2.4 4.2-2.4-.7-2.1 1.2-.6 2.4H9.6L9 19.6l-2.1-1.2-2.4.7-2.4-4.2 1.8-1.7v-2.4L2.1 9.1l2.4-4.2 2.4.7L9 4.4 9.6 2Zm2.4 6.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/></svg><span>Settings</span></button>
 </nav>
-<section id="view-brain" class="workspace-view" role="tabpanel" aria-labelledby="tab-brain" data-workspace-view="brain" hidden>
-<div class="brain-panel"><div class="brain-heading"><div><p class="brain-eyebrow">GATE GENIE · NATIVE HERMES</p><h2>Choose his brain.</h2><p class="muted">Your model, your endpoint. His tools, memory and conversations stay with Hermes.</p></div><div id="brain-runtime" class="brain-runtime" role="status">Checking Genie…</div></div>
-<div class="brain-chat"><div><strong>Talk to Genie</strong><p>Open a new Hermes CLI chat with his saved brain, soul, memory and tools. Telegram stays separate.</p></div><div class="brain-chat-actions"><button id="brain-chat" class="button brain-primary" type="button" disabled>Chat in Terminal</button><button id="brain-chat-copy" class="button" type="button" disabled>Copy command</button></div><code id="brain-chat-command"></code><p id="brain-chat-message" role="status" aria-live="polite"></p></div>
-<form id="brain-form"><div class="brain-reasoning-card"><div><label for="brain-reasoning">Reasoning effort</label><p id="brain-reasoning-help">Choose how deeply Genie thinks. Saved changes apply from his next turn.</p><span id="brain-reasoning-saved" class="brain-reasoning-saved" role="status">Reading saved setting…</span></div><select id="brain-reasoning" aria-describedby="brain-reasoning-help"><option value="">Provider default</option><option value="none">None</option><option value="minimal">Minimal</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high · xhigh</option><option value="max">Max</option></select></div><div class="brain-fields">
-<label>Provider<input id="brain-provider" list="brain-providers" required autocomplete="off"><datalist id="brain-providers"><option value="custom">Local or OpenAI-compatible</option><option value="openrouter"></option><option value="anthropic"></option><option value="openai"></option><option value="openai-codex"></option></datalist><small>Native Hermes provider name. Existing credentials are reused.</small></label>
-<label>API endpoint<input id="brain-endpoint" type="url" placeholder="http://127.0.0.1:30000/v1" autocomplete="off"><small>Leave blank to use the provider’s native default.</small></label>
-<label class="brain-key-field">API key<input id="brain-key" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved key"><small>Saved in Hermes for this endpoint. Leave blank to keep the stored key; cloud provider logins still use native Hermes setup.</small><span id="brain-key-saved" class="brain-reasoning-saved" role="status">Reading saved key…</span></label>
-<label class="brain-model-field">Model<input id="brain-model" list="brain-models" required autocomplete="off"><datalist id="brain-models"></datalist><small>PoolModel follows Star Gate’s routing. Any model ID is accepted.</small></label>
-<label class="brain-compaction-field">Compaction point (tokens)<input id="brain-compaction" type="number" min="1" max="9007199254740991" step="1" inputmode="numeric" placeholder="Native percentage threshold" aria-describedby="brain-compaction-help"><small id="brain-compaction-help">Compact by this many tokens. Hermes can compact earlier at its native percentage or context limits. Blank uses the percentage threshold. Changes apply from his next turn.</small><span id="brain-compaction-saved" class="brain-reasoning-saved" role="status">Reading saved setting…</span></label>
-
-</div><div class="brain-actions"><button id="brain-save" class="button brain-primary" type="submit" disabled>Save brain</button><button id="brain-test" class="button" type="button" disabled>Test connection</button><button id="brain-reload" class="button" type="button">Reload saved</button><span id="brain-dirty" class="muted" aria-live="polite"></span></div><p id="brain-message" role="status" aria-live="polite">Loading native settings…</p></form>
-<div class="brain-note"><strong>His current turn keeps running.</strong><p>Saving changes the native default. Hermes reads configuration between turns; a conversation’s explicit /model override still takes precedence. No restart or conversation reset is performed.</p><p>Test connection reads the provider’s model list. It does not generate text. Keys for custom or local endpoints can be saved above; cloud provider logins still use native Hermes setup.</p></div>
-<details><summary>Configuration file</summary><code id="brain-path"></code><p>Changed saves back up the previous file in brain-history. Other Hermes settings are preserved.</p></details></div></section>
-<section id="view-memory" class="workspace-view" role="tabpanel" aria-labelledby="tab-memory" data-workspace-view="memory" hidden>
-<div class="memory-panel"><div class="memory-heading"><div><p class="brain-eyebrow">GATE GENIE · NATIVE HERMES</p><h2>What he remembers.</h2><p class="muted">Saved memory, notes about you, and skills.</p></div><button id="memory-refresh" class="button" type="button">Refresh</button></div>
-<p id="memory-status" class="muted" role="status" aria-live="polite">Open this tab to read his native files.</p>
-<div class="memory-layout"><aside class="memory-sidebar"><label for="memory-search" class="muted">Find a file</label><input id="memory-search" type="search" placeholder="Memory or skill name" autocomplete="off"><nav id="memory-list" class="memory-list" aria-label="Memory files"></nav></aside><article class="memory-document"><h3 id="memory-title">Memory</h3><p id="memory-updated" class="muted"></p><pre id="memory-content"></pre><details><summary>Source file</summary><code id="memory-file"></code></details></article></div>
-<p class="muted">Read-only. Ask Genie in Telegram to update his memory. These are his saved files; an ongoing conversation may still use the memory it loaded earlier. No model calls are made by this viewer.</p></div></section>
-<section id="view-soul" class="workspace-view" role="tabpanel" aria-labelledby="tab-soul" data-workspace-view="soul" hidden>
-<div class="soul-panel">
-<h2>Genie's soul</h2>
-<p class="muted">His identity, mission, and working style. Edit the actual Hermes SOUL.md here. Your saved version takes precedence over the shipped default.</p>
-<form id="soul-form">
-<label for="soul-editor">SOUL.md <span id="soul-dirty" class="muted" aria-live="polite"></span></label>
-<textarea id="soul-editor" spellcheck="false" disabled aria-describedby="soul-timing"></textarea>
-<div class="soul-actions"><button id="soul-save" class="button" type="submit" disabled>Save soul</button><button id="soul-reload" class="button" type="button">Reload from disk</button></div>
-<p id="soul-message" role="status" aria-live="polite">Loading SOUL…</p>
-</form>
-<p id="soul-timing" class="muted">Hermes reads this profile when building a new session. Saving does not restart Genie or change an ongoing conversation. This edits SOUL only; Hermes also has its native prompts, tools, skills, and memory.</p>
-<details><summary>File &amp; backups</summary><p>Profile file: <code id="soul-path"></code></p><p>Previous versions: <code id="soul-backups"></code></p></details>
-</div>
-</section>
 <section id="view-fleet" class="workspace-view" role="tabpanel" aria-labelledby="tab-fleet" data-workspace-view="fleet">
 <section class="status-deck" aria-label="Fleet overview">
 <div class="capacity-panel" aria-label="Serving capacity"><div><span class="label">SERVING CAPACITY</span><strong id="capacity-value">—</strong><span id="capacity-note" class="muted">Reading available request slots</span></div><div id="capacity-map" class="capacity-map" role="img" aria-label="Slot map unavailable"></div><small id="continuity-door-status">Continuity status unavailable.</small></div>
@@ -62,6 +27,7 @@
 <section id="fleet-catalogue" class="fleet-catalogue" aria-label="fleet catalogue"></section>
 </section>
 <section id="view-rings" class="workspace-view rings-view" role="tabpanel" aria-labelledby="tab-rings" data-workspace-view="rings" hidden>
+<div class="rings-hero"><p class="ring-eyebrow">DEDICATED RECIPE</p><h2 id="rings-title">DeepSeek-V4.1-Flash</h2><p id="rings-subtitle" class="muted">Reading recipe identity…</p></div>
 <div class="section-heading"><h2>rings</h2><p id="rings-status" role="status">Reading ring console…</p></div>
 <div id="rings-summary" class="rings-summary"></div>
 <div id="rings-grid" class="rings-grid"></div>
@@ -70,12 +36,12 @@
 <section id="view-media" class="workspace-view" role="tabpanel" aria-labelledby="tab-media" data-workspace-view="media" hidden>
 <div class="section-heading"><h2>Music &amp; video</h2><p id="media-status" role="status">Reading media services…</p></div>
 <p><button id="media-native-refresh" class="button" type="button">Refresh media status</button> <span id="media-native-status" class="muted" role="status">Checked on demand when idle.</span></p>
-<p class="muted">Choose where Genie may place new jobs. At least one LLM stays available; existing work finishes before a machine switches engines.</p>
+<p class="muted">Choose where Star Gate may place new jobs. At least one LLM stays available; existing work finishes before a machine switches engines.</p>
 <div id="media-engines" class="media-engine-tabs" role="tablist" aria-label="Media engines"></div>
 <form id="media-video-form" class="media-video-form" hidden>
 <label for="media-video-prompt">Describe your video</label>
 <textarea id="media-video-prompt" rows="3" maxlength="1500" required placeholder="A paper boat floating on a calm pond, with gentle water sounds…"></textarea>
-<p class="muted">About 4 seconds · 608 × 352 · includes audio. Genie chooses a machine and keeps at least one LLM available.</p>
+<p class="muted">About 4 seconds · 608 × 352 · includes audio. Star Gate places the job on an eligible media host and keeps at least one LLM available.</p>
 <button id="media-video-submit" class="button" type="submit" disabled>Queue video</button>
 <p id="media-video-message" role="status" aria-live="polite"></p>
 </form>

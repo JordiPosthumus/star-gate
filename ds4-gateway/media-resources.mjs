@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import {execFile} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {mediaEngines} from './media-hosts.mjs';
+import {mediaRuntime} from './media-runtime.mjs';
 
 // Ship the fixed read-only reader with the collector; no remote installation or
 // caller-provided code is needed. Its CLI entry point must not execute here.
@@ -36,7 +37,7 @@ export function createMediaResources(config,{isEnabled=()=>true,inspect=inspectM
   const observations=new Map(),pending=new Map();
   return {status:()=>Object.fromEntries(observations),async inspect(id,member){
     if(!isEnabled())throw Error('Server inspection is switched off.');
-    let target=config.genie_chat?.inspection?.workers?.[id];
+    let target=mediaRuntime(config).inspection?.workers?.[id];
     if(member!==undefined){
       const pair=mediaPair(config,(config.workers??config.nodes??[]).find(w=>w.id===id)??config.media_jobs?.pairs?.[id]?.worker_binding);
       if(![0,1].includes(member)||!pair)throw Error('Choose a member of an enrolled paired LLM');

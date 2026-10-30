@@ -47,7 +47,7 @@ test('dashboard folds connection and diagnostics into its single identity header
   for(const id of ['connection','control-mode','control-note','model'])assert.ok(header.includes(`id="${id}"`));
   assert.match(header,/<h1>Star Gate<\/h1>/);
   assert.match(header,/<p class="tagline">Seamless Continuity<\/p>/);
-  assert.match(html,/<title>Star Gate · Seamless Continuity<\/title>/);
+  assert.match(html,/<title>Star Gate · DeepSeek-V4\.1-Flash<\/title>/);
   assert.match(header,/href="\/api\/diagnostics" download/);
   assert.match(header,/aria-label="Download a Star Gate debug snapshot"/);
   assert.doesNotMatch(header,/control room|class="brand"/);
@@ -752,7 +752,7 @@ test('dashboard names model servers and keeps measurement methodology behind the
 test('dashboard uses accessible persistent views instead of one overwhelming vertical page',()=>{
   const html=fs.readFileSync(new URL('./ui/index.html',import.meta.url),'utf8'),js=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8'),css=fs.readFileSync(new URL('./ui/brand.css',import.meta.url),'utf8');
   assert.match(html,/class="workspace-tabs" role="tablist"/);
-  for(const [name,label] of [['fleet','Fleet'],['analytics','Load balancing'],['activity','Activity']]){
+  for(const [name,label] of [['rings','Rings'],['media','Media'],['activity','Activity'],['analytics','Routing'],['fleet','Servers']]){
     assert.match(html,new RegExp(`id="tab-${name}"[^>]*role="tab"[^>]*aria-controls="view-${name}"[^>]*data-workspace-tab="${name}"[^>]*>${label}<`));
     assert.match(html,new RegExp(`id="view-${name}"[^>]*role="tabpanel"[^>]*aria-labelledby="tab-${name}"[^>]*data-workspace-view="${name}"`));
   }
@@ -762,7 +762,7 @@ test('dashboard uses accessible persistent views instead of one overwhelming ver
   assert.match(html,/id="view-analytics"[^>]*hidden>[\s\S]*id="dataset-status"[\s\S]*class="cache-cost-panel"/);
   assert.match(html,/id="view-activity"[^>]*hidden>[\s\S]*id="continuity-rejections"[\s\S]*id="requests"/);
   assert.match(html,/id="view-settings"[^>]*hidden>[\s\S]*id="worker-management"[\s\S]*id="worker-form"/);
-  assert.match(js,/function activateWorkspaceTab/);assert.match(js,/ArrowRight/);assert.match(js,/history\?\.replaceState/);assert.match(js,/activateWorkspaceTab\('settings',\{updateHash:true\}\)/);
+  assert.match(js,/function activateWorkspaceTab/);assert.match(js,/ArrowRight/);assert.match(js,/history\?\.replaceState/);assert.match(js,/activateWorkspaceTab\('settings',\{updateHash:true\}\)/);assert.match(js,/workspaceNames=\['rings','media','activity','analytics','fleet','settings'\]/);assert.doesNotMatch(html,/data-workspace-tab="brain"|data-workspace-tab="memory"|data-workspace-tab="soul"/);assert.match(html,/id="rings-title"/);
   assert.match(css,/\.workspace-tabs\{/);assert.match(css,/\.workspace-view\[hidden\]\{display:none\}/);assert.match(css,/\.workspace-tabs button\[aria-selected="true"\]/);
 });
 test('ring console UI renders 3- and 4-node rings, maintenance and ACPI thermal evidence',()=>{
@@ -770,11 +770,12 @@ test('ring console UI renders 3- and 4-node rings, maintenance and ACPI thermal 
   const nodes=new Map();
   const context=vm.createContext({document:{getElementById:id=>{if(!nodes.has(id))nodes.set(id,{id,innerHTML:'',textContent:'',hidden:false});return nodes.get(id);}}});
   vm.runInContext(source,context);
-  const ring=(id,shape,count,extra={})=>({id,label:id,shape,head:'head',maintenance:null,production:true,health:{state:'healthy',label:'Healthy',reason:''},nodes:Array.from({length:count},(_,i)=>({name:`n${i}`,role:i?'worker':'head',hardware_state:'connected',gpu_temperature_c:64,acpi_temperature_c:i?86:70,thermal_warning:i===1,thermal_note:'ACPI zone'})),recipe:{},nominal:{},worker:{present:true,is_healthy:true,drained:false,load:1,queued:0,assigned_sessions:2,execution_capacity:{running:1,waiting:0},admission:{kv_gate:{enabled:true,pool_tokens:3885523},kv_cache_usage:0.1,headroom_tokens:3000000,long_chat:{enabled:true,min_prompt_tokens:64000,slots:4,in_flight:1}}},watchdog:{protection:'armed',armed:true,last_probe_at:1000,failures:0,last_restart_at:null,last_event:null,stale:false},cache:{completed:1,tokens:100,cache_hit:0.9},transplant:{paused:false},alignment:[{key:'context',label:'Context',live:'524,288',recipe:'1,048,576',state:'by-design',note:'intentional'}],alerts:extra.alerts??[],...extra});
-  const value={available:true,read_only:true,recipe:{name:'spark-ds41f',repository:'repo',baseline:'r6x',model:'model',served_model:'served'},watchdog:{protection:'armed',launchd_label:'label',last_probe_at:1000,stale:false},counts:{total:2,production:1,maintenance:1,down:0},notes:[{level:'warn',text:'ACPI thermal warning'}],rings:[ring('ring-a','tp3-triangle',3),ring('ring-b','tp4-ring',4,{maintenance:{state:'recipe_work',owner:'owner',note:'recipe work',since:'2026-10-30T07:35:00-03:00'},health:{state:'maintenance',label:'Recipe work',reason:'recipe work'},production:false,alerts:[{level:'info',text:'recipe work'}]})]};
+  const ring=(id,shape,count,extra={})=>({id,label:id,shape,head:'head',maintenance:null,mode:'recipe',production:true,health:{state:'healthy',label:'Healthy',reason:''},nodes:Array.from({length:count},(_,i)=>({name:`n${i}`,role:i?'worker':'head',hardware_state:'connected',gpu_temperature_c:64,acpi_temperature_c:i?86:70,thermal_warning:i===1,thermal_note:'ACPI zone'})),recipe:{image:'spark-ds41f:demo',image_role:'candidate',revision:'r6x'},nominal:{},telemetry:{serving:true,tokens:100,work_share:0.5,completed:1,cache_hit:0.9,cache_health:'green',active:1,queued:0,assigned_sessions:2},media:{configured:false},worker:{present:true,is_healthy:true,drained:false,load:1,queued:0,assigned_sessions:2,execution_capacity:{running:1,waiting:0},admission:{kv_gate:{enabled:true,pool_tokens:3885523},kv_cache_usage:0.1,headroom_tokens:3000000,long_chat:{enabled:true,min_prompt_tokens:64000,slots:4,in_flight:1}}},watchdog:{protection:'armed',armed:true,last_probe_at:1000,failures:0,last_restart_at:null,last_event:null,stale:false,mode_aware:false,mode_compatible:true},cache:{completed:1,tokens:100,cache_hit:0.9},transplant:{paused:false},alignment:[{key:'context',label:'Context',live:'524,288',recipe:'1,048,576',state:'by-design',note:'intentional'}],alerts:extra.alerts??[],...extra});
+  const value={available:true,read_only:true,recipe:{name:'spark-ds41f',display_name:'DeepSeek-V4.1-Flash',repository:'repo',baseline:'r6x',revision:'r6x',model:'model',served_model:'served',topology:'tp3-triangle'},watchdog:{protection:'armed',launchd_label:'label',last_probe_at:1000,stale:false,mode_aware:false},counts:{total:2,production:1,recipe:1,media:0,dev:0,paused:0,maintenance:1,down:0},notes:[{level:'warn',text:'ACPI thermal warning'}],rings:[ring('ring-a','tp3-triangle',3),ring('ring-b','tp4-ring',4,{mode:'maintenance',telemetry:{serving:false,tokens:0,work_share:null,completed:0,cache_hit:null,cache_health:'unknown',active:0,queued:0,assigned_sessions:0},maintenance:{state:'recipe_work',owner:'owner',note:'recipe work',since:'2026-10-30T07:35:00-03:00'},health:{state:'maintenance',label:'Recipe work',reason:'recipe work'},production:false,alerts:[{level:'info',text:'recipe work'}]})]};
   vm.runInContext(`renderRings(${JSON.stringify({time:1000,ring_console:value})},1000)`,context);
   const html=nodes.get('rings-grid').innerHTML;
-  assert.match(html,/ring-a/);assert.match(html,/ring-b/);assert.match(html,/tp4-ring/);assert.match(html,/ACPI 86/);assert.match(html,/Recipe work/);assert.match(html,/data-state="warn"/);assert.doesNotMatch(html,/undefined|NaN|\[object Object\]/);
+  assert.match(html,/ring-a/);assert.match(html,/ring-b/);assert.match(html,/tp4-ring/);assert.match(html,/ACPI 86/);assert.match(html,/Recipe work/);assert.match(html,/data-state="warn"/);assert.match(html,/data-mode="recipe"/);assert.match(html,/data-mode="maintenance"/);assert.match(html,/WORK · 1H/);assert.match(html,/100 tokens/);assert.match(html,/50% of measured work/);assert.match(html,/Media mode/);assert.match(html,/No media target/);assert.doesNotMatch(html,/undefined|NaN|\[object Object\]/);
+  assert.equal(nodes.get('rings-title').textContent,'DeepSeek-V4.1-Flash');assert.match(nodes.get('rings-subtitle').textContent,/served as served/);
 });
 
 test('cache evidence health exposes epoch coverage and abstention without claiming a cache hit',async t=>{

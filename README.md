@@ -3,7 +3,9 @@
 **One stable endpoint for a local fleet of model servers.**
 
 Star Gate (the repo and code still say **DSG**) is a small Node.js gateway that
-sits in front of several OpenAI-compatible inference servers — DGX Sparks, Macs,
+sits in front of several OpenAI-compatible inference servers. This installation is
+dedicated to **DeepSeek-V4.1-Flash** through Christopher Owen's `spark-ds41f`
+recipe; the gateway itself remains generic. — DGX Sparks, Macs,
 Linux boxes, or a mix — and gives your clients one address, one API key, and a
 dashboard that explains what the fleet is doing.
 
@@ -213,7 +215,7 @@ Start here:
 - [Agent API](docs/agent-api.md) and [Agent Watch](docs/agent-watch.md).
 - [Worker recovery](docs/worker-recovery.md) — opt-in, guarded.
 - [Hardware telemetry](docs/hardware-telemetry.md) — opt-in adapters.
-- [Ring console](docs/ring-console.md) — read-only ring health, watchdog state and ACPI thermal evidence.
+- [Ring console](docs/ring-console.md) — the Rings home view: recipe identity, measured last-hour telemetry, mode/watchdog coverage and ACPI thermal evidence.
 - [Media jobs](docs/media-jobs.md) — experimental.
 - [Roadmap](docs/roadmap.md) — direction, not promises.
 - [Screenshots](docs/screenshots.md) — how the demo images are produced.

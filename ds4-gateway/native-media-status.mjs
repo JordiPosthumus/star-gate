@@ -2,6 +2,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mediaPair} from './media-pair.mjs';
 import {mediaNativeEnrollments} from './media-enrollment.mjs';
+import {mediaRuntime} from './media-runtime.mjs';
 const exec=promisify(execFile);
 // Read only enrolled loopback engines. Filter on the host before returning data:
 // native queue tuples contain full prompts and must never enter dashboard state.
@@ -12,7 +13,7 @@ export function createNativeMediaStatus(config,{run=exec,now=Date.now}={}){
   const targetsFor=inventory=>(inventory?.native_targets??mediaNativeEnrollments(config)).map(target=>{
     const worker=(config.workers??config.nodes??[]).find(w=>w.id===target.worker_id)??config.media_jobs?.pairs?.[target.worker_id]?.worker_binding;
     const pair=mediaPair(config,worker);
-    const host=target.member===undefined?config.genie_chat?.inspection?.workers?.[target.worker_id]?.ssh?.[0]:[0,1].includes(target.member)?pair?.members[target.member]?.ssh:undefined;
+    const host=target.member===undefined?mediaRuntime(config).inspection?.workers?.[target.worker_id]?.ssh?.[0]:[0,1].includes(target.member)?pair?.members[target.member]?.ssh:undefined;
     return {...target,host};
   });
   const observe=async target=>{

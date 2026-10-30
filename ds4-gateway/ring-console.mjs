@@ -9,6 +9,10 @@ const integer = value => Number.isSafeInteger(value) && value >= 0 ? value : nul
 const number = value => Number.isFinite(value) ? value : null;
 const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
+const oneOf = (value, allowed, fallback = null) => allowed.includes(value) ? value : fallback;
+const stringList = (value, allowed, limit = 8) => Array.isArray(value)
+  ? [...new Set(value.filter(item => allowed.includes(item)))].slice(0, limit)
+  : [];
 
 export function formatTokens(value) {
   return Number.isSafeInteger(value) && value >= 0 ? numberFormat.format(value) : 'unknown';
@@ -66,10 +70,13 @@ export function sanitizeRingMetadata(raw) {
   }
   const recipe = isObject(raw.recipe) ? {
     name: text(raw.recipe.name, 80),
+    display_name: text(raw.recipe.display_name, 80),
     repository: text(raw.recipe.repository, 120),
     baseline: text(raw.recipe.baseline, 120),
+    revision: text(raw.recipe.revision, 120),
     model: text(raw.recipe.model, 120),
     served_model: text(raw.recipe.served_model, 120),
+    topology: text(raw.recipe.topology, 40),
   } : {};
   const watchdog = isObject(raw.watchdog) ? {
     launchd_label: text(raw.watchdog.launchd_label, 120),
@@ -78,7 +85,9 @@ export function sanitizeRingMetadata(raw) {
     paused_file: text(raw.watchdog.paused_file, 160),
     log_file: text(raw.watchdog.log_file, 80) ?? 'watchdog.log',
     interval_ms: integer(raw.watchdog.interval_ms) ?? 120000,
-  } : {state_dir: 'ring-watchdog', arm_file: 'ring-watchdog.armed', log_file: 'watchdog.log', interval_ms: 120000};
+    mode_aware: raw.watchdog.mode_aware === true,
+    supported_modes: stringList(raw.watchdog.supported_modes, ['recipe', 'media', 'dev', 'paused'], 4),
+  } : {state_dir: 'ring-watchdog', arm_file: 'ring-watchdog.armed', log_file: 'watchdog.log', interval_ms: 120000, mode_aware: false, supported_modes: []};
   const rings = [];
   for (const item of Array.isArray(raw.rings) ? raw.rings.slice(0, 8) : []) {
     if (!isObject(item)) continue;
@@ -89,9 +98,20 @@ export function sanitizeRingMetadata(raw) {
     const ringRecipe = isObject(item.recipe) ? {
       checkout: text(item.recipe.checkout, 120),
       profile: text(item.recipe.profile, 160),
+      revision: text(item.recipe.revision, 120),
       image: text(item.recipe.image, 160),
+      image_role: oneOf(item.recipe.image_role, ['baseline', 'candidate', 'unknown']),
       image_observed_at: timestamp(item.recipe.image_observed_at),
     } : {};
+    const maintenance = maintenanceForDisplay(item.maintenance);
+    const mode = maintenance ? 'maintenance' : oneOf(item.mode, ['recipe', 'media', 'dev', 'paused'], 'recipe');
+    const media = isObject(item.media) ? {
+      configured: true,
+      engine: text(item.media.engine, 40),
+      state: text(item.media.state, 40) ?? 'unknown',
+      target: text(item.media.target, 80),
+      note: text(item.media.note, 240),
+    } : {configured: false, engine: null, state: 'not_configured', target: null, note: null};
     rings.push({
       id,
       label: text(item.label, 80) ?? id,
@@ -100,7 +120,10 @@ export function sanitizeRingMetadata(raw) {
       nodes,
       recipe: ringRecipe,
       nominal: nominalForDisplay(item.nominal),
-      maintenance: maintenanceForDisplay(item.maintenance),
+      maintenance,
+      mode,
+      media,
+      mode_note: text(item.mode_note, 240),
       context_policy: text(item.context_policy, 240),
     });
   }
@@ -228,6 +251,8 @@ export function readWatchdogState({metadata, runtimeDir, now = Date.now()}) {
     interval_ms: intervalMs,
     last_probe_at: latestProbe,
     stale: Object.values(rings).length > 0 && Object.values(rings).every(ring => ring.stale),
+    mode_aware: config.mode_aware === true,
+    supported_modes: Array.isArray(config.supported_modes) ? config.supported_modes : [],
     rings,
   };
 }
@@ -354,6 +379,37 @@ function cacheFor(raw) {
   };
 }
 
+function telemetryFor(ring, worker, cache, workShare, serving) {
+  const admission = serving && isObject(worker.admission) ? worker.admission : {};
+  const longChat = isObject(admission.long_chat) ? admission.long_chat : {};
+  const capacity = serving && isObject(worker.execution_capacity) ? worker.execution_capacity : {};
+  return {
+    window: '1h',
+    serving,
+    admission_evidence: serving ? 'live' : 'not_serving',
+    evidence: serving && cache && cache.completed !== null && cache.completed > 0 ? 'measured' : 'unknown',
+    completed: cache?.completed ?? null,
+    tokens: cache?.tokens ?? null,
+    prompt_tokens: cache?.prompt_tokens ?? null,
+    cached_tokens: cache?.cached_tokens ?? null,
+    cache_hit: cache?.cache_hit ?? null,
+    cache_health: cache?.cache_health ?? 'unknown',
+    work_share: number(workShare),
+    active: worker.load ?? null,
+    queued: worker.queued ?? null,
+    assigned_sessions: worker.assigned_sessions ?? null,
+    engine_running: capacity.running ?? null,
+    engine_waiting: capacity.waiting ?? null,
+    kv_cache_usage: serving ? number(admission.kv_cache_usage) : null,
+    headroom_tokens: serving ? integer(admission.headroom_tokens) : null,
+    long_chat_in_flight: serving ? integer(longChat.in_flight) : null,
+    long_chat_slots: serving ? integer(longChat.slots) : null,
+    recipe_revision: ring.recipe.revision ?? null,
+    image: ring.recipe.image ?? null,
+    image_role: ring.recipe.image_role ?? null,
+  };
+}
+
 export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watchdog, now = Date.now()}) {
   if (!metadata?.available) {
     return {available: false, read_only: true, generated_at: now, error: metadata?.error ?? 'Ring metadata is unavailable.'};
@@ -362,15 +418,30 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
   const hardware = new Map((Array.isArray(hardwareMachines) ? hardwareMachines : []).filter(row => row && typeof row.id === 'string').map(row => [row.id, row.hardware]));
   const transplant = isObject(gateway?.session_transplant) ? gateway.session_transplant : null;
   const transplantRings = new Map((Array.isArray(transplant?.rings) ? transplant.rings : []).filter(row => row && typeof row.id === 'string').map(row => [row.id, row]));
+  const workByRing = new Map();
+  let totalWorkTokens = 0;
+  for (const ring of metadata.rings) {
+    const cache = cacheFor(transplantRings.get(ring.id));
+    workByRing.set(ring.id, cache);
+    if (Number.isSafeInteger(cache?.tokens) && cache.tokens > 0) totalWorkTokens += cache.tokens;
+  }
+  const displayName = metadata.recipe.display_name ?? metadata.recipe.model ?? metadata.recipe.name ?? 'Unknown model';
+  const recipeIdentity = {...metadata.recipe, display_name: displayName, revision: metadata.recipe.revision ?? metadata.recipe.baseline ?? null};
+  const supportedModes = watchdog?.supported_modes?.length ? watchdog.supported_modes : ['recipe'];
+  const watchdogModeAware = watchdog?.mode_aware === true;
   const poolContext = integer(gateway?.context_length);
   const turns = integer(gateway?.conversation_turns);
   const queueTimeout = integer(gateway?.queue_timeout_ms);
   const rings = metadata.rings.map(ring => {
     const worker = workerForDisplay(workers.get(ring.id));
     const health = healthFor(ring, worker);
-    const production = !ring.maintenance && worker.present && worker.is_healthy && !worker.drained && !worker.archived;
+    const serving = worker.present && worker.is_healthy && !worker.drained && !worker.archived;
+    const production = !ring.maintenance && serving;
     const ringWatchdog = watchdog?.rings?.[ring.id] ?? {protection: 'unknown', armed: false, paused: false, interval_ms: null, last_probe_at: null, failures: null, last_restart_at: null, last_event: null, last_result: null, stale: true, launchd_label: null};
-    const cache = cacheFor(transplantRings.get(ring.id));
+    const cache = workByRing.get(ring.id);
+    const workShare = cache && cache.completed !== null && cache.completed > 0 && totalWorkTokens > 0 ? cache.tokens / totalWorkTokens : null;
+    const telemetry = telemetryFor(ring, worker, cache, workShare, serving);
+    const modeCompatible = ring.mode === 'maintenance' || supportedModes.includes(ring.mode);
     const nominal = ring.nominal;
     const liveLong = worker.admission?.long_chat;
     const liveKv = worker.admission?.kv_gate;
@@ -421,9 +492,13 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
     const alerts = [];
     if (ring.maintenance) alerts.push({level: 'info', text: `${ring.label} is down for recipe work; readmission is pending.`});
     else if (!production) alerts.push({level: 'warn', text: `${ring.label} is not serving production traffic.`});
+    if (ring.maintenance && serving) alerts.push({level: 'warn', kind: 'maintenance_conflict', text: `${ring.label} is marked ${ring.mode}, but the gateway reports it ready${worker.load ? ` with ${worker.load} active` : ''}. Verify whether readmission is complete.`});
+    if (ring.maintenance && Number.isSafeInteger(cache?.completed) && cache.completed > 0) alerts.push({level: 'warn', kind: 'maintenance_work', text: `${ring.label} recorded ${cache.completed} completed turns in the last hour while marked ${ring.mode}; the maintenance label may be stale.`});
     if (worker.assigned_sessions !== null && worker.assigned_sessions > 0 && !production) alerts.push({level: 'warn', text: `${formatTokens(worker.assigned_sessions)} sessions are assigned to ${ring.label} while it is not serving production.`});
     if (ringWatchdog.protection === 'disarmed') alerts.push({level: 'warn', text: `The watchdog is disarmed; ${ring.label} will not be restarted automatically.`});
     if (ringWatchdog.stale) alerts.push({level: 'warn', text: `The watchdog probe for ${ring.label} is stale or missing.`});
+    if (!modeCompatible) alerts.push({level: 'warn', kind: 'watchdog_mode', text: `${ring.label} is in ${ring.mode} mode, but the watchdog manages ${supportedModes.join('/') || 'no modes'}. Do not switch this ring until the watchdog is mode-aware.`});
+    if (ring.mode === 'dev') alerts.push({level: 'info', text: `${ring.label} is in dev mode; the recipe watchdog must not restart it.`});
     if (transplant?.paused) alerts.push({level: 'info', text: `Conversation transplant is paused: ${transplant.paused_reason ?? 'automatic moves stopped'}.`});
     for (const node of nodes) {
       if (!node.thermal_warning) continue;
@@ -439,21 +514,35 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
       recipe: ring.recipe,
       nominal,
       maintenance: ring.maintenance,
+      mode: ring.mode,
+      mode_note: ring.mode_note,
+      media: ring.media,
       context_policy: ring.context_policy,
       worker,
       health,
       production,
-      watchdog: ringWatchdog,
+      telemetry,
+      watchdog: {
+        ...ringWatchdog,
+        supported_modes: supportedModes,
+        mode_aware: watchdogModeAware,
+        mode_compatible: modeCompatible,
+        mode_note: modeCompatible ? null : `The watchdog manages ${supportedModes.join('/') || 'no modes'}; ${ring.mode} is not covered.`,
+      },
       cache,
       transplant: transplant ? {enabled: transplant.enabled === true, mode: transplant.mode ?? null, paused: transplant.paused === true, reason: transplant.paused_reason ?? null} : null,
       alignment,
       alerts,
     };
   });
-  const counts = {total: rings.length, healthy: 0, production: 0, maintenance: 0, down: 0, unknown: 0, thermal: 0};
+  const counts = {total: rings.length, healthy: 0, production: 0, recipe: 0, media: 0, dev: 0, paused: 0, maintenance: 0, down: 0, unknown: 0, thermal: 0};
   for (const ring of rings) {
     if (ring.health.state === 'healthy') counts.healthy++;
     if (ring.production) counts.production++;
+    if (ring.mode === 'recipe') counts.recipe++;
+    if (ring.mode === 'media') counts.media++;
+    if (ring.mode === 'dev') counts.dev++;
+    if (ring.mode === 'paused') counts.paused++;
     if (ring.maintenance) counts.maintenance++;
     if (['down', 'degraded'].includes(ring.health.state)) counts.down++;
     if (ring.health.state === 'unknown') counts.unknown++;
@@ -463,8 +552,10 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
   for (const ring of rings) {
     if (ring.maintenance) notes.push({level: 'info', text: `${ring.label}: ${ring.maintenance.note}${ring.maintenance.owner ? ` (${ring.maintenance.owner})` : ''}`});
     if (ring.worker.assigned_sessions !== null && ring.worker.assigned_sessions > 0 && !ring.production) notes.push({level: 'warn', text: `${ring.label} has ${formatTokens(ring.worker.assigned_sessions)} assigned sessions while not serving production.`});
-    for (const alert of ring.alerts) if (alert.kind === 'thermal') notes.push(alert);
+    for (const alert of ring.alerts) if (['thermal', 'watchdog_mode', 'maintenance_conflict', 'maintenance_work'].includes(alert.kind)) notes.push(alert);
   }
+  const candidateRings = rings.filter(ring => ring.recipe.image_role === 'candidate');
+  if (candidateRings.length) notes.push({level: 'info', text: `${candidateRings.map(ring => ring.label).join(', ')} running a candidate image; telemetry is tagged by image and is not mixed with the baseline.`});
   if (watchdog?.protection === 'disarmed') notes.push({level: 'warn', text: 'The ring watchdog is disarmed; a dark ring will not be restarted automatically.'});
   else if (watchdog?.paused) notes.push({level: 'warn', text: 'The ring watchdog is paused for a canary; restart protection is not active.'});
   if (transplant?.paused) notes.push({level: 'warn', text: `Conversation transplant is paused: ${transplant.paused_reason ?? 'automatic moves stopped'}.`});
@@ -472,7 +563,7 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
     available: true,
     read_only: true,
     generated_at: now,
-    recipe: metadata.recipe,
+    recipe: recipeIdentity,
     watchdog: watchdog ? {
       protection: watchdog.protection,
       armed: watchdog.armed,
@@ -481,6 +572,9 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
       interval_ms: watchdog.interval_ms,
       last_probe_at: watchdog.last_probe_at,
       stale: watchdog.stale,
+      mode_aware: watchdogModeAware,
+      supported_modes: supportedModes,
+      note: watchdogModeAware ? null : 'The current ring watchdog probes recipe endpoints only; media/dev modes need a mode-aware watchdog.',
     } : null,
     rings,
     counts,

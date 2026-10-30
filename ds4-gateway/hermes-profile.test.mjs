@@ -56,6 +56,5 @@ test('SOUL HTTP editor roundtrip, conflict and same-origin protections',async t=
   assert.equal(r.status,409);
   assert.equal((await fetch(base+'/api/genie')).status,410);
   const html=await (await fetch(base)).text();
-  assert.match(html,/data-workspace-tab="soul"/);
-  for(const asset of ['/soul.js','/soul.css'])assert.equal((await fetch(base+asset)).status,200);
+  assert.doesNotMatch(html,/data-workspace-tab="soul"|\/soul\.js|\/soul\.css/);
 });

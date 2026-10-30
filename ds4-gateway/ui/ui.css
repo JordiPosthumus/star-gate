@@ -257,6 +257,9 @@ dialog#help-dialog p{font-size:12px;line-height:1.55;color:var(--muted,#9a9a9a);
 
 /* Read-only ring console: a logical ring is the unit, not one worker endpoint.
    The same card renders a three-node triangle or a four-node ring. */
+.rings-hero{margin:0 0 18px;padding:18px 20px;border:1px solid var(--line);border-radius:var(--radius);background:linear-gradient(135deg,#1b211d,#141816)}
+.rings-hero h2{font-size:clamp(26px,4vw,42px);font-weight:500;letter-spacing:-1.2px;margin:4px 0 4px;line-height:1.05;overflow-wrap:anywhere}
+.rings-hero .muted{margin:0;font-size:11.5px;line-height:1.55;overflow-wrap:anywhere}
 .rings-summary{display:grid;gap:10px;margin-bottom:16px}
 .ring-summary-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:10px}
 .ring-summary-card{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:12px 14px;min-width:0}
@@ -280,7 +283,13 @@ dialog#help-dialog p{font-size:12px;line-height:1.55;color:var(--muted,#9a9a9a);
 .ring-state[data-state=maintenance]{color:#f0c778;border-color:#6d5a35}
 .ring-state[data-state=down],.ring-state[data-state=degraded]{color:var(--error);border-color:#6b403a}
 .ring-badges{display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex:0 0 auto}
+.ring-mode{border:1px solid var(--line);border-radius:20px;padding:4px 8px;font-size:9px;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+.ring-mode[data-mode=recipe]{color:#9fd4b6;border-color:#42624e}
+.ring-mode[data-mode=media]{color:#9fc7e8;border-color:#3d5b73}
+.ring-mode[data-mode=dev]{color:#d6b4e8;border-color:#5e456b}
+.ring-mode[data-mode=paused],.ring-mode[data-mode=maintenance]{color:#f0c778;border-color:#6d5a35}
 .ring-thermal{border:1px solid #d6a01a;border-radius:20px;padding:4px 8px;font-size:9px;letter-spacing:.5px;text-transform:uppercase;color:#f0c778;white-space:nowrap}
+.ring-mode-note{font-size:10.5px;line-height:1.5;color:#f0c778;margin:9px 0 0}
 .ring-maintenance{display:grid;gap:3px;margin:12px 0 0;padding:10px 12px;border:1px solid #6d5a35;border-radius:9px;background:#26211a}
 .ring-maintenance strong{font-size:11px;letter-spacing:.5px;text-transform:uppercase;color:#f0c778}
 .ring-maintenance span{font-size:11.5px;line-height:1.5}

@@ -2,10 +2,13 @@
   "schema": 1,
   "recipe": {
     "name": "spark-ds41f",
+    "display_name": "DeepSeek-V4.1-Flash",
     "repository": "christopherowen/spark-ds41f",
     "baseline": "replace-with-your-promoted-baseline",
+    "revision": "replace-with-your-promoted-baseline",
     "model": "DeepSeek-V4.1-Flash-1017",
-    "served_model": "deepseek-v4.1-flash"
+    "served_model": "deepseek-v4.1-flash",
+    "topology": "tp3-triangle or tp4-ring"
   },
   "watchdog": {
     "launchd_label": "com.example.ring-watchdog",
@@ -13,7 +16,9 @@
     "arm_file": "ring-watchdog.armed",
     "paused_file": "ring-watchdog.armed.canary-paused",
     "log_file": "watchdog.log",
-    "interval_ms": 120000
+    "interval_ms": 120000,
+    "mode_aware": false,
+    "supported_modes": ["recipe"]
   },
   "rings": [
     {
@@ -26,10 +31,13 @@
         {"name": "spark-b", "recipe_name": "node-b", "role": "worker", "hardware": "spark-b"},
         {"name": "spark-c", "recipe_name": "node-c", "role": "head", "hardware": "spark-c"}
       ],
+      "mode": "recipe",
       "recipe": {
         "checkout": "spark-ds41f",
         "profile": "config/site-ring-a.local.json",
+        "revision": "replace-with-your-promoted-baseline",
         "image": "spark-ds41f:replace-me",
+        "image_role": "candidate",
         "image_observed_at": null
       },
       "nominal": {
@@ -56,10 +64,13 @@
         {"name": "spark-f", "recipe_name": "node-f", "role": "worker", "hardware": "spark-f"},
         {"name": "spark-g", "recipe_name": "node-g", "role": "head", "hardware": "spark-g"}
       ],
+      "mode": "recipe",
       "recipe": {
         "checkout": "spark-ds41f",
         "profile": "config/site-ring-b.local.json",
+        "revision": "replace-with-your-promoted-baseline",
         "image": "spark-ds41f:replace-me",
+        "image_role": "candidate",
         "image_observed_at": null
       },
       "nominal": {

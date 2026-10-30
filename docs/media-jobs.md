@@ -12,6 +12,12 @@ return. A real ACE-Step XL/4B music cycle has also passed: normal API submission
 woke Genie automatically, he assigned the host, and the runner generated audio,
 retained it and verified LLM return. The Media view exposes saved host choices, per-member engine inventories and job results. Existing-host setup has passed native generation, retained-output decoding and verified LLM return on connected Sparks. Each installation still needs its own qualification; these receipts do not establish installation on pristine hardware.
 
+> **Migration note:** the media runtime no longer requires Genie. The neutral
+> `media_runtime` block is preferred, and the legacy `genie_chat` fields are a
+> fallback during migration. The Genie-led execution text below describes the
+> current agent path; deterministic Star Gate placement and ring-level media mode
+> are the replacement under construction.
+
 Genie can select a finite batch when `media_job_status` reports
 `batch_jobs_supported`: `start_media_job` accepts optional `following_job_ids`
 for up to seven additional queued, unassigned jobs of the same engine and
@@ -147,6 +153,25 @@ If acknowledgement is lost, it does not resubmit. A known native ID can be
 observed on the original engine; missing history is not proof of completion.
 Prompts and receipts remain private runtime data, and status responses omit
 the submitted payload. No automatic deadline cancels accepted media jobs.
+
+## Media runtime configuration
+
+Media execution needs a Python interpreter and a fixed inspection enrollment. The
+neutral configuration is:
+
+```json
+{
+  "media_runtime": {
+    "python": "/absolute/path/to/python",
+    "inspection": {"workers": {"worker-id": {"ssh": ["host"], "container": "llm-container"}}}
+  }
+}
+```
+
+`media_runtime` is preferred. The older `genie_chat.python` and
+`genie_chat.inspection` fields are still accepted as a migration fallback, so an
+existing installation keeps working while Genie is removed. The media modules do
+not use Genie's model, research or conversation settings.
 
 ## Genie execution
 

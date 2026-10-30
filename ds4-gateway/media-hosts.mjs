@@ -3,6 +3,7 @@ import {mediaPair} from './media-pair.mjs';
 import fs from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {machinesFor} from './fleet-machines.mjs';
+import {mediaRuntime} from './media-runtime.mjs';
 
 export const mediaEngines=[
   {id:'ace-step',label:'ACE-Step',kind:'music',supported:true},
@@ -24,7 +25,7 @@ export function createMediaHosts(config,store,{workers,binding,enrollmentWorker=
       return {worker_id:input.worker_id,kind:input.kind,allowed:input.allowed,scope:'Placement choice saved. Existing execution continues; no engine was installed or started.'};
     },
     status(jobs=[]){
-      const fleet=workers(),borrowable=w=>w.is_healthy&&(!w.drained||w.operator_paused===true)&&!w.quarantine&&!w.recovering&&!(w.holds?.length)&&!(w.maintenance_locks?.length),serving=w=>w.is_healthy&&!w.drained&&!w.quarantine&&!w.recovering&&!(w.holds?.length)&&!(w.maintenance_locks?.length);
+      const runtime=mediaRuntime(config),fleet=workers(),borrowable=w=>w.is_healthy&&(!w.drained||w.operator_paused===true)&&!w.quarantine&&!w.recovering&&!(w.holds?.length)&&!(w.maintenance_locks?.length),serving=w=>w.is_healthy&&!w.drained&&!w.quarantine&&!w.recovering&&!(w.holds?.length)&&!(w.maintenance_locks?.length);
       // Media borrows whole physical machines. The borrowed host's machines may
       // not overlap the machines of the LLM that must keep serving (owner
       // decision: a Spark pair goes down together, the other pair stays up).
@@ -36,10 +37,10 @@ export function createMediaHosts(config,store,{workers,binding,enrollmentWorker=
         return {id:w.id,machines,...(members?{members}:{}),pair:machines.length>1,llm_serving:serving(w),active_requests:w.load??0,queued_requests:w.queued??0,execution:active?{job_id:active.id,...active.execution}:null,
           engines:mediaEngines.filter(e=>e.supported).map(e=>{
             const installed=enrolled(w.id,e.kind),permission=allowed(w.id,e.kind);
-            const recovery=config.recovery?.workers?.find(r=>r.id===w.id),inspection=config.genie_chat?.inspection?.workers?.[w.id];
+            const recovery=config.recovery?.workers?.find(r=>r.id===w.id),inspection=runtime.inspection?.workers?.[w.id];
             const pair=mediaPair(config,enrollmentWorker(w.id));
             const bound=installed&&!!inspection?.container&&(!!pair||(recovery?.adapter==='docker'&&recovery.verification==='qwen_vllm'&&binding(w.id,recovery)));
-            const reason=!permission?'Placement is off':!installed?'Setup and qualification needed':!bound?'LLM return binding needs attention':active?'A media operation is already in progress':!borrowable(w)?'Machine is unavailable or held for maintenance':!otherServingKeepsMachines(w)?'Another serving LLM on separate machines is required':(w.load||w.queued)?'Existing LLM jobs will drain first':w.drained?'LLM routing paused; available for Genie media selection':'Available for Genie to select';
+            const reason=!permission?'Placement is off':!installed?'Setup and qualification needed':!bound?'LLM return binding needs attention':active?'A media operation is already in progress':!borrowable(w)?'Machine is unavailable or held for maintenance':!otherServingKeepsMachines(w)?'Another serving LLM on separate machines is required':(w.load||w.queued)?'Existing LLM jobs will drain first':w.drained?'LLM routing paused; available for Genie media selection':'Available for media placement';
             return {id:e.id,kind:e.kind,allowed:permission,enrolled:installed,ready:!!(permission&&bound&&!active&&borrowable(w)&&otherServingKeepsMachines(w)),reason};
           })};
       })};
