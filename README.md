@@ -246,6 +246,7 @@ Start here:
 - [Hardware telemetry](docs/hardware-telemetry.md) — opt-in adapters and the click-through 24-hour temperature history.
 - [Ring console](docs/ring-console.md) — the Rings home view: recipe identity, measured last-hour telemetry, mode/watchdog coverage and ACPI thermal evidence.
 - [Ring watchdog policy](docs/ring-watchdog-policy.md) — deterministic recipe/media/dev/paused restart rules and the last-recipe guard.
+- [Ring modes](docs/ring-modes.md) — the plan-only recipe/media/dev/paused transition contract and its guards.
 - [Media jobs](docs/media-jobs.md) — experimental.
 - [Roadmap](docs/roadmap.md) — direction, not promises.
 - [Screenshots](docs/screenshots.md) — how the demo images are produced.
