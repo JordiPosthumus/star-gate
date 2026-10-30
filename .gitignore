@@ -54,6 +54,8 @@ ring*-*.mjs
 # The ring console is a maintained source module, not an operator-local one-off.
 !ds4-gateway/ring-console.mjs
 !ds4-gateway/ring-console.test.mjs
+!ds4-gateway/ring-watchdog-policy.mjs
+!ds4-gateway/ring-watchdog-policy.test.mjs
 re-enroll-*.mjs
 unenroll-*.mjs
 pick_up_here*.md

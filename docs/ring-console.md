@@ -128,7 +128,9 @@ The current watchdog probes recipe endpoints only. `mode_aware` and
 `supported_modes` record that coverage. If a ring is marked `media` or `dev`
 while the watchdog only supports `recipe`, the card raises a warning and the
 media mode is not presented as safe. The watchdog must become mode-aware before
-a ring can be switched.
+a ring can be switched. The deterministic decision contract is
+[Ring watchdog policy](ring-watchdog-policy.md); it is tested but not yet wired
+into the runtime watchdog.
 
 ## Thermal evidence
 
