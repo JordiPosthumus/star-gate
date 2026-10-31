@@ -19,8 +19,9 @@ All of these must be true before a move is proposed:
   recovering;
 - the busy ring has at least `min_busy_finishes` completed requests in the last
   hour, with token usage known for at least that many;
-- the quiet ring is genuinely idle: no active requests, no queued or parked
-  work, no turn reservation, no direct-reserve hold, and dispatch capacity;
+- the quiet ring has at least one free dispatch slot: it may already be serving
+  other requests, but it has no queued or parked work, no turn reservation and no
+  direct-reserve hold;
 - the quiet ring's token work is below `min_share` of the busy ring's token
   work over the same hour;
 - the candidate conversation has a request **currently in flight** on the busy
@@ -36,8 +37,9 @@ All of these must be true before a move is proposed:
 
 The last condition is the debounce. The first evaluation records a proposal;
 the next evaluation applies it only if the same conversation is still active on
-the same source and the same destination is still idle. Observe mode stops after
-the proposal and never writes.
+the same source and the destination still has a free dispatch slot. A single
+busy sample does not discard the proposal; a destination that stays full for the
+proposal window does. Observe mode stops after the proposal and never writes.
 
 ## The only mutation
 

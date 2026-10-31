@@ -89,20 +89,21 @@ test('destination usage is unknown when it completed work without usage', () => 
   assert.equal(decision.reason, 'destination_usage_unknown');
 });
 
-test('destination must be idle, unreserved, and dispatch-capable', () => {
+test('destination needs one free dispatch slot, not an idle ring', () => {
+  const withDestination = overrides => input({rings: [
+    ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [activeJob()]}),
+    ring('ring2', {tokens: 10000, completed: 5, knownWork: 5, ...overrides}),
+  ]});
+  assert.equal(chooseTransplant(withDestination({active: [activeJob(KEY2, 5000)]})).reason, 'candidate');
   for (const [overrides, reason] of [
-    [{active: [activeJob(KEY2, 5000)]}, 'destination_busy'],
+    [{active: Array.from({length: 8}, (_, index) => activeJob(keyOf(10 + index), 5000))}, 'destination_busy'],
     [{queuedCount: 1}, 'destination_has_queued_work'],
     [{parkedCount: 1}, 'destination_has_queued_work'],
     [{turnReservations: 1}, 'destination_turn_reserved'],
     [{directReserved: true}, 'destination_reserved'],
     [{effectiveDispatch: 0}, 'destination_no_dispatch_capacity'],
   ]) {
-    const decision = chooseTransplant(input({rings: [
-      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [activeJob()]}),
-      ring('ring2', {tokens: 10000, completed: 5, knownWork: 5, ...overrides}),
-    ]}));
-    assert.equal(decision.reason, reason);
+    assert.equal(chooseTransplant(withDestination(overrides)).reason, reason);
   }
 });
 
@@ -147,6 +148,27 @@ test('the smallest active prompt wins when several conversations are eligible', 
   assert.equal(decision.reason, 'candidate');
   assert.equal(decision.candidate.key, KEY2);
   assert.equal(decision.candidate.promptTokens, 8000);
+});
+
+test('a transient destination busy sample does not discard a confirmed proposal', () => {
+  const env = fakeEnvironment();
+  try {
+    for (let i = 0; i < 3; i++) env.finish('ring1');
+    env.transplant.evaluate();
+    assert.equal(env.transplant.status().proposal.count, 1);
+    env.node2.slots = Array.from({length: 8}, (_, index) => ({active: {key: keyOf(20 + index), id: `dest-active-${index}`, route: '/v1/chat/completions', promptTokensEstimate: 5000, promptEstimateFromBody: true}}));
+    env.transplant.evaluate();
+    assert.equal(env.calls.length, 0);
+    assert.equal(env.transplant.status().last_evaluation.reason, 'destination_busy');
+    assert.equal(env.transplant.status().proposal.count, 1, 'transient destination capacity must not reset the confirmation');
+    env.node2.slots = [{}];
+    env.transplant.evaluate();
+    assert.equal(env.calls.length, 1, 'the same proposal applies when a free slot returns');
+    assert.equal(env.calls[0].node, 'ring2');
+  } finally {
+    env.transplant.shutdown?.();
+    fs.rmSync(env.directory, {recursive: true, force: true});
+  }
 });
 
 test('configuration validation rejects unsafe values', () => {

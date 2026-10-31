@@ -847,7 +847,7 @@ test('an idle live ring is labelled idle, not failed',()=>{
   const ring={id:'ring2',label:'Ring 2',shape:'tp3-triangle',head:'spark1',nodes:[],mode:'recipe',production:true,health:{state:'healthy',label:'Healthy',reason:''},worker:{present:true,is_healthy:true,drained:false},telemetry:{serving:true,active:0,queued:0,assigned_sessions:210,cache_hit:0.9},rates:{decode_tps:0,decode_scope:'live',prefill_tps:0,prefill_scope:'live',connected:true,phase:'idle'},recipe:{},media:{configured:false},watchdog:{},cache:{},transplant:{},alignment:[],alerts:[]};
   const html=vm.runInContext(`ringCardMarkup(${JSON.stringify(ring)})`,context);
   assert.match(html,/live · idle/);
-  assert.match(html,/Serving normally/);
+  assert.match(html,/Idle · ready for new work/);
   assert.doesNotMatch(html,/Unavailable|Down/);
 });
 test('ring console UI renders 3- and 4-node rings, paused state and ACPI thermal evidence',()=>{

@@ -1322,9 +1322,11 @@ function ringCardMarkup(ring,slotHistory,now){
   const longText=Number.isFinite(telemetry.long_chat_slots)?`${fmtWhole(telemetry.long_chat_slots)} slots · ${fmtWhole(telemetry.long_chat_in_flight)} in flight`:'no live sample';
   const idle=rates.connected===true&&rates.phase==='idle'&&rates.decode_tps===0;
   const watchdogLabel=ringWatchdogLabel(watchdog.protection??'unknown');
+  const idleNow=worker.present===true&&worker.is_healthy===true&&worker.drained!==true&&telemetry.active===0&&telemetry.queued===0;
   const verdict=!worker.present?'Not registered with the gateway.'
     :!worker.is_healthy?'Endpoint unavailable.'
     :worker.drained?'Routing paused.'
+    :idleNow?'Idle · ready for new work; established conversations keep their affinity home.'
     :'Serving normally.';
   const alignment=(ring.alignment??[]).map(row=>`<tr data-state="${esc(row.state??'unknown')}"><th scope="row">${esc(row.label)}</th><td>${esc(row.live??'unknown')}</td><td>${esc(row.recipe??'—')}</td><td>${esc(row.note??'')}</td></tr>`).join('');
   const alerts=(ring.alerts??[]).map(alert=>`<li data-level="${esc(alert.level??'info')}">${esc(alert.text)}</li>`).join('');

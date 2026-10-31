@@ -141,7 +141,10 @@ export function chooseTransplant(input) {
   const source = busyTokens >= quietTokens ? busy : quiet;
   const destination = busyTokens >= quietTokens ? quiet : busy;
 
-  if (destination.active?.length)
+  if (!WHOLE(destination.effectiveDispatch, 1))
+    return { reason: 'destination_no_dispatch_capacity', candidate: null, source: source.id, destination: destination.id, share };
+  const destinationActive = Array.isArray(destination.active) ? destination.active.length : 0;
+  if (destinationActive >= destination.effectiveDispatch)
     return { reason: 'destination_busy', candidate: null, source: source.id, destination: destination.id, share };
   if ((destination.queuedCount ?? 0) > 0 || (destination.parkedCount ?? 0) > 0)
     return { reason: 'destination_has_queued_work', candidate: null, source: source.id, destination: destination.id, share };
@@ -149,8 +152,6 @@ export function chooseTransplant(input) {
     return { reason: 'destination_turn_reserved', candidate: null, source: source.id, destination: destination.id, share };
   if (destination.directReserved === true)
     return { reason: 'destination_reserved', candidate: null, source: source.id, destination: destination.id, share };
-  if (!WHOLE(destination.effectiveDispatch, 1))
-    return { reason: 'destination_no_dispatch_capacity', candidate: null, source: source.id, destination: destination.id, share };
 
   const activeByKey = new Map();
   for (const ring of eligible) for (const job of ring.active ?? []) {
@@ -242,6 +243,7 @@ const publicBaseline = baseline => baseline ? {
 export class SessionTransplant {
   constructor({ config = {}, store, nodes, activeJobs, waiting, allowsWorker, directReserved, routingCapacity, log = () => {}, ledgerFile, now = () => Date.now() } = {}) {
     this.cfg = sessionTransplantOptions(config);
+    this.proposalTtlMs = Math.max(120_000, this.cfg.intervalMs * 2);
     this.store = store;
     this.nodes = nodes;
     this.activeJobs = activeJobs;
@@ -575,7 +577,9 @@ export class SessionTransplant {
     };
 
     if (!candidate) {
-      this.proposal = null;
+      const transient = new Set(['destination_busy', 'destination_has_queued_work', 'destination_turn_reserved', 'destination_reserved', 'destination_no_dispatch_capacity']);
+      const age = this.proposal ? now - Date.parse(this.proposal.at) : Infinity;
+      if (!(this.proposal && transient.has(decision.reason) && age <= this.proposalTtlMs)) this.proposal = null;
       this.counters.skipped++;
       if (this.lastLoggedReason !== decision.reason) {
         this.lastLoggedReason = decision.reason;
