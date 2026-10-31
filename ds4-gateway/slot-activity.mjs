@@ -23,9 +23,12 @@ export function slotPhase(job) {
 export function slotActivity(slots, capacity = null) {
   const rows = Array.isArray(slots) ? slots : [];
   const limit = Number.isSafeInteger(capacity) && capacity > 0 ? Math.min(capacity, 64) : Math.min(rows.length, 64);
-  return rows.slice(0, limit).map((slot, index) => ({
-    slot: index,
-    state: slot?.active ? 'active' : slot?.turnAllocation ? 'reserved' : 'idle',
-    phase: slot?.active ? slotPhase(slot.active) : null,
-  }));
+  return Array.from({length: limit}, (_, index) => {
+    const slot = rows[index];
+    return {
+      slot: index,
+      state: slot?.active ? 'active' : slot?.turnAllocation ? 'reserved' : 'idle',
+      phase: slot?.active ? slotPhase(slot.active) : null,
+    };
+  });
 }

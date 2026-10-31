@@ -32,3 +32,9 @@ test('slot activity is bounded by the worker capacity', () => {
   assert.equal(rows.length, 2);
   assert.deepEqual(rows.map(row => row.slot), [0, 1]);
 });
+
+test('slots the gateway has not materialized yet are reported idle', () => {
+  const rows = slotActivity([{active: null}], 4);
+  assert.equal(rows.length, 4);
+  assert.deepEqual(rows.map(row => row.state), ['idle', 'idle', 'idle', 'idle']);
+});

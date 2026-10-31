@@ -114,15 +114,10 @@ can be recorded under `media`:
 Each card puts the engine's **decode** and **prefill** rates first. A live value
 is the current sample; a session average is the last completed-request average,
 and is labelled stale when the endpoint sample is disconnected. Below the rates,
-a stacked bar shows the **last-hour token work**: newly processed prefill tokens
-(`prompt_tokens - cached_tokens`) versus generated decode tokens
-(`completion_tokens`). The percentages describe measured token work, not wall
-time; cached prompt tokens are excluded from the prefill segment. If an older
-gateway snapshot omits completion tokens, decode is derived from total minus
-prompt tokens and labelled **derived**. The card then
-shows a compact line for active, queued, cache and assigned sessions. Last-hour
-totals, work share, KV headroom, long-chat occupancy, watchdog and alignment are
-behind **Ring details**.
+one row per gateway admission slot shows prefill, decode, idle and unknown over
+the last fifteen minutes. The card then shows a compact line for active, queued,
+cache and assigned sessions. Last-hour totals, work share, KV headroom,
+long-chat occupancy, watchdog and alignment are behind **Ring details**.
 
 These are observed values, not a prediction. A ring with no measured work says
 **unknown** rather than implying zero load. A paused ring is not called stale;
@@ -130,8 +125,8 @@ the drain state is authoritative.
 
 ### Per-slot activity
 
-Below the rates, each ring shows one row per gateway admission slot, not one row
-per conversation. A conversation can move to a different slot between turns, so
+Each ring shows one row per gateway admission slot, not one row per
+conversation. A conversation can move to a different slot between turns, so
 the slot is the stable unit for occupancy and phase. The gateway reports only
 the slot index, `active`/`idle`/`reserved`, and a phase:
 
@@ -147,7 +142,8 @@ for fifteen minutes in memory. It does not interpolate across a gap and does not
 invent a phase. The history starts when the dashboard starts and does not
 backfill from request logs, so a freshly restarted dashboard shows an empty band
 until samples arrive. A dashboard restart clears the fifteen-minute history
-today.
+today. The gateway materializes admission slots as concurrency grows; a slot
+index it has not created yet is shown as idle, not unknown.
 
 Slots are gateway admission slots. A client that talks directly to the engine is
 not in these bands; when the engine reports more running work than the gateway
