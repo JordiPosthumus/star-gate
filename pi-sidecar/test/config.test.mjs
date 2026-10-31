@@ -12,7 +12,6 @@ test('SideCar config defaults to the local Door and a private home sandbox', () 
   assert.equal(config.sandbox, path.join('/tmp/example-home', 'SideCar'));
   assert.equal(config.capacity_scope, 'ring');
   assert.equal(config.min_free_slots, 2);
-  assert.equal(config.allow_last_slot, true);
 });
 
 test('SideCar config reads explicit capacity and route settings', () => {
@@ -24,7 +23,6 @@ test('SideCar config reads explicit capacity and route settings', () => {
     SIDECAR_CAPACITY_SCOPE: 'slot',
     SIDECAR_MIN_FREE_SLOTS: '3',
     SIDECAR_SUSTAIN_MS: '0',
-    SIDECAR_EAGER_LAST_SLOT: '0',
     SIDECAR_RING_ROUTES: '{"ds41f-ring2":"sidecar-ring2"}',
     SIDECAR_SANDBOX: '/tmp/sidecar-test',
   }, { home: '/tmp/example-home' });
@@ -34,7 +32,6 @@ test('SideCar config reads explicit capacity and route settings', () => {
   assert.equal(config.capacity_scope, 'slot');
   assert.equal(config.min_free_slots, 3);
   assert.equal(config.sustain_ms, 0);
-  assert.equal(config.allow_last_slot, false);
   assert.deepEqual(config.ring_routes, { 'ds41f-ring2': 'sidecar-ring2' });
   assert.equal(config.sandbox, '/tmp/sidecar-test');
 });
@@ -42,7 +39,6 @@ test('SideCar config reads explicit capacity and route settings', () => {
 test('SideCar config reports malformed values instead of silently clamping', () => {
   const { ok, errors, config } = parseSidecarConfig({
     SIDECAR_MIN_FREE_SLOTS: '0',
-    SIDECAR_EAGER_LAST_SLOT: 'maybe',
     SIDECAR_CAPACITY_SCOPE: 'whole-ring',
     SIDECAR_RING_ROUTES: '[]',
     SIDECAR_STARGATE_URL: 'file:///tmp/model',
@@ -50,10 +46,8 @@ test('SideCar config reports malformed values instead of silently clamping', () 
   assert.equal(ok, false);
   assert.equal(config.capacity_scope, 'ring');
   assert.equal(config.min_free_slots, 2);
-  assert.equal(config.allow_last_slot, true);
   assert.deepEqual(config.ring_routes, {});
   assert.match(errors.join('\n'), /SIDECAR_MIN_FREE_SLOTS/);
-  assert.match(errors.join('\n'), /SIDECAR_EAGER_LAST_SLOT/);
   assert.match(errors.join('\n'), /SIDECAR_CAPACITY_SCOPE/);
   assert.match(errors.join('\n'), /SIDECAR_RING_ROUTES/);
   assert.match(errors.join('\n'), /SIDECAR_STARGATE_URL/);

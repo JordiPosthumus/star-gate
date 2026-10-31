@@ -1,14 +1,6 @@
 const number = value => (Number.isFinite(value) ? value : null);
 const integer = value => (Number.isSafeInteger(value) ? value : null);
 
-function firstFinite(...values) {
-  for (const value of values) {
-    const parsed = number(value);
-    if (parsed !== null) return parsed;
-  }
-  return null;
-}
-
 function routeForRing(routes, ringId) {
   for (const [name, workers] of Object.entries(routes ?? {})) {
     if (Array.isArray(workers) && workers.length === 1 && workers[0] === ringId) return name;
@@ -76,18 +68,15 @@ export function normalizeStatus(snapshot, { fetchedAt = Date.now(), now = Date.n
 }
 
 /**
- * Evaluate a ring against the active capacity mode.
+ * Evaluate a ring against the active mode.
  *
- * `auto` requires the comfort threshold. `eager` may use the last free slot
- * when allowLastSlot is true, but it never queues and never uses a ring that is
- * paused, drained, unhealthy, in a non-recipe mode, or reporting unknown
- * capacity.
+ * `whenfree` requires the chosen capacity level and never queues.
+ * `on` only requires a healthy recipe ring; it may queue behind active work.
  */
 export function evaluateRing(ring, {
-  mode = 'auto',
+  mode = 'whenfree',
   scope = 'ring',
   minFreeSlots = 2,
-  allowLastSlot = true,
 } = {}) {
   const reasons = [];
   if (!ring?.id) reasons.push('ring id is unknown');
@@ -95,6 +84,10 @@ export function evaluateRing(ring, {
   if (!ring?.healthy) reasons.push('ring is not healthy');
   if (ring?.drained) reasons.push('ring is drained or paused');
   if (ring?.mode !== 'recipe') reasons.push(`ring mode is ${ring?.mode ?? 'unknown'}, not recipe`);
+  if (mode === 'on') {
+    return { eligible: reasons.length === 0, reasons, required: 0, mode, scope: null };
+  }
+  if (mode !== 'whenfree') reasons.push(`mode is ${mode || 'unknown'}, not off, whenfree or on`);
   if (ring?.queued === null) reasons.push('queue depth is unknown');
   else if (ring.queued > 0) reasons.push(`${ring.queued} queued request${ring.queued === 1 ? '' : 's'}`);
   if (ring?.engine_waiting === null) reasons.push('engine waiting depth is unknown');
@@ -106,7 +99,7 @@ export function evaluateRing(ring, {
     if (ring?.in_use === null) reasons.push('active request count is unknown');
     else if (ring?.in_use !== 0) reasons.push(`ring has ${ring.in_use} active request${ring.in_use === 1 ? '' : 's'}`);
   } else if (scope === 'slot') {
-    required = mode === 'eager' && allowLastSlot ? 1 : minFreeSlots;
+    required = minFreeSlots;
     if (ring?.free !== null && ring.free < required) reasons.push(`${ring.free} free slot${ring.free === 1 ? '' : 's'}, needs ${required}`);
   }
   if (ring?.free !== null && ring.free < 1) reasons.push('no free admission slot');
@@ -121,23 +114,22 @@ export function evaluateRing(ring, {
 
 /**
  * Pick a ring. Prefer a ring other than the one that served the main session,
- * then the most free slots. Auto also requires the same ring to have stayed
- * spare for sustainMs; eager does not.
+ * then the most free slots. `whenfree` also requires the same ring to have
+ * stayed spare for sustainMs; `on` may queue behind active work.
  */
 export function selectRing(rings, {
-  mode = 'auto',
+  mode = 'whenfree',
   scope = 'ring',
   lastRing = null,
   minFreeSlots = 2,
-  allowLastSlot = true,
   spareSince = new Map(),
   now = Date.now(),
   sustainMs = 60_000,
 } = {}) {
   const evaluated = (Array.isArray(rings) ? rings : []).map(ring => {
-    const result = evaluateRing(ring, { mode, scope, minFreeSlots, allowLastSlot });
+    const result = evaluateRing(ring, { mode, scope, minFreeSlots });
     let sustained = true;
-    if (mode === 'auto') {
+    if (mode === 'whenfree') {
       const since = spareSince instanceof Map ? spareSince.get(ring.id) : spareSince?.[ring.id];
       sustained = Number.isFinite(since) && now - since >= sustainMs;
       if (result.eligible && !sustained) result.reasons.push(`spare for less than ${Math.round(sustainMs / 1000)}s`);
@@ -151,6 +143,7 @@ export function selectRing(rings, {
       const bSame = b.ring.id === lastRing ? 1 : 0;
       if (aSame !== bSame) return aSame - bSame;
       if ((b.ring.free ?? -1) !== (a.ring.free ?? -1)) return (b.ring.free ?? -1) - (a.ring.free ?? -1);
+      if (mode === 'on' && (a.ring.queued ?? 0) !== (b.ring.queued ?? 0)) return (a.ring.queued ?? 0) - (b.ring.queued ?? 0);
       return String(a.ring.id).localeCompare(String(b.ring.id));
     });
   const selected = eligible[0]?.ring ?? null;
@@ -159,7 +152,7 @@ export function selectRing(rings, {
     evaluated,
     rejected: evaluated.filter(row => !row.eligible || !row.sustained),
     reason: selected
-      ? `selected ${selected.label} (${selected.free}/${selected.capacity} free)`
+      ? `selected ${selected.label} (${selected.free ?? '?'}/${selected.capacity ?? '?'} free${mode === 'on' ? '; on may queue' : ''})`
       : evaluated.length
         ? evaluated.map(row => `${row.ring.label}: ${row.reasons.join(', ')}`).join('; ')
         : 'no rings reported',

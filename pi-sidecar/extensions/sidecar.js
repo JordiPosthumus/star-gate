@@ -1,5 +1,5 @@
 // SideCar: a read-only background reviewer for Pi, powered by an idle Star Gate ring.
-// Off by default. Enable per session with /sidecar auto or /sidecar eager.
+// Off by default. Enable per session with /sidecar whenfree or /sidecar on.
 import { Box, Text } from '@earendil-works/pi-tui';
 import { parseSidecarConfig } from '../lib/config.mjs';
 import { createSidecarRuntime } from '../lib/runtime.mjs';

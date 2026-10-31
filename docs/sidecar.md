@@ -2,7 +2,7 @@
 
 [SideCar](../pi-sidecar/README.md) is a Pi package that turns an idle Star Gate
 ring into a read-only second pair of eyes. It is off by default and is enabled
-per session with `/sidecar auto` or `/sidecar eager`.
+per session with `/sidecar whenfree` or `/sidecar on`.
 
 The split is deliberate:
 
@@ -31,14 +31,17 @@ There are two capacity levels:
 
 - **idle ring** (default): `load` and `running` must both be zero. SideCar will
   not share a ring that is already serving anything.
-- **spare slot**: the ring may be active. `auto` requires at least
-  `SIDECAR_MIN_FREE_SLOTS` free and a sustained window; `eager` may use the last
-  free slot when `SIDECAR_EAGER_LAST_SLOT=1`, but never queues. This level can
-  add concurrency to work already on that ring.
+- **spare slot**: the ring may be active. `whenfree` requires at least
+  `SIDECAR_MIN_FREE_SLOTS` free and a sustained window. This level can add
+  concurrency to work already on that ring.
 
-Both modes still require zero queued and zero engine waiting. Unknown capacity,
+`whenfree` still requires zero queued and zero engine waiting. Unknown capacity,
 stale snapshots, paused rings, media rings and dashboard failure are reported as
 reasons to stay asleep. SideCar never guesses a ring is free.
+
+`on` is different: it is normal traffic. It only requires a healthy, non-drained
+recipe ring and may queue behind active work. It ignores the capacity level and
+the free-slot threshold.
 
 ## Ring selection and pinning
 
@@ -64,7 +67,7 @@ edits the project or starts a turn.
 
 Bare `/sidecar` opens a menu with the current values and defaults: mode, capacity
 level, delivery, extra instructions, threshold, sustain, cooldown, hourly cap,
-eager-last-slot, review now, last review and sandbox. While a helper is running,
+review now, last review and sandbox. While a helper is running,
 the status line reports the tool and target it is inspecting; `/sidecar last`
 shows the latest saved review summary and evidence.
 
@@ -76,7 +79,7 @@ shows the latest saved review summary and evidence.
   `SIDECAR_SANDBOX` if you need a different private path.
 - No shell. The only command surface is a fixed Git/search/syntax-check tool.
 - No web research in this version.
-- Slot mode can add concurrency to an active ring; idle-ring mode is the safer default.
+- The spare-slot level can add concurrency to an active ring; idle-ring is the safer default.
 
 See [the package README](../pi-sidecar/README.md) for installation, environment
 variables, commands and limitations.

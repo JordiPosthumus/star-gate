@@ -73,7 +73,6 @@ function config(sandbox) {
     model_context: 1_048_576,
     model_max_tokens: 32_768,
     helper_thinking: 'low',
-    allow_last_slot: true,
     ring_routes: {},
   };
 }
@@ -96,7 +95,7 @@ test('assist delivery sends a visible custom message without starting a turn', a
     },
   });
   runtime.attach(ctx);
-  runtime.setMode('eager');
+  runtime.setMode('on');
   const result = await runtime.reviewNow({ manual: true });
   runtime.shutdown();
   assert.equal(result.ok, true);
@@ -125,7 +124,7 @@ test('observe delivery stores a durable entry instead of model context', async t
   });
   runtime.attach(fakeContext());
   runtime.setDelivery('observe');
-  runtime.setMode('eager');
+  runtime.setMode('on');
   const result = await runtime.reviewNow({ manual: true });
   runtime.shutdown();
   assert.equal(result.ok, true);
@@ -134,7 +133,7 @@ test('observe delivery stores a durable entry instead of model context', async t
   assert.match(pi.entries.find(entry => entry.customType === 'sidecar-note').data.text, /Frame mismatch/);
 });
 
-test('auto stays asleep when the only ring has queued work or no spare slot', async t => {
+test('whenfree stays asleep when the only ring has queued work or no spare slot', async t => {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sidecar-runtime-'));
   t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
   const pi = fakePi();
@@ -149,7 +148,7 @@ test('auto stays asleep when the only ring has queued work or no spare slot', as
     },
   });
   runtime.attach(fakeContext());
-  runtime.setMode('auto');
+  runtime.setMode('whenfree');
   const result = await runtime.reviewNow({ manual: false });
   runtime.shutdown();
   assert.equal(result.ok, false);
@@ -179,7 +178,7 @@ test('provider response identifies the main ring and the next review prefers the
   });
   runtime.attach(fakeContext());
   runtime.onProviderResponse({ 'x-ds4-node': 'r1' });
-  runtime.setMode('eager');
+  runtime.setMode('on');
   const result = await runtime.reviewNow({ manual: true });
   runtime.shutdown();
   assert.equal(result.ring, 'r2');
@@ -187,7 +186,7 @@ test('provider response identifies the main ring and the next review prefers the
   assert.match(seenInvocations[0].env.SIDECAR_SESSION_KEY, /^sidecar:/);
 });
 
-test('automatic reviews respect cooldown and deduplicate the same finding', async t => {
+test('whenfree reviews respect cooldown and deduplicate the same finding', async t => {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sidecar-runtime-'));
   t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
   const pi = fakePi();
@@ -203,7 +202,7 @@ test('automatic reviews respect cooldown and deduplicate the same finding', asyn
     },
   });
   runtime.attach(fakeContext());
-  runtime.setMode('eager');
+  runtime.setMode('on');
   const first = await runtime.reviewNow({ manual: false });
   assert.equal(first.ok, true);
   const second = await runtime.reviewNow({ manual: false });
@@ -223,8 +222,8 @@ test('bare /sidecar opens the menu and writes mode, scope and instructions', asy
   const pi = fakePi();
   const answers = [
     'Mode: off (default: off)',
-    'Auto — wait for the chosen capacity',
-    'Capacity: idle ring (default: idle ring)',
+    'When free — only spare capacity; never queues',
+    'Capacity (whenfree): idle ring (default: idle ring)',
     'Spare slot — may share an active ring; can add concurrency',
     'Extra instructions: none',
     'Check coordinate frames and units.',
@@ -260,7 +259,7 @@ test('bare /sidecar opens the menu and writes mode, scope and instructions', asy
   runtime.attach(ctx);
   await runtime.command('', ctx);
   runtime.shutdown();
-  assert.equal(runtime.state.mode, 'auto');
+  assert.equal(runtime.state.mode, 'whenfree');
   assert.equal(runtime.state.scope, 'slot');
   assert.equal(runtime.state.instructions, 'Check coordinate frames and units.');
   assert.ok(notifications.some(message => /extra instructions saved/.test(message)));
@@ -292,7 +291,7 @@ test('extra instructions are included in the helper prompt and live activity is 
   });
   runtime.attach(ctx);
   runtime.setInstructions('Always check coordinate frames.');
-  runtime.setMode('eager');
+  runtime.setMode('on');
   const result = await runtime.reviewNow({ manual: true });
   runtime.shutdown();
   assert.equal(result.ok, true);

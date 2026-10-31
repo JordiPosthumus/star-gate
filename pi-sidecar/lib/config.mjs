@@ -23,7 +23,6 @@ export const SIDECAR_DEFAULTS = Object.freeze({
   model_context: 524_288,
   model_max_tokens: 32_768,
   helper_thinking: 'low',
-  allow_last_slot: true,
   ring_routes: Object.freeze({}),
 });
 
@@ -35,14 +34,6 @@ function integer(value, fallback, min, max, name, errors) {
     return fallback;
   }
   return parsed;
-}
-
-function boolean(value, fallback, name, errors) {
-  if (value === undefined || value === null || value === '') return fallback;
-  if (['1', 'true', 'yes', 'on'].includes(String(value).toLowerCase())) return true;
-  if (['0', 'false', 'no', 'off'].includes(String(value).toLowerCase())) return false;
-  errors.push(`${name} must be 0 or 1`);
-  return fallback;
 }
 
 function url(value, fallback, name, errors) {
@@ -107,7 +98,6 @@ export function parseSidecarConfig(env = process.env, { home = os.homedir() } = 
     helper_thinking: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(env.SIDECAR_HELPER_THINKING)
       ? env.SIDECAR_HELPER_THINKING
       : SIDECAR_DEFAULTS.helper_thinking,
-    allow_last_slot: boolean(env.SIDECAR_EAGER_LAST_SLOT, SIDECAR_DEFAULTS.allow_last_slot, 'SIDECAR_EAGER_LAST_SLOT', errors),
     ring_routes: routes(env.SIDECAR_RING_ROUTES, errors),
   };
   if (env.SIDECAR_CAPACITY_SCOPE && !['ring', 'slot'].includes(env.SIDECAR_CAPACITY_SCOPE)) {

@@ -53,8 +53,8 @@ For a one-off trial without changing settings:
 pi -e ./pi-sidecar/extensions/sidecar.js
 ```
 
-SideCar is off in every new session. Enable it explicitly with `/sidecar auto`
-or `/sidecar eager`.
+SideCar is off in every new session. Enable it explicitly with `/sidecar whenfree`
+or `/sidecar on`.
 
 ## Configure
 
@@ -75,10 +75,9 @@ Useful optional settings:
 | `SIDECAR_SANDBOX` | `~/SideCar` | Private prompt/review directory. |
 | `SIDECAR_CAPACITY_SCOPE` | `ring` | `ring` = whole idle ring; `slot` = spare slot on an active ring. |
 | `SIDECAR_MIN_FREE_SLOTS` | `2` | Auto comfort threshold in slot mode. |
-| `SIDECAR_SUSTAIN_MS` | `60000` | How long a ring must stay spare before auto uses it. |
-| `SIDECAR_COOLDOWN_MS` | `300000` | Minimum time between automatic reviews. |
-| `SIDECAR_MAX_REVIEWS_PER_HOUR` | `6` | Hard automatic review limit. |
-| `SIDECAR_EAGER_LAST_SLOT` | `1` | Eager may use the last free slot. It still refuses queues. |
+| `SIDECAR_SUSTAIN_MS` | `60000` | How long a ring must stay spare before whenfree uses it. |
+| `SIDECAR_COOLDOWN_MS` | `300000` | Minimum time between background reviews. |
+| `SIDECAR_MAX_REVIEWS_PER_HOUR` | `6` | Hard background review limit. |
 | `SIDECAR_HELPER_TIMEOUT_MS` | `180000` | Kill a stuck helper. |
 | `SIDECAR_MODEL_CONTEXT` | `524288` | Context advertised to Pi for the helper model. |
 | `SIDECAR_MODEL_MAX_TOKENS` | `32768` | Helper output ceiling. |
@@ -123,39 +122,39 @@ ring   (default)  the whole recipe ring must be idle: zero active requests,
 slot              the ring may be active; SideCar uses one free admission slot
 ```
 
-Slot mode is the one that can add concurrency to work already running on that
-ring. It is useful when you want the second opinion and accept that trade-off.
-Ring mode never shares an active ring.
+The spare-slot level is the one that can add concurrency to work already running
+on that ring. It is useful when you want the second opinion and accept that
+trade-off. The idle-ring level never shares an active ring.
 
 ## Modes
 
 ```text
-/sidecar off       no background work
-/sidecar auto      wait for the chosen capacity level and the sustain window
-/sidecar eager     start when the chosen capacity level exists
+/sidecar off        no background work
+/sidecar whenfree   only when the chosen capacity level is free; never queues
+/sidecar on         normal traffic; may queue behind active work
 ```
 
-Both modes still require a healthy, non-drained ring in `recipe` mode, zero
-queued requests and zero engine requests waiting. In slot mode, `auto` also
-requires `SIDECAR_MIN_FREE_SLOTS` free slots; `eager` may use the last free slot
-when `SIDECAR_EAGER_LAST_SLOT=1`. In ring mode, eager simply skips the sustain
-wait; it still refuses an active ring.
+`whenfree` uses the capacity level below. It still requires a healthy,
+non-drained ring in `recipe` mode, zero queued requests and zero engine requests
+waiting. In slot mode it also requires `SIDECAR_MIN_FREE_SLOTS` free slots; in
+ring mode the whole ring must be idle. The sustain window applies.
 
-SideCar never queues work and never uses a paused, media, unhealthy or unknown
-ring. It does not interfere with the ring watchdog.
+`on` is deliberately normal traffic. It only requires a healthy, non-drained
+ring in `recipe` mode; it ignores the free-slot threshold and may queue behind
+the main session or anyone else. It never uses a paused, media or unhealthy
+ring, and it does not interfere with the ring watchdog.
 
 ## Menu
 
 Run `/sidecar` with no arguments to open the interactive menu. It shows the
 current values and defaults, and lets you change:
 
-- mode (off / auto / eager)
-- capacity level (idle ring / spare slot)
+- mode (off / whenfree / on — normal traffic)
+- capacity level for whenfree (idle ring / spare slot)
 - delivery (observe / assist)
 - extra instructions for the reviewer
-- auto threshold and sustain window
+- whenfree threshold and sustain window
 - cooldown and hourly cap
-- whether eager may use the last free slot
 - review now, last review, sandbox and reset
 
 Typed commands remain available as shortcuts. In print mode there is no dialog
@@ -199,14 +198,14 @@ review JSON is under `~/SideCar/reviews/`.
 /sidecar                        open the settings menu
 /sidecar status
 /sidecar setup                  status plus environment guidance
-/sidecar auto | eager | off
+/sidecar whenfree | on | off
 /sidecar ring | slot            capacity level
 /sidecar observe | assist
 /sidecar instructions [text]    extra review instructions
 /sidecar review                 run one read-only review now
 /sidecar last                   show the latest saved review
-/sidecar threshold N            auto free-slot threshold (slot mode)
-/sidecar sustain S              auto sustain window in seconds
+/sidecar threshold N            whenfree free-slot threshold (slot mode)
+/sidecar sustain S              whenfree sustain window in seconds
 /sidecar cooldown S             minimum seconds between reviews
 /sidecar max N                  maximum reviews per hour
 /sidecar sandbox                show the private sandbox path
@@ -253,8 +252,8 @@ non-denylisted project files. Run it only against projects you trust.
 - The dashboard must be running for capacity and ring mode.
 - Unpinned helpers may land on the main session's ring; use per-ring routes for
   the guarantee.
-- `eager` in slot mode can consume the last free slot by design. Use `auto` or
-  ring mode when the fleet is busy.
+- `on` is normal traffic and may queue behind active work by design. Use
+  `whenfree` when the fleet is busy.
 - Slot mode deliberately adds concurrency to a ring that is already working.
 
 ## Test

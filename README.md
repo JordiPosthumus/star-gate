@@ -48,7 +48,7 @@ share.
 
 [SideCar](pi-sidecar/README.md) is an optional Pi package that uses an idle Star
 Gate ring as a read-only background reviewer. Enable it per session with
-`/sidecar auto` or `/sidecar eager`; bare `/sidecar` opens its settings menu. It
+`/sidecar whenfree` or `/sidecar on`; bare `/sidecar` opens its settings menu. It
 inspects the current goal, diff and repository state, then drops a short advisory
 note without editing files or starting a turn. It never runs on a paused or media ring, never queues work, and
 can be pinned to a specific ring with a Star Gate model route. See
