@@ -62,12 +62,13 @@ labels, PIDs, boot IDs, addresses or file paths appear in the result.
 Every result has `authority: "none"`. An archive can be copied or forged, and the
 caller name does not explain intent: even loginwindow may be acting on an
 intentional user action. This CLI does not query live services, change routing,
-write an enrollment, invoke launchctl, or feed a recovery offer to Genie.
+write an enrollment, invoke launchctl, or feed a recovery offer to the operator.
 
 ## Direct native capture through the enrolled helper
 
 The updated Mac helper now supports fixed `inspect_removal` diagnostics. This
-does **not** accept an archive, path, predicate, label or shell command from Genie.
+does **not** accept an archive, path, predicate, label or shell command from the
+operator.
 The gateway supplies only its previously retained private service identity; the
 helper independently checks its machine, boot, static profile and current job
 absence, then queries `/usr/bin/log` itself. It rechecks boot, profile and absence
@@ -94,8 +95,9 @@ the same identity, or once per minute for separately enrolled bootstrap workers.
 Changed identity/state invalidates it; a late result cannot
 replace newer live-service evidence. Capture failures do not create recovery
 operations or change worker health. The bounded result is exposed as `removal`
-in recovery worker status and included in Genie's evidence with `authority:none`.
-Genie must report its `checked_at` time, distinguish caller from intent, and respect
+in recovery worker status and included in the dashboard evidence with
+`authority:none`.
+The dashboard must report its `checked_at` time, distinguish caller from intent, and respect
 all operator reservations. No bootstrap offer is created by this result.
 
 This is a direct query by an explicitly enrolled helper, not cryptographic OS

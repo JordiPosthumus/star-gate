@@ -58,7 +58,7 @@ in-progress recovery cannot be bypassed by these buttons; the owning agent must
 release its hold. Controls are disabled while live status/control access is lost.
 Normal polling preserves card-button focus and tooltips.
 
-Status/diagnostic JSON and the Genie's briefing include the allowlisted quarantine
+Status/diagnostic JSON and the dashboard briefing include the allowlisted quarantine
 reason, timestamp and originating request ID. The separate
 [service recovery panel](worker-recovery.md) supplies guarded service actions for
 separately enrolled installations: exact fatal-instance restart and, when explicitly
@@ -100,8 +100,8 @@ state editing is needed, and re-registration is not a recovery bypass.
 
 See [bounded worker recovery](worker-recovery.md) for the implemented systemd-user
 and launchd adapters, opt-in policy, exact-service enrollment, fresh-instance/stopped-epoch evidence guards,
-UI controls, tests and canary procedure. GG and the deterministic fatal-fault
-watcher share that runner. Failure to verify leaves the worker isolated; a slow
+UI controls, tests and canary procedure. Operator requests and the deterministic
+fatal-fault watcher share that runner. Failure to verify leaves the worker isolated; a slow
 healthy response is never sufficient evidence. Stream replay, kernel repair and
 container recovery are not implemented. Launchd requires a real per-Mac canary
 before activation. [Direction](roadmap.md) records what remains out of scope.

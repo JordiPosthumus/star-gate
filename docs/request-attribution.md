@@ -11,7 +11,7 @@ DSG now separates two questions that were previously conflated:
 For systemd journal telemetry, DSG requests the stock
 `_SYSTEMD_INVOCATION_ID`, `_BOOT_ID` and `_PID` fields. It prefers the invocation
 ID and labels boot ID plus PID as a weaker fallback. The UI, metrics, diagnostics
-and Gate Genie receive only a domain-separated SHA-256 digest bound to the worker
+and dashboard receive only a domain-separated SHA-256 digest bound to the worker
 ID; raw OS identifiers are never retained.
 
 A journal reconnect with the same service invocation keeps the same epoch. For a
@@ -88,7 +88,7 @@ to any worker. Otherwise unrelated workers and out-of-window starts retain their
 ordinary matching behavior. The existing 512-record/seven-day bounds still apply.
 A conflict seen by a retained engine sample remains a guard after lifecycle
 pruning and metadata enrichment; removing a contradictory peer cannot manufacture
-a unique owner. The guard and worker set are never exported. The audit and Genie
+a unique owner. The guard and worker set are never exported. The audit and dashboard
 receive only the fixed reason/category, not a new recovery or routing authority.
 Missing evidence outside the bounded observation history remains unknowable.
 
@@ -99,7 +99,7 @@ status and epoch digests are saved in the private dashboard metrics stream;
 private candidate sets, prompts, responses, journal text, paths and credentials
 are absent.
 
-The Genie briefing uses the same fixed reason/confidence vocabulary as the
+The dashboard briefing uses the same fixed reason/confidence vocabulary as the
 quality summary, including uniquely disambiguated overlaps and duplicate usage
 matches. It retains signed dispatch offsets only within the correlator's existing
 clock-tolerance/dispatch-lead bounds. Request/sample IDs and arbitrary prose

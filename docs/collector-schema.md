@@ -30,7 +30,7 @@ the distinction between measured reuse, high suspicion and an unconfirmed anomal
 | `queued_cancel` | `total_ms` spent admitted before client cancellation |
 | `queue_timeout` | `total_ms` spent admitted before queue expiry |
 | `unavailable_before_dispatch` | `total_ms` spent admitted before rejecting dispatch to an unavailable assigned server |
-| `queue_relocation` | Allowlisted pre-dispatch receipt: source/destination IDs, operator, scheduler or Gate Genie actor, waiting time, `dispatch_state:not_dispatched`, `body_replayed:false`, `deadline_preserved:true`, and explicit unknown cache locality. Analytics joins it to the destination dispatch/finish by gateway run and request ID, but keeps the unobserved no-move result unknown |
+| `queue_relocation` | Allowlisted pre-dispatch receipt: source/destination IDs, operator or scheduler actor, waiting time, `dispatch_state:not_dispatched`, `body_replayed:false`, `deadline_preserved:true`, and explicit unknown cache locality. Analytics joins it to the destination dispatch/finish by gateway run and request ID, but keeps the unobserved no-move result unknown |
 | `routing_shadow` | Repeatable, non-label assessment: `shadow_schema`, `reason`, `verdict`, `confidence`, `basis`, `source`, `alternative`, `session_busy`, `waiting_ms`, `saving_ms`, `candidates`, truncation flag |
 
 `client_metadata` contains schema/status/source plus nullable prompt-token
@@ -55,7 +55,7 @@ receipts are counted separately, not mistaken for orphan or zero-duration jobs.
 `affinity` is `new`, `existing`, `none`, or `reassigned`. `session`, when present,
 is the SHA-256 digest of the supplied affinity identifier, **not a hash of the
 prompt**. It is a linkable private identifier, not a guarantee of anonymization.
-`traffic_class` is `genie` when the client declares the observer marker, otherwise
+`traffic_class` is `genie` when the client declares the legacy observer marker, otherwise
 `unclassified`. This is not a trusted actor identity and grants no privileges.
 
 Each `candidates` entry captures the pre-assignment snapshot:
@@ -105,7 +105,7 @@ protocol-specific controls and native-context demotion of Max below 393,216.
 This is an interpretation, not engine-reported telemetry or measured complexity.
 Unknown models, conflicting controls and incomplete observations have no served
 mode. The card shows this mode (or Unknown); hover shows the original requested
-fields and the evidence basis. Genie explicitly requests `high`.
+fields and the evidence basis. The operator explicitly requests `high`.
 
 Durations use the gateway's monotonic clock. `service_ms` spans dispatch through
 upstream finish/failure, **not decode alone**. First body bytes may be a stream

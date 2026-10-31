@@ -64,7 +64,7 @@ and differing model/build combinations need separate canaries.
    for the unchosen alternative.
 
 Only then should an enrolled executor offer a bounded cache-acquire operation
-to the scheduler or Genie. Failure must preserve the original undispatched
+to the scheduler or operator. Failure must preserve the original undispatched
 request and ownership; it never authorizes replay of active work.
 
 See the [retirement note](cache-continuity-shadow.md) and

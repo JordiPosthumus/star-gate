@@ -13,7 +13,7 @@ DSG/
   runtime/              PRIVATE, ignored: affinity, logs, reports, request evidence
 ```
 
-DS4 itself, model weights, and engine KV caches belong to the model-server
+The engine, model weights and KV caches belong to the model-server
 installation, not this gateway. SSH credentials stay in the operator's normal SSH
 configuration. DSG does not copy them into the project.
 
@@ -26,9 +26,8 @@ preparation from DSG registration and gives acceptance and rollback steps.
 Follow the [README quick start](../README.md). Node 22.22.2+ is required; the core
 has no package dependencies. `npm run setup -- --controls` creates an empty fleet
 with local UI management enabled. Without that explicit flag the UI is read-only.
-Normal setup writes the gateway configuration only. The legacy Genie agent and
-bundled Hermes runtime were removed; `--gateway-only` is accepted for
-compatibility and has no additional effect. Setup needs no network access and
+Normal setup writes the gateway configuration only. `--gateway-only` is accepted
+for compatibility and has no additional effect. Setup needs no network access and
 does not install Python.
 
 Setup uses a random inference key and mode-0600 configuration. Existing settings
@@ -40,24 +39,23 @@ or recovery route differs from a worker declared in private config, it reports t
 count without exposing route names. The durable registry remains authoritative and
 must be reconciled explicitly with the worker controls. Doctor does not contact workers,
 perform inference, create runtime state or repair anything. Passing doctor is not
-a claim that DS4 is ready: registration and gateway health probes check the actual
+a claim that the engine is ready: registration and gateway health probes check the actual
 model/context; inference and cache behavior require separate validation.
 
 Start all three foreground processes (`gateway.mjs`, `door.mjs`, and
-`dashboard.mjs`) when the Continuity Door is enabled, then use **Manage DS4
-servers** to add a worker. `./start-dsg.sh` is the recommended macOS path.
-A same-host DS4 endpoint needs a loopback URL. A remote worker needs an SSH alias,
+`dashboard.mjs`) when the Continuity Door is enabled, then use **Manage servers** to add a worker. `./start-dsg.sh` is the recommended macOS path.
+A same-host model endpoint needs a loopback URL. A remote worker needs an SSH alias,
 an unused local tunnel port and the remote model-server port. First establish SSH
 trust/authentication yourself. Registration probes compatibility and leaves the
 worker paused until explicitly enabled. The UI never edits its model settings.
 Match the configured pool model/context to the intended fleet before enabling it.
 
 The `api_key` in DSG's configuration authenticates clients to the gateway only.
-Registered workers are stock, unauthenticated DS4 endpoints protected by
+Registered workers are stock, unauthenticated model endpoints protected by
 loopback or DSG's host-key-verified SSH tunnel. DSG deliberately strips its
 ingress bearer credential before every worker inference request; model-list and
 health probes are unauthenticated as well. Per-worker API credentials and generic
-authenticated OpenAI backends are not part of this DS4-specific worker contract.
+authenticated OpenAI backends are not part of this DwarfStar worker contract.
 
 ## One config contract
 
@@ -86,11 +84,11 @@ An optional local, read-only cache inventory uses:
 ```
 
 The worker must already be registered and the directory must be readable on the
-dashboard host. This can be a same-host DS4 directory or an operator-mounted
+dashboard host. This can be a same-host engine directory or an operator-mounted
 read-only filesystem; DSG does not mount it. A private 32-byte HMAC key is created
 under the ignored mode-0700 dashboard runtime only when this feature is configured.
 Changing or losing that key invalidates cross-scan pseudonyms but never changes a
-DS4 cache. Remote SSH inventory is not silently inferred from a worker's management
+engine cache. Remote SSH inventory is not silently inferred from a worker's management
 route and remains future explicitly enrolled work.
 
 An optional private Pi client template override lives under the
@@ -129,7 +127,7 @@ drains the old core, verifies the replacement startup barrier, and releases only
 after a fresh health check. See the [exact boundary](continuity-door.md).
 `--interrupt` is explicit permission to abandon active/queued requests and bypass
 that safety. This is not arbitrary mid-stream engine recovery. The commands never
-stop DS4 or alter worker policy,
+stop the engine or alter worker policy,
 context, sampling, cache or concurrency settings. Durable affinity and worker
 pause/quarantine state survive. In-flight requests do not survive a forced stop.
 
@@ -182,7 +180,7 @@ continue to use the foreground commands under your chosen supervisor.
 Starting DSG also starts its **already-configured** SSH tunnels and optional
 operational collector components through the ordinary gateway. The script
 does not provision SSH trust, install Python environments, download models, start
-remote DS4 services, clear quarantines, release maintenance locks or agent holds, resume workers or
+remote model services, clear quarantines, release maintenance locks or agent holds, resume workers or
 alter model/context/output/thinking/cache/concurrency settings. Missing setup is
 reported; it is never replaced with a guessed fallback.
 
@@ -190,7 +188,7 @@ reported; it is never replaced with a guessed fallback.
 temporarily. It atomically asks the stable Continuity Door to hold new request
 bodies unread, waits for active and already-queued core work to finish, fences
 admission, stops only the core, and verifies that the core port closed while the
-Door still listens. The dashboard and every DS4 server remain running. It refuses
+Door still listens. The dashboard and every model server remain running. It refuses
 to overwrite a different manual Door hold.
 
 Run ordinary `./start-dsg.sh` to resume. Start launches the stopped core, waits
@@ -226,7 +224,7 @@ Useful options:
 
 Without both interruption flags, busy work is not cancelled. With both flags,
 clients may fail and need a retry; queued HTTP connections and partial streams
-are not persisted. DS4 processes stay running and may still be handling other
+are not persisted. Model-server processes stay running and may still be handling other
 direct clients. A dashboard-only stop does not interrupt model requests.
 
 `--config` takes precedence over `DWARF_GATE_CONFIG`; relative filenames belong to
@@ -248,7 +246,7 @@ Tests cover option parsing, first/partial/repeated startup, busy refusal,
 interruption scope, ownership conflicts, listener verification, degraded status,
 private backup permissions and shell invocation from another directory. The
 orchestration tests inject the service controller; existing controller tests cover
-fencing/launchd removal. These do not constitute a remote DS4 performance test.
+fencing/launchd removal. These do not constitute a remote model-server performance test.
 
 ## Logs, upgrades and privacy
 
@@ -271,7 +269,7 @@ not a guarantee; review the staged diff. Never publish `config.local.json`, real
 inventory, credentials, runtime or local backups.
 
 The clean-checkout test in `ds4-gateway/install.test.mjs` starts actual DSG
-processes from an unrelated cwd, registers a synthetic DS4 endpoint through the
+processes from an unrelated cwd, registers a synthetic model endpoint through the
 UI API, checks byte-exact forwarding and durable restart state, and verifies that
 private artifacts remain untracked. It neither uses real models nor proves their
 performance. Normal unit/streaming/recovery tests remain separate.

@@ -87,7 +87,7 @@ allows no ordinary OS-caller restoration. `launchctl` and unknown callers cannot
 be enrolled for ordinary restoration. A separately authorized operator canary may
 use `canary:true` with an exact `launchctl` removal or stop-request observation
 and independently verified current job absence; that flag is
-privileged executor input, **not** a field for Genie to choose. The helper transport
+privileged executor input, **not** a field for the caller to choose. The helper transport
 is an owner-trusted execution boundary, not a public unauthenticated API.
 
 In the matching private gateway `recovery.workers` entry, add the same
@@ -114,9 +114,9 @@ invalidates the corresponding certificate; do not reuse a previous approval.
    Wait for DSG's fresh inspection to show an absent job and the matching native
    `launchctl` removal or stop-request event. Stop initiation alone is not proof
    of completed removal. This is a deliberate interruption, never an automatic
-   preparation step performed by Genie.
+   preparation step performed by an agent.
 5. Invoke `node ds4-gateway/recovery-control.mjs canary WORKER_ID`. The controller,
-   not the request payload or Genie, selects the bootstrap action and prior
+   not the request payload or the operator, selects the bootstrap action and prior
    identity. It obtains fresh native evidence again before issuance.
 6. Inspect the final receipt: `service_action:bootstrap`, `state:verified_paused`,
    `bootstrap_acknowledged:true`, two cold and two warm proof samples, and worker
@@ -125,7 +125,7 @@ invalidates the corresponding certificate; do not reuse a previous approval.
    and real prefix reuse. The worker remains paused for the operator.
 7. Only then deliberately resume it and enable the existing automatic-recovery
    policy if desired. An approved OS caller may trigger a future exact recovery
-   offer, requested by Genie or the deterministic detector. Ordinary `launchctl`
+   offer, requested by the operator or the deterministic detector. Ordinary `launchctl`
    removals, unknown callers, pauses and holds remain ineligible.
 
 The certificate is derived from the durable acknowledged canary and exact private

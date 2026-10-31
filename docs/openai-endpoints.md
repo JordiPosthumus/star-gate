@@ -19,7 +19,7 @@ HTTPS uses the system/Node trust configuration and verifies certificates.
 ## Model handling
 
 By default DSG forwards model names unchanged. An explicit worker setting such as
-`"model_aliases": {"qwen3.8-flash-next": "Qwen3.8-Flash-Next-MLX-8bit-MTP"}`
+`"model_aliases": {"pool-model": "native-model-id"}`
 lets clients use one pool name across differently named deployments. Configure the
 same alias on every participating worker. Only the top-level model string is
 rewritten; messages, tools, images, generation settings and streaming uploads
@@ -84,8 +84,8 @@ model entries send `headers: {"x-dsg-model": "<model ID>"}`. Configure DSG with:
 ```json
 {
   "model_routes": {
-    "qwen3.8-flash-next": ["spark1", "spark2", "m3-studio"],
-    "Qwen3.8-Flash-Next-MLX-8bit-MTP": ["m3-studio"]
+    "pool-model": ["worker-a", "worker-b"],
+    "native-model-id": ["worker-b"]
   }
 }
 ```
@@ -98,11 +98,11 @@ not impose a worker restriction. An unknown header value is rejected before
 upstream dispatch. DSG strips the header at the worker boundary.
 
 Eligibility applies to initial placement, waiting, conversation-home changes,
-and automatic/operator/Genie queue relocation. An M3-only request waits when
-M3 is unavailable and retains the existing queue deadline and cancellation
-behavior; it cannot fall back to a Spark. Changing a session's choice waits for
-its outstanding turn before changing worker. Returning to the shared choice
-can retain its M3 home for cache locality. No model settings or payload budgets
+and automatic/operator queue relocation. A request pinned to one route waits
+when that route is unavailable and retains the existing queue deadline and
+cancellation behavior; it cannot fall back to another worker. Changing a
+session's choice waits for its outstanding turn before changing worker. Returning
+to the shared choice can retain its previous home for cache locality. No model settings or payload budgets
 are changed by routing.
 
 Install server configuration and restart only during an authorized maintenance

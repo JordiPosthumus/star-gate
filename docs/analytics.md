@@ -1,7 +1,7 @@
 # Operational evidence
 
 The dashboard’s Evidence tab shows collection status and cache-cost evidence.
-Fleet and Genie retain measured throughput, hardware telemetry, energy coverage,
+Fleet and dashboard retain measured throughput, hardware telemetry, energy coverage,
 request outcomes, queued handovers and action receipts.
 
 `GET /api/request-history` is a same-origin, read-only endpoint. Its bounded

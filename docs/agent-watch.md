@@ -2,7 +2,7 @@
 
 Agent Watch is an opt-in, advisory bridge between a local client harness and
 Star Gate. It addresses one narrow blind spot: DSG normally cannot tell
-whether a quiet Pi/Hermes run is executing a local tool, waiting before its next
+whether a quiet Pi run is executing a local tool, waiting before its next
 provider request, or has already placed work in DSG.
 
 ## What it reports
@@ -31,7 +31,7 @@ The reporter permits only one outstanding heartbeat. Ticks while it is pending
 are coalesced; the next tick reports the latest state. A heartbeat expires after
 15 seconds, and changing or ending a session cancels its obsolete heartbeat.
 This bounds disposable telemetry during a Continuity Door hold. Inference and
-Genie review deadlines are unaffected. Missing heartbeats remain unknown.
+Review deadlines are unaffected. Missing heartbeats remain unknown.
 Repeated or older heartbeat sequences do not refresh liveness or replace state.
 The first heartbeat still joins a request-tag placeholder, including sequence zero.
 This is bounded advisory evidence, not cryptographic proof of process liveness.
@@ -85,7 +85,7 @@ definition, model capability, reasoning level, token limit or retry setting.
   sent. A gateway `complete` transport receipt can coexist with this client failure,
   for example when Pi rejects a marker-ended stream without a finish reason.
 
-The failed-turn warning is deterministic and also available in Genie's briefing.
+The failed-turn warning is deterministic and also available in the dashboard briefing.
 It does **not** prove that DS4 failed, that old engine work stopped, or that replay
 is safe. The client remains available for inspection; the adapter does not submit
 a new turn or change Pi's retry settings. Optional real-Pi session fixtures use
@@ -95,9 +95,9 @@ Those fixtures exercise Pi's existing generic retries; they do not certify that
 arbitrary partially dispatched requests are safe to replay. DSG's certified retry
 transport remains limited to positive non-dispatch evidence.
 
-Gate Genie receives the same bounded evidence and may explain it. The current
+The dashboard receives the same bounded evidence and may explain it. The current
 implementation is advisory only: it cannot submit input, interrupt, nudge, retry,
-revive or control Pi/Hermes. Any future revival adapter is a separate opt-in
+revive or control the Pi client. Any future revival adapter is a separate opt-in
 capability requiring current evidence, an idempotent action and a visible receipt;
 silence alone will never grant authority.
 

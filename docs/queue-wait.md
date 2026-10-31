@@ -33,13 +33,13 @@ The operator Unix socket accepts `/set-queue-timeout` with exactly
 `queue_timeout_ms` and `expected_queue_timeout_ms` (positive safe-integer
 milliseconds). A stale expected value fails without overwriting the newer choice.
 The UI uses the existing loopback-only, same-origin, CSRF-protected control path;
-neither the inference listener, scoped worker agents nor Genie can change this
+neither the inference listener nor scoped worker agents can change this
 policy. Read effective values from `/gateway/status` or `/workers`.
 
 Per-worker status also reports the oldest current queue age and its remaining
-deadline in seconds. Genie receives both for reporting: remaining allowance is
+deadline in seconds. The dashboard receives both for reporting: remaining allowance is
 **not** an ETA or proof of a stall. Unknown remains null. Long queues deserve
-attention even with a generous deadline. Genie cannot revive a stopped Pi turn.
+attention even with a generous deadline. The dashboard cannot revive a stopped Pi turn.
 
 The implementation chains bounded timers against a monotonic deadline. Passing
 20,000 hours directly to Node's `setTimeout` would overflow its 2^31−1 ms limit

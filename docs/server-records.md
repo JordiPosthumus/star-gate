@@ -1,7 +1,7 @@
 # Private server configuration records
 
-Star Gate can show a private configuration library in Settings and give its
-selected facts to conversational Genie. Set `server_records_directory` in the
+Star Gate can show a private configuration library in Settings and expose its
+selected facts to the dashboard. Set `server_records_directory` in the
 installation's private configuration. Relative paths resolve beside that config
 file. Keep the library in an operator-controlled private Git repository, outside
 the public source tree.
@@ -69,8 +69,8 @@ dependencies or environments, drivers, or service-definition changes.
 The dashboard reads known worker IDs only and exposes an allowlist of runtime,
 model, selected settings, dates, content revisions, restoration status and fixed
 discrepancy categories. Commands, filesystem paths, approval references and raw
-evidence are excluded. Genie receives that same projection and saves the facts
-used with each reply. Consequently these selected configuration facts become
+evidence are excluded. The dashboard receives that same projection. Consequently
+these selected configuration facts become
 part of private conversation history and are sent to the configured chat model;
 choose that provider accordingly.
 
@@ -83,7 +83,5 @@ library path operator-controlled. Files larger than 1 MiB are rejected. This
 feature does not change recovery enrollment, schedule inspections, or establish
 restore readiness by itself.
 
-For an example of a public settings reference derived from inspected records, see
-[Qwen3.8 NVFP4](qwen38-vllm-reference.md). It omits private identities and keeps
-unresolved build dependencies explicit; it is not a replacement for the private
-configuration and its approval/restore evidence.
+Public settings references are historical records, not a replacement for the
+private configuration or its approval/restore evidence.

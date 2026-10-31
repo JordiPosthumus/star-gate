@@ -1,9 +1,9 @@
-# The simplified DSG system
+# The simplified Star Gate system
 
-DSG provides one local entry point to compatible DS4 servers. Its job is to keep
-requests attached to the right worker, preserve continuity during gateway
-maintenance, and explain observed fleet activity. DS4 owns model execution and
-KV caches; clients own their conversations, tools and decisions to start turns.
+Star Gate provides one local entry point to compatible model servers. Its job is
+to keep requests attached to the right worker, preserve continuity during gateway
+maintenance, and explain observed fleet activity. The engine owns model execution
+and KV caches; clients own their conversations, tools and decisions to start turns.
 
 ## What remains
 
@@ -18,9 +18,9 @@ KV caches; clients own their conversations, tools and decisions to start turns.
 | Scoped controls and recovery | Preserve operator pauses, agent ownership, named maintenance locks and separately enrolled recovery policies. |
 | Optional client continuity / Agent Watch | Support certified non-dispatch waiting and advisory client status without submitting a new user turn. |
 
-Normal request dispatch never waits for a model-authored review. The legacy
-Genie assistant is being restored around a first-party Hermes profile and the
-[brain ladder](genie.md); the gateway never depends on him.
+Normal request dispatch never waits for a model-authored review. The gateway has
+no embedded assistant; operator controls, watchdogs and the dashboard are the
+only decision surfaces.
 
 ## Current Jobs and queue priority
 
@@ -113,7 +113,7 @@ never submits synthetic work. See the [cache audit](cache-continuity-audit.md).
 
 ## Operation and validation
 
-Changing dashboard or gateway source does not authorize a DS4 restart, cache
+Changing dashboard or gateway source does not authorize an engine restart, cache
 clear or model-setting change. Preserve a timestamped source/configuration
 backup, drain admitted gateway work through the Door, update only affected
 services, and verify effective settings and worker identity afterward.

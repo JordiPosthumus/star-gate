@@ -47,7 +47,7 @@ do not become indefinite waits. Model metadata GETs remain fast-failing.
 `/gateway/status` publishes `continuity.patient_wait`, queued-handover scope and
 counters, `waiting`, `oldest_wait_seconds` and reason counts. Fleet `queued` includes recovery waiting;
 worker `queued` does not, and `recovery_waiting` counts that worker's parked homes.
-The dashboard shows a live waiting notice and Genie receives this evidence for
+The dashboard shows a live waiting notice and receives this evidence for
 reporting and its existing bounded recovery offers. These are ages, not ETAs.
 Private `waiting` events contain identifiers/reasons/timing, never raw text;
 `decision.admission_wait_ms` separates time held before initial worker admission.
@@ -120,8 +120,8 @@ Gateway-generated rejections carry HTTP `X-DSG-Dispatch-State: not_dispatched`,
 hashed session, worker, typed reason, dispatch state and retry classification.
 `wait_then_retry` is recoverable waiting; `operator_required` is not an automatic
 retry instruction. Upstream responses are explicitly stamped `dispatched`, so
-an engine error cannot masquerade as a safe retry certificate. Status/UI/Genie
-show recent receipts; the opt-in dataset retains allowlisted rejection evidence.
+an engine error cannot masquerade as a safe retry certificate. Status, UI and the
+dashboard show recent receipts; the opt-in dataset retains allowlisted rejection evidence.
 Client call IDs join attempts to later admitted decisions; they are stripped
 before DS4. No request/response text is retained by this mechanism.
 
@@ -131,7 +131,7 @@ in progress; same-session queued work also blocks a split. An unavailable home
 with only unrelated work may yield to a ready server. No active or dispatched
 request is moved. A first/unaffined queue head may automatically take a newly free
 server. An established session is offered only through an exact evidence-bound
-action; an operator or Genie may request it, but the deterministic executor
+action; the operator may request it, but the deterministic executor
 revalidates it. The destination may need cold prefill and cache movement is not
 implied.
 
@@ -204,9 +204,9 @@ Transport accounting remains `complete` for these marker-ended streams, matching
 existing permissive-client behavior; that counter is **not proof of harness
 acceptance**. DSG does not synthesize a reason, change client compatibility settings
 or quarantine a worker on this evidence alone. The first diagnostic is available
-to Genie's developer hypotheses as `client_compatibility`, not recovery authority;
+to the dashboard as `client_compatibility`, not recovery authority;
 an observer limit alone does not create a hardening suggestion. Collector changes
-require a core cutover and Genie changes a dashboard reload before live use.
+require a core cutover and a dashboard reload before live use.
 
 A fifth real-agent fixture omits `[DONE]` but includes explicit `tool_calls` and
 `stop` reasons at complete SSE boundaries. Pi executes the tool exactly once and
@@ -261,10 +261,11 @@ It is metadata only, not new retry authority, and must be explicitly loaded by P
    hysteresis. Never replay a partially uploaded/dispatched request merely because
    a health probe times out. A long active response is not proof of a stall.
 4. Handle post-dispatch failures separately: retain independent guarded recovery,
-   prove old execution stopped, and define client-visible stream recovery. Genie
-   may request offered remedies; deterministic code enforces safety without an LLM.
+   prove old execution stopped, and define client-visible stream recovery. The
+   operator may request offered remedies; deterministic code enforces safety
+   without an LLM.
 
-Current Genie can report live recovery waiting, Continuity Door state,
+The dashboard can report live recovery waiting, Continuity Door state,
 queue age/remaining allowance, and exact mature handover availability. It may
 request one exact offered handover; the independent executor revalidates and
 records the outcome. It cannot change timeout policy, resume a stopped Pi turn or

@@ -73,7 +73,7 @@ The baseline groups recent completed service times by worker, API route and
 power-of-two prompt-size bucket. The bucket for a waiting request comes from its
 session's previous completed request, not unseen queued text. At least five
 matching observations from the last hour are required. Samples must have a
-successful, uncensored terminal result and numerical prompt usage. Genie-marked
+successful, uncensored terminal result and numerical prompt usage. Operator-marked
 traffic, errors, missing results and output-limited runs are excluded.
 
 For active work, remaining time is the median of `(duration - elapsed)` among
@@ -165,7 +165,7 @@ The separate synthetic-calibration preflight and four-path comparator have been
 retired. This historical study protocol does not authorize new experiments.
 
 Until those gates pass, exact established-session handover remains evidence-bound
-and revalidated. An operator or Genie may request one mature exact offer, while
+and revalidated. The operator may request one mature exact offer, while
 only first/unaffined work and the documented deterministic expiry path move
 automatically.
 

@@ -67,3 +67,6 @@ pick_up_here*.md
 
 # SideCar's private review sandbox when it is placed inside a checkout.
 SideCar/
+
+# Local audit snapshots (may contain private config)
+.audit-backup-*/

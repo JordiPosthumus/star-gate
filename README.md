@@ -50,9 +50,10 @@ share.
 Gate ring as a read-only background reviewer. Enable it per session with
 `/sidecar whenfree` or `/sidecar on`; bare `/sidecar` opens its settings menu. It
 inspects the current goal, diff and repository state, then drops a short advisory
-note without editing files or starting a turn. It never runs on a paused or media ring, never queues work, and
-can be pinned to a specific ring with a Star Gate model route. See
-[docs/sidecar.md](docs/sidecar.md).
+note without editing files or starting a turn. It never runs on a paused or media
+ring. `whenfree` never queues; `on` uses normal admission and may queue behind
+active work. It can be pinned to a specific ring with a Star Gate model route
+when using its own provider. See [docs/sidecar.md](docs/sidecar.md).
 
 ## What it does
 
@@ -91,26 +92,23 @@ These are the things a reader deserves to know before investing time:
 1. **Single-operator origin.** The design assumes one trusted operator who owns
    the machines, the SSH keys, and the config. There is no user model, no roles,
    and no isolation between clients beyond the shared API key.
-2. **Narrow real-world testing.** The gateway is exercised mainly against DS4
-   (DwarfStar), vLLM, SGLang and oMLX on macOS and Linux. Other
-   OpenAI-compatible servers are best-effort; provider quirks are common.
+2. **Narrow real-world testing.** The gateway is exercised mainly against the
+   DeepSeek-V4.1-Flash `spark-ds41f` recipe, plus vLLM, SGLang and oMLX on macOS
+   and Linux. Other OpenAI-compatible servers are best-effort; provider quirks
+   are common.
 3. **Tests are fixtures, not benchmarks.** The suite drives local HTTP servers
    and temporary state. It proves protocol behavior, not throughput, GPU
    stability, or long-run soak. No benchmark numbers are published here.
 4. **Hardware-specific features.** Recovery enrollment, hardware telemetry and
    media jobs target macOS LaunchAgents, systemd-user on DGX Spark, and specific
    engine APIs. They are opt-in and fail closed, but they are not universal.
-5. **Genie is coming back, in stages.** The embedded assistant was removed in the
-   gateway-only transition; his identity and brain contract are restored, but the
-   first-party runtime and conversation tab are not shipped yet. Until they are,
-   `/api/genie*` returns `410` and the Brain/Memory/Soul panels expect a Hermes
-   runtime you install yourself. See [Genie](docs/genie.md) for the plan.
-6. **Configuration is a JSON file, not a stable public API.** Field names have
+5. **Configuration is a JSON file, not a stable public API.** Field names have
    changed between revisions. Pin a commit if you need reproducibility.
-7. **Documentation is uneven.** The `docs/` tree grew alongside the code. The
-   README and `docs/simplified-system.md` are the best current map; older pages
-   may describe retired features.
-8. **No warranty.** MIT licensed, provided as-is. You are the operator.
+6. **Documentation is uneven.** The `docs/` tree grew alongside the code. The
+   README and `docs/simplified-system.md` are the best current map; historical
+   pages are kept under [`docs/archive/`](docs/archive/README.md) and are not
+   current guidance.
+7. **No warranty.** MIT licensed, provided as-is. You are the operator.
 
 ## Requirements
 
@@ -152,7 +150,7 @@ All screenshots below come from that demo, not from a real deployment.
 ![Star Gate dashboard with synthetic telemetry](docs/images/dashboard-overview.png)
 
 <details>
-<summary>More synthetic views: Genie-era panels, evidence, activity, server management</summary>
+<summary>More synthetic views: evidence, activity, server management</summary>
 
 ![Synthetic evidence view](docs/images/dashboard-analytics.png)
 
@@ -198,9 +196,8 @@ controls are off unless you set `ui_worker_management: true`.
 | Service recovery (systemd-user / launchd) | Opt-in | Per-machine enrollment and canary required |
 | Hardware telemetry (RAM/GPU/power/temp) | Opt-in | DGX Spark SSH/NVIDIA adapter or local JSONL |
 | Ring media assignment | **Plan-only** | Rings UI and `/api/media` catalog; no ring media executor yet |
-| Media jobs (H3 / ACE-Step) | Experimental | Hardware- and recipe-specific; legacy host path |
 | LAN sharing + Pi client sync | Opt-in | Advertises a fixed home-LAN key `none` |
-| Gate Genie (agent + Hermes runtime) | **Being restored** | Identity and brain contract are back; embedded runtime and Genie tab are the next slice. See [Genie](docs/genie.md) |
+| SideCar (Pi extension) | Opt-in | Read-only spare-ring reviewer; `whenfree` never queues, `on` uses normal admission |
 
 ## Configuration and private files
 
@@ -242,10 +239,9 @@ Start here:
 
 - [Simplified system overview](docs/simplified-system.md) — what each part does.
 - [Star Gate and spark-ds41f](docs/spark-ds41f.md) — the recipe pairing, credits, ownership boundary and shared development pattern.
-- [Gate Genie](docs/genie.md) — identity, brain ladder, authority, messaging.
 - [Installation and private runtime](docs/installation.md) — config, paths, services.
 - [New backend onboarding](docs/server-setup-guide.md) — add an engine.
-- [OpenAI-compatible workers](docs/openai-endpoints.md) — non-DS4 backends.
+- [OpenAI-compatible workers](docs/openai-endpoints.md) — other backends.
 - [Continuity Door contract](docs/continuity-door.md) — exactly what is held.
 - [Queued handover](docs/queued-handover.md) — when work may move.
 - [Conversation transplants](docs/conversation-transplants.md) — moving the durable home without moving the request.
@@ -258,14 +254,12 @@ Start here:
 - [Ring console](docs/ring-console.md) — the Rings home view: recipe identity, measured last-hour telemetry, mode/watchdog coverage and ACPI thermal evidence.
 - [Ring watchdog policy](docs/ring-watchdog-policy.md) — deterministic recipe/media/dev/paused restart rules and the last-recipe guard.
 - [Ring modes](docs/ring-modes.md) — the plan-only recipe/media/dev/paused transition contract and its guards.
-- [Media jobs](docs/media-jobs.md) — ring-centric media planning, the durable queue, and the legacy host path.
 - [SideCar](docs/sidecar.md) — the opt-in Pi extension that uses a spare ring as a read-only reviewer.
 - [Roadmap](docs/roadmap.md) — direction, not promises.
-- [Screenshots](docs/screenshots.md) — how the demo images are produced.
 
-Platform notes: [Qwen Spark profile](docs/qwen-spark-profile.md),
-[oMLX recovery](docs/omlx-recovery.md), [Docker recovery](docs/docker-recovery.md),
+Platform notes: [Docker recovery](docs/docker-recovery.md),
 [LAN sharing](docs/lan-sharing.md), [Pi integration](docs/pi-integration-plan.md).
+Historical notes are in the [archive](docs/archive/README.md).
 
 ## For AI agents
 

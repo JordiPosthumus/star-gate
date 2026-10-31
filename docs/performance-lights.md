@@ -75,7 +75,7 @@ verification. Use distinct identities for distinct hardware, models, builds,
 kernels or performance settings; update the identity when those change. Serial
 concurrency is the only supported cohort. Missing fields or another concurrency
 leave peer comparison unsupported. Identical full profiles allow matched
-cross-process self-history and peer comparisons; a Spark and an M3 must never
+cross-process self-history and peer comparisons; different engine lanes must never
 be given the same hardware identity.
 
 Only a digest is attached to newly observed prompt-start metric rows. Today's

@@ -74,11 +74,9 @@ of affinity state is evidence, not permission to restore it over newer sessions.
 
 If DS4 already runs correctly there, inspect and validate it without reinstalling.
 Otherwise stage the owner-selected engine, prerequisites, weights and persistent
-service on that machine using the engine's instructions. The
-[Spark profile](recommended-spark-profile.md) contains pinned build/artifact and
-launcher guidance plus known limitations; it is not permission to overwrite a
-working or newer owner-selected profile. Consult the selected revision's upstream
-instructions before using its flags or build commands.
+service on that machine using the engine's instructions. Consult the selected
+revision's upstream instructions before using its flags or build commands; they
+are not permission to overwrite a working or newer owner-selected profile.
 
 Establish SSH authentication and verify the host key using a trusted source.
 Keep the DS4 listener on loopback and access it through SSH. Preserve working
@@ -141,8 +139,8 @@ For a Spark, merge a new entry into the existing private
 This is a map entry, not a replacement configuration. Preserve existing entries
 and enabled/interval settings. If hardware telemetry is not already configured,
 follow [hardware telemetry](hardware-telemetry.md) to enable it. Run doctor after
-edits. Apply telemetry changes to the dashboard only, waiting for any Genie
-review to finish before replacing its process; on the documented macOS services,
+edits. Apply telemetry changes to the dashboard only, waiting for any review to
+finish before replacing its process; on the documented macOS services,
 use `npm run service -- restart dashboard`. On Linux use the existing supervisor.
 Do not restart the core or DS4 to apply observation changes.
 

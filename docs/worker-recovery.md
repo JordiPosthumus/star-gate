@@ -1,15 +1,11 @@
 # Bounded DS4 service recovery
 
-Implemented, **off by default**. Gate Genie can request recovery of an eligible
+Implemented, **off by default**. The operator can request recovery of an eligible
 worker; a deterministic watcher uses the same runner for confirmed fatal faults
 without waiting for an LLM review. The runner, adapter, UI and tests are in this
-repository. No Pi or Hermes installation is required.
+repository. No external agent installation is required.
 
 ## Enrollment: start here
-
-For a same-host, directly launched oMLX installation using `start.py`, see
-[oMLX recovery](omlx-recovery.md). That adapter has a separate verification kind
-and validation status; the historical DS4/launchd behavior below is unchanged.
 
 Giving this task to your local coding agent? Start with
 [Enroll a DS4 server — instructions for your agent](agent-recovery-enrollment.md).
@@ -39,13 +35,8 @@ it never causes the command to be replayed. A hold arriving during verification
 retains the proof and prevents readmission, with a public
 `readmission_blocked_reason`. Agent hand-back can discount only the exact final
 hold being released by its authenticated owner. It cannot bypass a sibling hold
-or a maintenance lock. These checks do not enroll a GLM pair for recovery;
+or a maintenance lock. These checks do not enroll a service for recovery;
 native paired-media restoration and general service recovery remain separate.
-
-The [GLM pair recovery components](glm-pair-recovery.md) provide an exact-container
-transaction and a separate GLM cache verifier. Genie can exercise the verifier
-through `verify_serving` with `check="glm-cache"` on an exactly configured healthy
-pair. That diagnostic does not enroll or execute pair recovery.
 
 **Connecting a server for inference does not enroll it for recovery.** The UI's
 automatic-recovery switch controls already enrolled services; it does not install
@@ -125,7 +116,7 @@ If a new compatible invocation already started after the quarantined failure,
 the runner verifies it without redundantly restarting it. This replacement-only
 readmission applies to fatal faults and repeated operational/stream failures: the
 new exact-profile invocation is the safety boundary, and the deterministic watcher
-can act without waiting for Genie prose. Unchanged failed instances, unknown profiles,
+can act without waiting for an LLM review. Unchanged failed instances, unknown profiles,
 unreachable SSH, unsupported faults and uncertain ownership stay isolated for operator
 review.
 
@@ -164,16 +155,15 @@ requires a separate client-cooperation design.
 
 The dashboard has a **DS4 service recovery** section:
 
-- **Enable/Disable automatic recovery** persists across DSG service restarts.
-  It authorizes both GG requests and the known-fatal watcher. The GG commentary
-  switch is separate; a configured Genie now starts on unless private config
-  explicitly sets `genie.enabled` to `false`.
+- **Enable/Disable automatic recovery** persists across Star Gate service
+  restarts. It authorizes both operator recovery requests and the known-fatal
+  watcher. Automatic recovery starts on only when explicitly configured.
 - **Recover** is available only for a currently eligible worker. Operator recovery
   can be requested with automatic mode off; the same identity/evidence guards apply.
 - **Recheck only** observes an uncertain/failed issued operation and reruns its
   verification. It **never issues another start or restart**.
 - The timeline shows executor receipts: actor channel, worker, action ID, actual
-  state, error and cold/warm counts. GG's prose and “request accepted” are not
+  state, error and cold/warm counts. Prose and “request accepted” are not
   evidence that recovery completed. `actor` names the trusted ingress channel,
   not an authenticated human identity among processes sharing the same OS user.
 
@@ -187,7 +177,7 @@ only a sanitized management-path state and bounded reason class: for example DNS
 host-key, authentication, connection timeout/refusal/reset, route unreachable,
 or a helper-contract failure. `ssh_process_active` proves only that a local SSH
 process exists; `verified` means the DS4 model probe succeeded through that path.
-The dashboard tooltip and Gate Genie briefing use these distinctions without
+The dashboard tooltip and health views use these distinctions without
 publishing aliases, addresses, usernames or raw SSH output. A transport failure
 never becomes engine-fault evidence and never authorizes a service restart.
 
@@ -197,10 +187,10 @@ environment, declared profile file or unit definition requires deliberate
 re-enrollment and a new canary. DSG does not hide that durable gate behind
 `wait_for_admitted_work`, and it never trusts the new fingerprint automatically.
 
-The dashboard health wire does not depend on a successful Genie inference to
+The dashboard health wire does not depend on a successful LLM inference to
 surface this state. A quarantined worker or an enabled worker failing readiness
 produces a deterministic live alert with fleet availability and held-request
-counts; fresh Genie commentary may add context but cannot suppress the alarm.
+counts; fresh commentary may add context but cannot suppress the alarm.
 Intentional operator pauses and scoped agent maintenance holds are not faults.
 
 ### Handing back a worker after maintenance
@@ -220,9 +210,9 @@ There are two deliberately different control paths:
   generation and two cold-to-warm conversations before readmission.
 
 An operator pause, named maintenance lock or another agent hold vetoes both paths.
-Gate Genie cannot erase any of them, and elapsed idle time never turns a reservation into permission. The
+No actor can erase any of them, and elapsed idle time never turns a reservation into permission. The
 full operator `workers.sh resume WORKER_ID` command can deliberately clear an
-operator pause; it is operator authority, not a Genie action. Processes sharing
+operator pause; it is operator authority, not an agent action. Processes sharing
 the same unrestricted OS user are not individually authenticated on that channel,
 so maintenance agents should use scoped holds. The stronger
 [named durable maintenance lock](maintenance-locks.md) also blocks broad Resume,
@@ -236,7 +226,7 @@ and one identical changed profile/instance in at least two inspections separated
 by ten seconds. DSG additionally requires no admitted work and either a service
 invocation started after the quarantine or current fatal accelerator evidence.
 
-The candidate fingerprint is never accepted from Genie, an agent or the browser.
+The candidate fingerprint is never accepted from an agent, a browser or the caller.
 The executor passes the independently inspected fingerprint back only to the
 already enrolled helper, issues no service action for an already replaced
 invocation, and otherwise restarts only that exact service. Model/context, fresh
@@ -262,7 +252,7 @@ automatic actions and cancels a proposal before issuance when possible; an issue
 restart continues reconciliation/verification. Do not assume a sent SSH command
 can be recalled. Other workers continue serving.
 
-The gateway owns execution, so a dashboard/Genie restart does not abandon it.
+The gateway owns execution, so a dashboard or gateway restart does not abandon it.
 Intent and outcomes are atomic/fsynced metadata in the existing private affinity
 store. The remote helper also persists intent before issuing a service action, with
 an idempotency record per action and failed instance/stopped epoch. Lost acknowledgments
@@ -387,7 +377,7 @@ Do this per worker, initially with automatic mode **off**.
 7. Opt in using the UI or `node ds4-gateway/recovery-control.mjs auto on`.
    The model receives only eligible worker/evidence pairs. Its validated JSON
    `recovery_requests` field is the action interface, not arbitrary shell and not
-   an external Pi/Hermes bot. The gateway independently refreshes evidence before
+   an external bot. The gateway independently refreshes evidence before
    executing, so a stale review or forged pair cannot bypass policy.
 
 ## Install on an explicitly enrolled macOS LaunchAgent
@@ -421,7 +411,7 @@ Inspection now distinguishes three bounded diagnostic blocks:
 - `launchd_state_unverified`: other failed or unfamiliar inspection evidence;
   absence is not proven. Unknown state is not reported as `loaded:false`.
 
-These reasons reach Genie and the deterministic quarantine alert. They never
+These reasons reach the operator and the deterministic quarantine alert. They never
 create a recovery offer, bypass a pause or authorize bootstrap. The fixed helper
 uses observed `launchctl` exit codes and checks domain output conservatively;
 Apple does not promise `print` output as a stable API. Changed formats/codes remain
@@ -442,7 +432,7 @@ These are sampled checks, not an atomic lock over an operator's concurrent
 launchctl action; they do not instantly cancel an already-running generation test.
 
 The bounded status reasons are `launchd_native_disabled` and
-`launchd_disable_state_unverified`; Genie and quarantine alerts explain them.
+`launchd_disable_state_unverified`; the dashboard and quarantine alerts explain them.
 Upgrade the **enrolled Mac helper as well as the gateway** before validating this
 capability: older helpers omit the required `native_disabled` evidence and remain
 ineligible. Linux adapters are unaffected. No live helper is installed automatically.
@@ -460,7 +450,7 @@ not a generation-health certificate. The timestamp is
 when that identity was first retained, not a continuously refreshed liveness clock.
 Unchanged polls do not rewrite it; a newly observed identity replaces this single
 snapshot. Existing action journals are untouched. No prompts, output, paths or
-identity digests are added to public status or Genie briefs.
+identity digests are added to public status or dashboard briefs.
 
 The observation survives controller restart and an absent/failed inspection;
 changed enrollment bindings make it unusable. A missing, malformed or failed
@@ -476,7 +466,7 @@ launchd records by exact structured subsystem, PID, boot and time window. It
 distinguishes a caller observation from unknown intent and rejects incomplete
 captures. The updated enrolled helper can also query macOS directly when a job
 is absent; the controller rate-limits these diagnostics and gives bounded results
-to Genie. Neither an archived result nor a direct capture creates a recovery offer.
+to the operator. Neither an archived result nor a direct capture creates a recovery offer.
 
 The [retained-definition agent preflight](macos-retained-definition.md) now checks
 an optional private content pin without rewriting the plist or issuing commands.
@@ -576,7 +566,7 @@ write permission, and an account-owned mode-0600 helper config bounded to 64 KiB
 Use canonical interpreter paths rather than symlinks. Paths with spaces are
 literal arguments: DSG invokes the enrolled interpreter with Python isolated mode
 (`-I`), helper and config, with no shell; action JSON travels only on stdin.
-Genie cannot select any of these paths. Local diagnostics are bounded reason
+No caller can select any of these paths. Local diagnostics are bounded reason
 codes, not subprocess stderr or private paths. Helper results are read through
 pipe closure, including bytes delivered after process exit.
 
@@ -593,7 +583,7 @@ private real-Mac canary is still required before automatic recovery is enabled.
 ## Security and operational limits
 
 The SSH account and gateway OS user are trusted operator principals. The helper
-does not turn an existing broad SSH key into a sandboxed credential; GG never
+does not turn an existing broad SSH key into a sandboxed credential; the executor never
 receives that key or shell access. Stronger deployments may provision a dedicated
 forced-command key. Normal SSH host-key verification is mandatory; first-time host
 trust must be established out of band, not accepted by the recovery code.
@@ -614,7 +604,7 @@ an old whole affinity file over live session changes as a routine rollback.
 
 ## Tests and evidence
 
-`npm test` covers policy, live/static identity drift, forged GG requests, pause races,
+`npm test` covers policy, live/static identity drift, forged recovery requests, pause races,
 cooldown, idempotency, lost acknowledgment, crash-resume without a duplicate start or
 restart, verification failures, real local
 HTTP orchestration and CSRF/no-public-action boundaries. `npm run recovery:test`

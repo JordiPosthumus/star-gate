@@ -117,9 +117,9 @@ request and would corrupt the per-request dataset.
 
 **2026-10-18 — reported cache hits collapsed from >90% to 5.9%.** The DS41F rings
 had run without `--enable-prompt-tokens-details` since 2026-10-08. Traffic moved
-from the GLM quality rings (which reported ~96%) to the DS41F rings at
+from an earlier quality lane (which reported ~96%) to the DS41F rings at
 2026-10-17T16:19Z. Reported hits fell 90.0% (15:00Z) → 1.9% (16:00Z) → 0.0%,
 while the engines reported 96.8% (ring) and 92.2% (ring2). Lane speeds read
-6,875 t/s and 3,233 t/s against 109 t/s on the M3 lane. Fixed by adding the flag
+6,875 t/s and 3,233 t/s against 109 t/s on a slower local lane. Fixed by adding the flag
 to both site configs and restarting ring2, then ring1, after draining. First warm
 ring2 record after the fix: 150,528 cached of 159,903 prompt tokens (94.1%).

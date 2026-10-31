@@ -15,6 +15,12 @@ SideCar is not a mixture-of-agents aggregator. It runs one ephemeral helper with
 a fresh context and a narrow review job. Both rings normally serve the same
 model, so the benefit is independence and focus, not a stronger model.
 
+If the current Pi model already points at the Stargate Door, SideCar reuses that
+provider and runs the helper with the same `provider/model`; no separate API key
+is needed. The helper is still a separate `pi --no-session` process with the
+read-only guard. If no Stargate model is configured in Pi, set
+`SIDECAR_API_KEY` and let SideCar use its own provider and optional ring routes.
+
 ## Capacity contract
 
 SideCar reads the dashboard's `/api/status` snapshot. It uses the same ring

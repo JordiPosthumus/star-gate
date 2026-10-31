@@ -23,9 +23,8 @@ The door and core use separate mode-0600 Unix control sockets. The public
 only bounded status. The dashboard shows whether the door is ready or holding,
 how many unread requests it holds, and how many streams it is proxying. The
 headline `WAITING` total combines core-queued and Door-held requests, with the
-components named when the Door is holding. Requests that have not yet left a Pi,
-Hermes or other client remain outside DSG's observation boundary. Gate Genie
-receives the same sanitized facts.
+components named when the Door is holding. Requests that have not yet left a Pi or other client remain outside DSG's
+observation boundary. The dashboard receives the same sanitized facts.
 
 Discovery shares the existing bounded hold capacity and cancellation cleanup;
 it is forwarded once, unchanged, after release. Health and gateway status reads
@@ -39,15 +38,15 @@ preserves them when requesting worker metadata. Alternate paths and methods
 remain outside the allowlist. This closes a mismatch where the Door successfully
 held a query-bearing discovery request but the core subsequently returned 404.
 
-The opt-in Hermes acceptance test in `npm run continuity:test` needs
-`DSG_TEST_HERMES_SOURCE` and `DSG_TEST_HERMES_PYTHON` pointing to an installed
-runtime. It uses an isolated identity and scripted local model/tool endpoints.
-An existing streaming response finishes while the real Door holds another
-conversation, model discovery and the first conversation's tool continuation.
-The actual restart coordinator replaces a disposable gateway child process;
-both chats must complete with one tool execution and three model requests.
-This tests Hermes/core continuity, not a real model's output or platform service
-manager migration. It never reads personal configuration or restarts the fleet.
+The opt-in client acceptance test in `npm run continuity:test` is skipped when
+its private client fixture is not configured. It uses an isolated identity and
+scripted local model/tool endpoints. An existing streaming response finishes
+while the real Door holds another conversation, model discovery and the first
+conversation's tool continuation. The actual restart coordinator replaces a
+disposable gateway child process; both chats must complete with one tool
+execution and three model requests. This tests client/core continuity, not a real
+model's output or platform service manager migration. It never reads personal
+configuration or restarts the fleet.
 
 The Door's `failed` count describes proxy transport failures, not every non-200
 model response. Client cancellation must settle before socket destruction so it
@@ -61,7 +60,7 @@ Each new receipt contains a Door-generated `failure_id`, sequence, timestamp,
 fixed request class, before/after-response-
 headers phase, and hold state at failure. No paths, queries, request bodies,
 credentials or backend error text are retained in these receipts. The dashboard
-and Genie receive a bounded, allowlisted projection; older missing evidence is
+and dashboard receive a bounded, allowlisted projection; older missing evidence is
 unknown, not zero failures. This evidence resets when the Door restarts.
 The generated ID links a particular proxy failure to a pre-header error response:
 it matches `X-Request-Id` and `error.continuity.request_id` when such a response
@@ -105,7 +104,7 @@ than leaving readiness pending forever. `health_timeout_ms` (default 1,500 ms)
 bounds the whole small health probe, including a dripping/incomplete response,
 not just socket inactivity. Overlapping checks count one result, not multiple
 failures. Shutdown cancels pending probes without recording another failure.
-This deadline is **not an inference, queue or Genie timeout** and does not cancel
+This deadline is **not an inference, queue or reviewer timeout** and does not cancel
 or replay model requests.
 
 Door code changes are separate from core changes: a core-only cutover does not

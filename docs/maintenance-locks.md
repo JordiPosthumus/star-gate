@@ -11,7 +11,7 @@ It is stronger and more explanatory than an anonymous Pause.
   is allowed to finish; DS4, model settings and caches are not stopped or edited.
 - The lock is saved atomically with the effective paused state and survives DSG
   restarts. A broad operator Resume, an agent hold release, automatic recovery,
-  verified profile hand-back and Gate Genie cannot override it.
+  verified profile hand-back and no dashboard action can override it.
 - A review time is a reminder, not an expiry. An overdue lock becomes a visible
   warning in the health wire but remains a hard veto. Silence, healthy telemetry,
   idle hardware or a newly patched process never proves external work is done.

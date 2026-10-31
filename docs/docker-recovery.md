@@ -7,7 +7,8 @@ or paused containers remain stopped or paused.
 
 For a running failed instance, Star Gate requires current fatal CUDA evidence,
 the enrolled container and configuration, no admitted work, and the existing
-recovery permission. Genie and the deterministic watcher use the same runner.
+recovery permission. Operator requests and the deterministic watcher use the
+same runner.
 One restart is recorded before it is issued; an uncertain acknowledgement is
 observed, never replayed. Existing maintenance and operator pauses still apply.
 
@@ -29,7 +30,8 @@ exclusively enrolled for recovery. Do not infer restart permission from a saved
 configuration record or an inspection alone. Reconcile enrollment when an
 approved server change replaces the container.
 
-For Qwen/vLLM, explicitly select `verification: "qwen_vllm"`. It checks the
+For vLLM-family workers, explicitly select `verification: "qwen_vllm"` (the
+legacy adapter name). It checks the
 advertised model/context and two cold-to-warm conversations with thinking enabled,
 retaining the actual assistant messages. The evidence distinguishes substantial
 hybrid-cache prefix reuse from DS4's near-complete reuse test. It does not change

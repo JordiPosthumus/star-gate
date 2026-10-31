@@ -1,7 +1,7 @@
 # Reasoning-loop detector — concrete design
 
 Status: design, not implemented. Scope: the streaming path of the DS4 gateway.
-Author: Gate Genie. Date: 2026-10-09.
+Author: Star Gate. Date: 2026-10-09.
 
 ## Problem, restated against the code
 

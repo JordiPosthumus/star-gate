@@ -132,4 +132,4 @@ reviewable:
 - [Ring console](ring-console.md)
 - [Hardware telemetry](hardware-telemetry.md)
 - [Conversation transplants](conversation-transplants.md)
-- [Media jobs](media-jobs.md)
+- [Ring modes](ring-modes.md)

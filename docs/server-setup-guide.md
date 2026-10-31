@@ -113,7 +113,7 @@ that fails this contract.
 - **vLLM:** inspect both early renderer validation and the later generation
   budget resolver, followed by final sampling and beam-search conversion. A
   correct `get_max_tokens()` result alone is insufficient if an early renderer
-  or a later custom Qwen validator rejects the request. Every validator must
+  or a later model-specific validator rejects the request. Every validator must
   accept the resolved remaining-space allowance. Keep valid input intact through text
   checks, tokenizer encoding and token checks; retain output limits across
   `with_kwargs` and multimodal processing. Preserve explicitly requested
@@ -124,7 +124,7 @@ that fails this contract.
   patches, and include the correction in the normal image/launcher so container
   recreation does not lose it.
 - **oMLX:** inspect the installed resolver and its callers. For installations
-  with a Qwen-specific output-budget validator, replace oversized-output
+  with a model-specific output-budget validator, replace oversized-output
   rejection with remaining-space calculation while retaining invalid-value and
   full-prompt errors. Text and vision requests must use the exact prepared
   inputs that generation consumes; avoid counting images as text or processing

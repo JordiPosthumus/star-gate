@@ -76,8 +76,7 @@ Content-Type: application/json
 
 The planner returns a plan with `operation_id`, `from`, `to`, `guards`,
 `blocked_by`, `phases` and `read_only: true`. The current read-only preview is
-`GET /api/rings/{ring_id}/media-plan?engine={ace-step|h3}`; see
-[Media jobs](media-jobs.md#ring-media). An executor would add a durable
+`GET /api/rings/{ring_id}/media-plan?engine={ace-step|h3}`. An executor would add a durable
 receipt and move through the same phases: `draining` → `stopping_*` →
 `starting_*` → `verifying` → `ready`, or a terminal `failed` with the observed
 reason. A failed transition must not be replayed automatically; it needs an

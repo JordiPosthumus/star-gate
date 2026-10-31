@@ -23,7 +23,7 @@ node --test ds4-gateway/routing-estimates.test.mjs ds4-gateway/routing-plan.test
 
 Every time is seconds from the same snapshot instant. A worker has an explicit `capacity`, current `running` requests with estimated `remainingSeconds`, and a `queue`. No missing capacity defaults to one or four. Running requests may carry a conversation `key`. Cross-worker running conversations can be represented by `sessionReadySeconds`. Unknown remaining work produces unavailable timing, not a free slot.
 
-Queued jobs retain their original `id`, `sequence`, `priority`, `geniePriority` and conversation `key`. The calculation uses existing priority ranking and preserves same-session order. A blocked conversation does not prevent independent work on a free slot. Cancelled queued jobs and the candidate's own old booking are excluded. Slots use the agreed earliest-eligible booking arithmetic. Service rates use already-running or forecast-booked work overlapping the candidate's start plus the candidate itself; later hypothetical arrivals do not retrospectively slow earlier bookings.
+Queued jobs retain their original `id`, `sequence`, `priority` and conversation `key`. The calculation uses existing priority ranking and preserves same-session order. A blocked conversation does not prevent independent work on a free slot. Cancelled queued jobs and the candidate's own old booking are excluded. Slots use the agreed earliest-eligible booking arithmetic. Service rates use already-running or forecast-booked work overlapping the candidate's start plus the candidate itself; later hypothetical arrivals do not retrospectively slow earlier bookings.
 
 The caller supplies eligibility for each request and worker through a synchronous, read-only `eligibility(job, worker)` function returning `{eligible, reason}`. Alternatively, a single-request snapshot may carry explicit worker eligibility. This must include existing compatibility, ownership, ordering, maintenance and capability protections. The offline batch helper evaluates the callback again for each arrival. It is not a replacement for the gateway's durable ownership commit or cancellation handling.
 
@@ -31,7 +31,7 @@ Conversation-turn reservations are normalized by slot identity, use count, conve
 
 ## Measurements and small internal defaults
 
-The shared output fit uses the latest 256 request outcomes, with at least five positive natural-completion lengths. Maximum-likelihood mean and population variance of log length give the two parameters. Tool-call stops and Genie traffic are included. The input `outputTokens` is already reasoning-inclusive: subcounts must not be added again. Limit stops, cancelled/failed requests, missing usage and zero lengths are excluded from the fit. Their original records belong to the caller's history and are not altered. Excluding censored results is a starting approximation that can bias the fit shorter.
+The shared output fit uses the latest 256 request outcomes, with at least five positive natural-completion lengths. Maximum-likelihood mean and population variance of log length give the two parameters. Tool-call stops and operator traffic are included. The input `outputTokens` is already reasoning-inclusive: subcounts must not be added again. Limit stops, cancelled/failed requests, missing usage and zero lengths are excluded from the fit. Their original records belong to the caller's history and are not altered. Excluding censored results is a starting approximation that can bias the fit shorter.
 
 New requests and running requests use the same fit. The output ceiling is applied inside the expectation:
 
@@ -55,7 +55,7 @@ A running request is timed from, in order of preference: its own fresh engine ac
 
 #### Engines that name their own requests
 
-A vLLM-family engine publishes its per-request rows under the gateway's own request id, so a row and a request can be correlated exactly. **oMLX — the M3 lane — names every request itself**, and those ids have nothing to do with the gateway's. An id-keyed sampler therefore discarded every row that lane produced: its real measurements were displayed on the dashboard and thrown away before they reached the estimator, so the lane contributed no speed and could not be timed while busy — precisely when placement is being decided.
+A vLLM-family engine publishes its per-request rows under the gateway's own request id, so a row and a request can be correlated exactly. **Some engines name every request themselves**, and those ids have nothing to do with the gateway's. An id-keyed sampler therefore discarded every row that lane produced: its real measurements were displayed on the dashboard and thrown away before they reached the estimator, so the lane contributed no speed and could not be timed while busy — precisely when placement is being decided.
 
 Such a lane is now a first-class source on its own terms:
 
@@ -73,7 +73,7 @@ Both only affect comparison; neither changes admissions or moves a dispatched re
 
 The result retains compared times, components, evidence labels, margin and reason. Unknown home timing stays on that eligible home. If no candidate has timing, a new request preserves the supplied incumbent order. An ineligible home permits eligibility recovery without claiming a measured speed saving. Dispatched and cancelled requests cannot move.
 
-Arrival, queued-body completion, waiting ticks and pre-dispatch checks use one synchronous compare-and-commit path. It rechecks current eligibility and reservations, saves durable ownership, then transfers the existing booking, socket, body and deadline. There is no network await in that transaction. Later arrivals see the booking immediately. Active automatic and Genie/operator handovers revalidate this same decision; the old wait-threshold rule cannot bypass it. Already dispatched streams stay where they are.
+Arrival, queued-body completion, waiting ticks and pre-dispatch checks use one synchronous compare-and-commit path. It rechecks current eligibility and reservations, saves durable ownership, then transfers the existing booking, socket, body and deadline. There is no network await in that transaction. Later arrivals see the booking immediately. Active automatic and operator handovers revalidate this same decision; the old wait-threshold rule cannot bypass it. Already dispatched streams stay where they are.
 
 Failed ownership persistence restores the previous saved state before continuing at the old worker. This includes an injected failure after rename. If that restoration also fails, the gateway enters drain mode and blocks the affected job from dispatch until state is recovered. Existing running streams continue. Cancellation and completion retain the original release path.
 

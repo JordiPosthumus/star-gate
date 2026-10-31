@@ -20,7 +20,7 @@ that a direct client has never used a similar prompt or that caches are portable
 An established session gets a conservative **five-minute first-refusal window**
 at its warm home. After that measured queue wait, the gateway core may move the
 same still-undispatched queue head to a completely idle compatible server. This
-fallback is core-owned: a stopped dashboard or unavailable Genie cannot leave an
+fallback is core-owned: a stopped dashboard cannot leave an
 obviously free server unused forever. It moves at most one request into a free
 slot, chooses the oldest eligible head, persists the new home first and applies
 the same session-overlap and at-most-once checks below. Cache locality is honestly
@@ -33,14 +33,14 @@ reports the effective value and current policy reason.
 
 For an affinity-bound session, DSG may expose a short-lived offer under **Manage
 DS4 servers → Safe queued handovers**. The operator may confirm the exact request,
-source, destination and evidence digest. After a configured wait threshold, Gate
-Genie may instead request one exact offer from his current bounded briefing. DSG
+source, destination and evidence digest. After a configured wait threshold, the
+operator may instead request one exact offer from the current bounded briefing. DSG
 then revalidates every condition; model prose never becomes a routing command.
 The destination's cache locality is unknown, so this can trade cold prefill for a
-shorter queue. Before the core's conservative escape threshold, Genie can make
+shorter queue. Before the core's conservative escape threshold, the operator can make
 that trade only through the exact evidence-bound offer. This is distinct from the
 planned learned wait-versus-cache-acquisition policy: no experimental estimate
-silently shortens the fixed window, and Genie does not gain general migration
+silently shortens the fixed window, and the operator does not gain general migration
 authority.
 
 Offers disappear as soon as their evidence changes. Same-session work anywhere
@@ -51,10 +51,10 @@ in the gateway blocks an offer. No active request is eligible.
 The local status and control surfaces expose bounded `diagnostics` for each live
 queue head. They report the exact safety or policy reason that currently prevents
 a handover, such as `same_session_active`, `no_idle_destination`,
-`durable_home_mismatch`, `automatic_wait_threshold`, or `genie_wait_threshold`.
+`durable_home_mismatch`, `automatic_wait_threshold`, or `operator_wait_threshold`.
 The record contains worker IDs, a request ID, affinity
 class, waiting age and reason codes; it never contains the raw session key or
-request body. Gate Genie receives the same sanitized evidence.
+request body. The dashboard receives the same sanitized evidence.
 
 Diagnostics explain the current decision; they do not authorize a move and are
 not a durable receipt. A status refresh can legitimately produce a different

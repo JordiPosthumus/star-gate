@@ -6,11 +6,11 @@ It does not change endpoints or the server's model, kernel, MTP or concurrency.
 The gateway status includes the loaded profiles; model metadata publishes input,
 reasoning and output capabilities.
 
-The current Qwen Spark profile uses context/output ceilings of 262144, text and
-image input, and reasoning support. Its `defaults` contains temperature 1,
-top_p 0.95, top_k 20, min_p 0, presence_penalty 0, repetition_penalty 1, and
-`chat_template_kwargs` with enable_thinking true, preserve_thinking true and
-reasoning_effort xhigh.
+A profile can declare context and output ceilings, supported input modalities,
+reasoning support and a set of sampling defaults. The values must describe the
+reviewed server configuration; the profile does not change the server's model,
+kernel, MTP or concurrency. Use the recipe's promoted values when the worker is
+part of a `spark-ds41f` ring.
 
 For unencoded `/v1/chat/completions` JSON requests, DSG fills omitted sampling
 and thinking fields. Explicit values, including zero, false and null, survive.

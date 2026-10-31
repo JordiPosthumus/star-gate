@@ -4,7 +4,7 @@ Agents can inspect the fleet and temporarily drain **named workers** through a
 small versioned API. They use DSG's existing private Unix control socket and
 serialized executor—not SSH commands, a new daemon, or a second scheduler.
 The supplied `agents.sh` client works with any agent capable of running a command.
-No Pi, Hermes, MCP server, or agent framework is required.
+No Pi, MCP server, or agent framework is required.
 
 The code is available in this release. An existing deployment must load the new
 gateway and dashboard code before using it; a Git update alone does not activate
@@ -134,7 +134,7 @@ In **Manage DS4 servers**, the dashboard names each holding agent, shows its
 reason and any operator pause, and disables ordinary Enable/Remove while holds
 exist. **Keep paused** adds an operator pause that survives all agent releases.
 Reasons are untrusted text, rendered as text, and should contain only a brief
-operational explanation—not private prompts or secrets. Genie sees ownership
+operational explanation—not private prompts or secrets. The dashboard sees ownership
 IDs, not these free-text reasons, and must not treat reservations as failures.
 Named maintenance locks compose with agent holds; releasing one cannot clear the
 other.
@@ -154,7 +154,7 @@ service names, arbitrary settings or extra authority fields are accepted.
 | `POST /agent/v1/receipt` | `request_id` | Exact committed receipt owned by this grant |
 
 `request_id` is a UUID. `reason` is a nonempty string, at most 256 characters,
-without control characters. Mutation requests share the operator/Genie executor
+without control characters. Mutation requests share the operator executor
 queue. Authentication is rechecked after waiting for it. An agent token sent to
 an operator route is rejected; it cannot grant credentials or request recovery.
 Body budget is 4 KiB; the supplied client has a 30-second deadline, a 1 MiB
@@ -204,13 +204,13 @@ Budgets are 128 lifetime grant IDs, 1,024 active holds and 10,000 retained mutat
 receipts. Reaching a budget requires operator review; no silent eviction of holds
 or idempotency history. Archival/rotation automation is not implemented.
 
-## Relationship to Gate Genie and other agents
+## Relationship to other agents
 
-The **executor and worker state are shared; authority is not universal**. Genie
-continues using its existing guarded recovery and queued-handover offers. External agents
-receive the small grant above; this change does not grant them service restarts,
-model-setting changes or control over other agents. Genie does not automatically
-receive drain/resume powers. A future MCP wrapper can call this same client/API;
+The **executor and worker state are shared; authority is not universal**. The
+dashboard continues to use its guarded recovery and queued-handover offers.
+External agents receive the small grant above; this change does not grant them
+service restarts, model-setting changes or control over other agents. The
+dashboard does not automatically receive drain/resume powers. A future MCP wrapper can call this same client/API;
 it should not grow a parallel execution path. Remote agents currently need an
 operator-approved command environment on the DSG host; there is no LAN admin API.
 

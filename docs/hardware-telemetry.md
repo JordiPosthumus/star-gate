@@ -77,8 +77,8 @@ configured power limit or TDP as if it were a measured draw.
 
 ### Built-in unprivileged Mac adapter
 
-For a DS4 worker running on the **same Mac as the dashboard**, explicitly enroll
-`"m3-studio": { "adapter": "macos-local" }` in the workers map. It reads host
+For a model server running on the **same Mac as the dashboard**, explicitly enroll
+`"worker-a": { "adapter": "macos-local" }` in the workers map. It reads host
 occupied RAM (`total memory − free memory`, including reclaimable caches) and
 the single AGX driver's reported device-utilization percentage. RAM occupancy is
 not memory pressure, and GPU activity is not request attribution. Missing or
@@ -106,9 +106,9 @@ DSG can tail an already-existing local JSONL file:
   "enabled": true,
   "interval_ms": 10000,
   "workers": {
-    "m3-studio": {
+    "worker-a": {
       "adapter": "jsonl-file",
-      "path": "./runtime/hardware/m3-studio.jsonl"
+      "path": "./runtime/hardware/worker-a.jsonl"
     }
   }
 }
@@ -131,7 +131,7 @@ DSG does not ship or silently launch a privileged macOS power collector. A
 producer is a separate, deliberate operator enrollment. The file must be a
 readable regular file, not a symlink. Reads, partial lines, sample history and
 field ranges are bounded. Unknown keys and raw text are discarded; the file path
-and source rows never enter status, diagnostics, the Genie briefing or saved
+and source rows never enter status, diagnostics, the dashboard briefing or saved
 metrics.
 
 ## ACPI thermal zones

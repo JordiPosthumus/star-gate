@@ -99,10 +99,10 @@ The calibration preflight and speculative cache comparator have been removed.
 Ordinary request observations and cache telemetry remain available. No synthetic
 request, cache transfer or model-server change is implied by telemetry.
 
-## Genie boundary
+## Operator boundary
 
-GG may interpret DS4-specific evidence and use explicitly enrolled, tested DSG
-controls. It must not edit DS4, inject flags, alter model/cache settings or invent
+The operator may interpret DS4-specific evidence and use explicitly enrolled,
+tested Star Gate controls. It must not edit DS4, inject flags, alter model/cache settings or invent
 shell commands. Existing opt-in recovery remains a separate capability: restart
 only the enrolled service, with its existing settings and independent checks.
 Restart loses hot RAM state and is not a calibration technique. Parser failure,

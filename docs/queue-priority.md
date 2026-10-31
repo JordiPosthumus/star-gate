@@ -8,7 +8,7 @@ Star Gate accepts three explicit classes for model requests:
 | Normal | Default when no priority is supplied. Ahead of idle-only work. |
 | Idle only | Runs when no higher-priority eligible request is ahead of it on that worker. Once running, it finishes normally. |
 
-In **Gate Genie → Current Jobs**, choose a priority beside a waiting request. Running
+In **Current Jobs**, choose a priority beside a waiting request. Running
 requests show their priority without an edit control. Controls must be enabled
 for the installation. A request that starts, finishes or changes priority after
 the page was read rejects a stale edit; refresh shows the current state.
@@ -27,7 +27,7 @@ preference. A retry submitted as a new request uses its supplied header again.
   if the later request is high priority. Use stable conversation IDs for dependent
   turns and distinct IDs for independent work.
 - Within a class, existing conversation-turn allowances and FIFO ordering apply.
-  A flexible Genie request retains its original arrival order while waiting for
+  A flexible request retains its original arrival order while waiting for
   a compatible free slot; newer requests at the same priority do not reset it to
   the back. Existing conversation reservations still apply.
   A higher-priority eligible request can displace a lower-priority turn reservation.
@@ -36,8 +36,7 @@ preference. A retry submitted as a new request uses its supplied header again.
   copy a cache or make unavailable capacity available.
 - Waiting priority edits preserve the request body, queue deadline, original
   arrival time and conversation sequence. They do not grant an extra waiting period.
-- Genie uses the same explicit classes. Its existing owner-question interruption
-  of its own scheduled assessment remains a separate, unchanged behavior.
+- Operator requests use the same explicit classes.
 - An uninterrupted stream of higher-priority work can delay lower-priority work.
   There is no hidden automatic promotion or content classifier.
 
