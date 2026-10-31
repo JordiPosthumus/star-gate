@@ -73,8 +73,11 @@ edits the project or starts a turn.
 
 The TUI renders a compact preview by default — count, ring, summary and up to
 three finding titles. Expanding the message shows the evidence, why and check.
-The preview is display-only: in `assist` mode the model still receives the full
-note. Use `observe` to keep it out of model context.
+
+`assist` sends the model a compact note: summary, the first
+`SIDECAR_NOTE_MAX_FINDINGS` findings (extra blockers are kept) and their
+evidence. The full why/check text remains in the saved review and in
+`/sidecar last`. Use `observe` to keep the note out of model context entirely.
 
 Bare `/sidecar` opens a menu with the current values and defaults: mode, capacity
 level, delivery, extra instructions, threshold, sustain, cooldown, hourly cap,

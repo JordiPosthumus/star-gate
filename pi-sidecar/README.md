@@ -91,6 +91,7 @@ Useful optional settings:
 | `SIDECAR_SUSTAIN_MS` | `60000` | How long a ring must stay spare before whenfree uses it. |
 | `SIDECAR_COOLDOWN_MS` | `300000` | Minimum time between background reviews. |
 | `SIDECAR_MAX_REVIEWS_PER_HOUR` | `6` | Hard background review limit. |
+| `SIDECAR_NOTE_MAX_FINDINGS` | `2` | Findings in the model-facing note; extra blockers are still included. |
 | `SIDECAR_HELPER_TIMEOUT_MS` | `180000` | Kill a stuck helper. |
 | `SIDECAR_MODEL_CONTEXT` | `524288` | Context advertised to Pi for the helper model. |
 | `SIDECAR_MODEL_MAX_TOKENS` | `32768` | Helper output ceiling. |
@@ -186,9 +187,13 @@ session entry with a renderer and no model context.
 
 The TUI shows a compact preview by default: the finding count, ring, summary and
 up to three finding titles. Expand the message to read the evidence, why it
-matters and the check. The full note still reaches the model in `assist` mode;
-the preview is display-only. Use `observe` if you want the note kept out of model
-context entirely.
+matters and the check.
+
+`assist` sends the model a compact note: summary, up to
+`SIDECAR_NOTE_MAX_FINDINGS` findings (extra blockers are kept) and their
+evidence. The full why/check text stays in the saved review and in
+`/sidecar last`, so the audit trail is not lost. Use `observe` if you want the
+note kept out of model context entirely.
 
 ## Extra instructions
 

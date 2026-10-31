@@ -105,6 +105,8 @@ test('assist delivery sends a visible custom message without starting a turn', a
   assert.equal(pi.messages[0].message.customType, 'sidecar-note');
   assert.equal(pi.messages[0].options.triggerTurn, false);
   assert.match(pi.messages[0].message.content, /Frame mismatch/);
+  assert.doesNotMatch(pi.messages[0].message.content, /Why it matters|world vs local/);
+  assert.match(pi.messages[0].message.details.full_note, /Why it matters|world vs local/);
   assert.equal(pi.messages[0].message.details.pinned, true);
 });
 
@@ -131,6 +133,7 @@ test('observe delivery stores a durable entry instead of model context', async t
   assert.equal(pi.messages.length, 0);
   assert.equal(pi.entries.filter(entry => entry.customType === 'sidecar-note').length, 1);
   assert.match(pi.entries.find(entry => entry.customType === 'sidecar-note').data.text, /Frame mismatch/);
+  assert.match(pi.entries.find(entry => entry.customType === 'sidecar-note').data.text, /Why it matters|world vs local/);
 });
 
 test('whenfree stays asleep when the only ring has queued work or no spare slot', async t => {

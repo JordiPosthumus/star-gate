@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReviewBrief, extractMessages, findingFingerprint, filterNewFindings, formatNote, notePreview, parseReview, recentActions } from '../lib/review.mjs';
+import { buildReviewBrief, extractMessages, findingFingerprint, filterNewFindings, formatCompactNote, formatNote, formatReviewSummary, notePreview, parseReview, recentActions } from '../lib/review.mjs';
 
 const entries = [
   { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Fix the coordinate conversion in the camera.' }] } },
@@ -72,4 +72,22 @@ test('note preview is compact and reads the structured finding titles', () => {
   assert.equal(preview.elapsedMs, 175_000);
   assert.match(note, /Why it matters/);
   assert.match(note, /Evidence/);
+});
+
+test('compact delivery keeps evidence and drops why/check from model context', () => {
+  const review = parseReview({ summary: 'Three issues', findings: [
+    { severity: 'note', title: 'Low note', evidence: 'README.md:2', why: 'low why', check: 'low check' },
+    { severity: 'warning', title: 'Middle warning', evidence: 'src/a.js:10', why: 'middle why', check: 'middle check' },
+    { severity: 'blocker', title: 'Top blocker', evidence: 'src/b.js:20', why: 'top why', check: 'top check' },
+  ] });
+  const note = formatCompactNote(review, { ring: 'Ring 1', maxFindings: 2, elapsedMs: 10_000 });
+  assert.match(note, /Top blocker/);
+  assert.match(note, /Middle warning/);
+  assert.doesNotMatch(note, /Low note/);
+  assert.doesNotMatch(note, /middle why/);
+  assert.match(note, /Evidence: src\/a\.js:10/);
+  assert.match(note, /1 more finding in \/sidecar last/);
+  const summary = formatReviewSummary(review);
+  assert.match(summary, /Why: top why/);
+  assert.match(summary, /Check: top check/);
 });

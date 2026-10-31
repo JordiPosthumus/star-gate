@@ -8,7 +8,8 @@ import { notePreview } from '../lib/review.mjs';
 function noteComponent(text, theme, expanded = false, details = {}) {
   const box = new Box(1, 1, value => theme.bg('customMessageBg', value));
   if (expanded) {
-    box.addChild(new Text(`${theme.fg('accent', '[SideCar]')} ${text}`, 0, 0));
+    const full = typeof details.full_note === 'string' ? details.full_note : text;
+    box.addChild(new Text(`${theme.fg('accent', '[SideCar]')} ${full}`, 0, 0));
     return box;
   }
   const preview = notePreview(text, details);

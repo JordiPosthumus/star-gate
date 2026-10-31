@@ -20,6 +20,7 @@ export const SIDECAR_DEFAULTS = Object.freeze({
   max_brief_chars: 40_000,
   max_note_chars: 2_400,
   max_findings: 3,
+  note_max_findings: 2,
   model_context: 524_288,
   model_max_tokens: 32_768,
   helper_thinking: 'low',
@@ -93,6 +94,7 @@ export function parseSidecarConfig(env = process.env, { home = os.homedir() } = 
     max_brief_chars: integer(env.SIDECAR_MAX_BRIEF_CHARS, SIDECAR_DEFAULTS.max_brief_chars, 4_000, 200_000, 'SIDECAR_MAX_BRIEF_CHARS', errors),
     max_note_chars: integer(env.SIDECAR_MAX_NOTE_CHARS, SIDECAR_DEFAULTS.max_note_chars, 400, 20_000, 'SIDECAR_MAX_NOTE_CHARS', errors),
     max_findings: integer(env.SIDECAR_MAX_FINDINGS, SIDECAR_DEFAULTS.max_findings, 1, 5, 'SIDECAR_MAX_FINDINGS', errors),
+    note_max_findings: integer(env.SIDECAR_NOTE_MAX_FINDINGS, SIDECAR_DEFAULTS.note_max_findings, 1, 5, 'SIDECAR_NOTE_MAX_FINDINGS', errors),
     model_context: integer(env.SIDECAR_MODEL_CONTEXT, SIDECAR_DEFAULTS.model_context, 1_024, 8_388_608, 'SIDECAR_MODEL_CONTEXT', errors),
     model_max_tokens: integer(env.SIDECAR_MODEL_MAX_TOKENS, SIDECAR_DEFAULTS.model_max_tokens, 256, 262_144, 'SIDECAR_MODEL_MAX_TOKENS', errors),
     helper_thinking: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(env.SIDECAR_HELPER_THINKING)

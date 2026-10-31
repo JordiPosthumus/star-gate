@@ -235,6 +235,41 @@ export function formatNote(review, {
   return cap(lines.join('\n\n'), maxChars);
 }
 
+const NOTE_SEVERITY = {blocker: 0, warning: 1, note: 2};
+
+/**
+ * The model-facing note. It keeps the summary, the finding titles and the
+ * concrete evidence, but leaves the longer why/check text in the saved review
+ * and in /sidecar last. Extra blockers are never dropped by the budget.
+ */
+export function formatCompactNote(review, {
+  ring = 'unknown ring',
+  model = null,
+  pinned = false,
+  elapsedMs = null,
+  maxFindings = 2,
+  now = Date.now(),
+  maxChars = 1_200,
+} = {}) {
+  const findings = Array.isArray(review?.findings) ? review.findings : [];
+  const ordered = findings.map((finding, index) => ({finding, index}))
+    .sort((a, b) => (NOTE_SEVERITY[a.finding.severity] ?? 3) - (NOTE_SEVERITY[b.finding.severity] ?? 3) || a.index - b.index);
+  const limit = Math.max(1, Math.min(5, Number.isSafeInteger(maxFindings) ? maxFindings : 2));
+  const selected = ordered.slice(0, limit);
+  for (const item of ordered.slice(limit)) if (item.finding.severity === 'blocker') selected.push(item);
+  const lines = ['### SideCar review', review?.summary || 'Evidence-backed review notes.'];
+  for (const {finding} of selected) {
+    const label = finding.severity === 'blocker' ? 'Blocker' : finding.severity === 'warning' ? 'Warning' : 'Note';
+    lines.push(`**${label} — ${finding.title}**`);
+    lines.push(`Evidence: ${finding.evidence}`);
+  }
+  const omitted = findings.length - selected.length;
+  if (omitted > 0) lines.push(`_${omitted} more finding${omitted === 1 ? '' : 's'} in /sidecar last._`);
+  const seconds = Number.isFinite(elapsedMs) ? ` · ${Math.max(0, Math.round(elapsedMs / 1000))}s` : '';
+  lines.push(`_${ring}${model ? ` · ${model}` : ''}${pinned ? ' · ring-pinned' : ' · unpinned'}${seconds} · advisory only; SideCar never edits._`);
+  return cap(lines.join('\n\n'), maxChars);
+}
+
 /** Compact, display-only view of a delivered note. The model still receives the full text. */
 export function notePreview(text, meta = {}) {
   const raw = String(text ?? '');
@@ -275,7 +310,7 @@ export function notePreview(text, meta = {}) {
   };
 }
 
-export function formatReviewSummary(review, meta = {}, { maxChars = 2_000 } = {}) {
+export function formatReviewSummary(review, meta = {}, { maxChars = 4_000 } = {}) {
   const lines = ['SideCar last review'];
   if (meta.created_at) lines.push(`When: ${new Date(meta.created_at).toISOString()}`);
   if (meta.ring) lines.push(`Ring: ${meta.ring}${meta.pinned ? ' (pinned)' : ' (unpinned)'}`);
@@ -285,6 +320,8 @@ export function formatReviewSummary(review, meta = {}, { maxChars = 2_000 } = {}
   for (const finding of review?.findings ?? []) {
     const label = finding.severity === 'blocker' ? 'Blocker' : finding.severity === 'warning' ? 'Warning' : 'Note';
     lines.push(`- ${label}: ${finding.title} — ${finding.evidence}`);
+    if (finding.why) lines.push(`  Why: ${cap(finding.why, 700)}`);
+    if (finding.check) lines.push(`  Check: ${cap(finding.check, 700)}`);
   }
   if (!review?.findings?.length) lines.push('No evidence-backed findings.');
   return cap(lines.join('\n'), maxChars);

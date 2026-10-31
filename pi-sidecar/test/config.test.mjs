@@ -12,6 +12,7 @@ test('SideCar config defaults to the local Door and a private home sandbox', () 
   assert.equal(config.sandbox, path.join('/tmp/example-home', 'SideCar'));
   assert.equal(config.capacity_scope, 'ring');
   assert.equal(config.min_free_slots, 2);
+  assert.equal(config.note_max_findings, 2);
 });
 
 test('SideCar config reads explicit capacity and route settings', () => {
@@ -22,6 +23,7 @@ test('SideCar config reads explicit capacity and route settings', () => {
     SIDECAR_MODEL: 'deepseek-v4.1-flash',
     SIDECAR_CAPACITY_SCOPE: 'slot',
     SIDECAR_MIN_FREE_SLOTS: '3',
+    SIDECAR_NOTE_MAX_FINDINGS: '1',
     SIDECAR_SUSTAIN_MS: '0',
     SIDECAR_RING_ROUTES: '{"ds41f-ring2":"sidecar-ring2"}',
     SIDECAR_SANDBOX: '/tmp/sidecar-test',
@@ -31,6 +33,7 @@ test('SideCar config reads explicit capacity and route settings', () => {
   assert.equal(config.stargate_url, 'http://127.0.0.1:30000/v1');
   assert.equal(config.capacity_scope, 'slot');
   assert.equal(config.min_free_slots, 3);
+  assert.equal(config.note_max_findings, 1);
   assert.equal(config.sustain_ms, 0);
   assert.deepEqual(config.ring_routes, { 'ds41f-ring2': 'sidecar-ring2' });
   assert.equal(config.sandbox, '/tmp/sidecar-test');
@@ -46,6 +49,7 @@ test('SideCar config reports malformed values instead of silently clamping', () 
   assert.equal(ok, false);
   assert.equal(config.capacity_scope, 'ring');
   assert.equal(config.min_free_slots, 2);
+  assert.equal(config.note_max_findings, 2);
   assert.deepEqual(config.ring_routes, {});
   assert.match(errors.join('\n'), /SIDECAR_MIN_FREE_SLOTS/);
   assert.match(errors.join('\n'), /SIDECAR_CAPACITY_SCOPE/);

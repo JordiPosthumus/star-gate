@@ -1,5 +1,5 @@
 import { capacityLine, evaluateRing, selectRing } from './capacity.mjs';
-import { buildReviewBrief, filterNewFindings, formatNote, formatReviewSummary, parseReview } from './review.mjs';
+import { buildReviewBrief, filterNewFindings, formatCompactNote, formatNote, formatReviewSummary, parseReview } from './review.mjs';
 import { buildHelperInvocation, helperActivity, helperPrompt, runHelper } from './helper.mjs';
 import { discoverModel, fetchStargateStatus } from './stargate.mjs';
 import { readGitSnapshot } from './git.mjs';
@@ -274,15 +274,15 @@ export function createSidecarRuntime({
     state.pending?.unref?.();
   }
 
-  function deliver(note, meta) {
+  function deliver(note, meta, fullNote = note) {
     if (state.delivery === 'observe') {
-      pi.appendEntry('sidecar-note', { text: note, ...meta });
+      pi.appendEntry('sidecar-note', { text: fullNote, ...meta });
     } else {
       pi.sendMessage({
         customType: 'sidecar-note',
         content: note,
         display: true,
-        details: meta,
+        details: { ...meta, full_note: fullNote },
       }, { triggerTurn: false });
     }
   }
@@ -443,14 +443,16 @@ export function createSidecarRuntime({
         return { ok: true, findings: 0, review_id: id };
       }
       try {
-        deliver(formatNote(fresh, {
+        const noteOptions = {
           ring: selection.ring.label,
           model: providerModel ?? model,
           pinned: Boolean(route),
           elapsedMs,
           now: now(),
-          maxChars: config.max_note_chars,
-        }), meta);
+        };
+        const fullNote = formatNote(fresh, { ...noteOptions, maxChars: config.max_note_chars });
+        const compactNote = formatCompactNote(fresh, { ...noteOptions, maxFindings: config.note_max_findings });
+        deliver(compactNote, meta, fullNote);
       } catch (error) {
         state.lastError = `note delivery failed: ${error instanceof Error ? error.message : String(error)}`;
         if (manual) notify(`SideCar found findings but could not deliver the note: ${state.lastError}`, 'warning');
