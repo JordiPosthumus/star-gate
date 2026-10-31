@@ -110,6 +110,35 @@ test('assist delivery sends a visible custom message without starting a turn', a
   assert.equal(pi.messages[0].message.details.pinned, true);
 });
 
+test('review resolves a linked worktree from the session file operations', async t => {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sidecar-runtime-worktree-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const pi = fakePi();
+  const ctx = fakeContext('/production');
+  ctx.sessionManager = { getBranch: () => [{ type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', name: 'edit', arguments: { path: '/worktrees/bucket-grid/src/grid.js' } }] } }] };
+  let gitCwd = null;
+  let helperProject = null;
+  const runtime = createSidecarRuntime({
+    pi,
+    config: config(sandbox),
+    deps: {
+      fetchStatus: async () => statusWith(),
+      discoverModel: async () => 'deepseek-v4.1-flash',
+      listWorktrees: async () => ['/production', '/worktrees/bucket-grid'],
+      readGit: async (_exec, cwd) => { gitCwd = cwd; return { available: true, status: ' M src/grid.js', diff: '+bucket', diffStat: '1 file', log: '' }; },
+      runHelper: async invocation => { helperProject = invocation.cwd; return { text: reviewJson }; },
+    },
+  });
+  runtime.attach(ctx);
+  runtime.setMode('on');
+  const result = await runtime.reviewNow({ manual: true });
+  runtime.shutdown();
+  assert.equal(result.ok, true);
+  assert.equal(gitCwd, '/worktrees/bucket-grid');
+  assert.equal(helperProject, '/worktrees/bucket-grid');
+  assert.match(runtime.statusText(), /Project: \/worktrees\/bucket-grid \(worktree\)/);
+});
+
 test('observe delivery stores a durable entry instead of model context', async t => {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sidecar-runtime-'));
   t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));

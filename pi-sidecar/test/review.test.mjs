@@ -74,6 +74,36 @@ test('note preview is compact and reads the structured finding titles', () => {
   assert.match(note, /Evidence/);
 });
 
+test('parseReview keeps a later blocker when the cap is reached', () => {
+  const review = parseReview({ summary: 'Severity order', findings: [
+    { severity: 'note', title: 'Note one', evidence: 'a:1' },
+    { severity: 'note', title: 'Note two', evidence: 'b:2' },
+    { severity: 'note', title: 'Note three', evidence: 'c:3' },
+    { severity: 'blocker', title: 'Late blocker', evidence: 'd:4' },
+  ] }, { maxFindings: 3 });
+  assert.equal(review.findings.length, 3);
+  assert.equal(review.findings[0].title, 'Late blocker');
+  assert.equal(review.findings[0].severity, 'blocker');
+  const duplicate = parseReview({ summary: 'Duplicate', findings: [
+    { severity: 'warning', title: 'Same', evidence: 'x:1' },
+    { severity: 'warning', title: 'Same', evidence: 'x:1' },
+  ] }, { maxFindings: 3 });
+  assert.equal(duplicate.findings.length, 1);
+});
+
+test('repeated findings collapse and severity escalates once', () => {
+  const review = parseReview({ summary: 'Repeated', findings: [
+    { severity: 'warning', title: 'Frame mismatch', evidence: 'src/camera.js:42' },
+    { severity: 'note', title: 'Frame mismatch', evidence: 'src/camera.js:43' },
+  ] });
+  assert.equal(review.findings.length, 1);
+  assert.equal(review.findings[0].severity, 'warning');
+  const fingerprint = findingFingerprint(review.findings[0]);
+  const seen = new Map([[fingerprint, { at: Date.now(), severity: 'warning' }]]);
+  assert.equal(filterNewFindings(parseReview({ summary: 'Lower', findings: [{ severity: 'note', title: 'Frame mismatch', evidence: 'src/camera.js:44' }] }), seen).findings.length, 0);
+  assert.equal(filterNewFindings(parseReview({ summary: 'Higher', findings: [{ severity: 'blocker', title: 'Frame mismatch', evidence: 'src/camera.js:45' }] }), seen).findings.length, 1);
+});
+
 test('compact delivery keeps evidence and drops why/check from model context', () => {
   const review = parseReview({ summary: 'Three issues', findings: [
     { severity: 'note', title: 'Low note', evidence: 'README.md:2', why: 'low why', check: 'low check' },

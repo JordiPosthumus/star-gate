@@ -64,18 +64,25 @@ The helper receives a compact brief: the latest user goal, the agent's latest
 claim, recent actions and errors, Git status/diff, and the last five commits. It
 can use read-only file tools and a fixed `sidecar_readonly` command tool. It
 returns JSON findings; SideCar validates, deduplicates and limits them before
-showing a note.
+showing a note. Findings are one per root cause; repeated observations collapse
+and severity can escalate once. If the work cannot be seen, the result is
+`unverified`, not a failure.
 
 `observe` stores a session entry that is visible to the user but excluded from
 model context. `assist` sends a custom message with `triggerTurn: false`, so the
 main agent sees the note on its next turn without being interrupted. Neither mode
 edits the project or starts a turn.
 
+SideCar resolves the project root from the session's recent file operations and
+the checkout's linked worktrees. It does not assume the process cwd is the work
+tree. Each project's prompts and reviews live under its own private sandbox
+subdirectory.
+
 The TUI renders a compact preview by default — count, ring, summary and up to
 three finding titles. Expanding the message shows the evidence, why and check.
 
-`assist` sends the model a compact note: summary, the first
-`SIDECAR_NOTE_MAX_FINDINGS` findings (extra blockers are kept) and their
+`assist` sends the model a compact note: summary, the highest-severity
+`SIDECAR_NOTE_MAX_FINDINGS` findings (extra blockers are appended) and their
 evidence. The full why/check text remains in the saved review and in
 `/sidecar last`. Use `observe` to keep the note out of model context entirely.
 
@@ -89,8 +96,9 @@ shows the latest saved review summary and evidence.
 
 - No ring restart, drain, mode change or watchdog action.
 - No request replay or admission change.
-- No project writes. The helper's sandbox is `~/SideCar` by default; set
-  `SIDECAR_SANDBOX` if you need a different private path.
+- No project writes. The base sandbox is `~/SideCar` by default; each project
+  gets `~/SideCar/projects/<name>-<hash>/`. Set `SIDECAR_SANDBOX` for a different
+  private base.
 - No shell. The only command surface is a fixed Git/search/syntax-check tool.
 - No web research in this version.
 - The spare-slot level can add concurrency to an active ring; idle-ring is the safer default.

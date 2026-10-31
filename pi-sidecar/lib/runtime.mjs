@@ -1,9 +1,10 @@
 import { capacityLine, evaluateRing, selectRing } from './capacity.mjs';
-import { buildReviewBrief, filterNewFindings, formatCompactNote, formatNote, formatReviewSummary, parseReview } from './review.mjs';
+import { buildReviewBrief, filterNewFindings, formatCompactNote, formatNote, formatReviewSummary, parseReview, severityRank } from './review.mjs';
 import { buildHelperInvocation, helperActivity, helperPrompt, runHelper } from './helper.mjs';
 import { discoverModel, fetchStargateStatus } from './stargate.mjs';
 import { readGitSnapshot } from './git.mjs';
-import { ensureSandbox, readLatestReview, removePrompt, reviewId, writePrompt, writeReview } from './sandbox.mjs';
+import { chooseProjectRoot, readWorktrees } from './project.mjs';
+import { ensureSandbox, readLatestReview, removePrompt, reviewId, sandboxDirectory, writePrompt, writeReview } from './sandbox.mjs';
 
 const MODES = new Set(['off', 'whenfree', 'on']);
 const DELIVERIES = new Set(['observe', 'assist']);
@@ -43,6 +44,7 @@ export function createSidecarRuntime({
   const now = deps.now ?? (() => Date.now());
   const fetchStatus = deps.fetchStatus ?? fetchStargateStatus;
   const readGit = deps.readGit ?? readGitSnapshot;
+  const listWorktrees = deps.listWorktrees ?? readWorktrees;
   const runReviewHelper = deps.runHelper ?? runHelper;
   const discover = deps.discoverModel ?? discoverModel;
   const makePrompt = deps.writePrompt ?? writePrompt;
@@ -67,6 +69,8 @@ export function createSidecarRuntime({
     activity: null,
     lastReview: null,
     lastRing: null,
+    projectRoot: null,
+    projectSource: null,
     selectedRingId: null,
     status: null,
     statusError: null,
@@ -133,7 +137,10 @@ export function createSidecarRuntime({
       if (Number.isSafeInteger(data.max_reviews_per_hour) && data.max_reviews_per_hour >= 1 && data.max_reviews_per_hour <= 60) state.maxReviewsPerHour = data.max_reviews_per_hour;
       if (typeof data.instructions === 'string') state.instructions = data.instructions.slice(0, 8_000);
       if (data.seen && typeof data.seen === 'object' && !Array.isArray(data.seen)) {
-        state.seen = new Map(Object.entries(data.seen).filter(([, at]) => Number.isFinite(at)).slice(-100));
+        state.seen = new Map(Object.entries(data.seen)
+          .map(([key, value]) => [key, typeof value === 'number' ? { at: value, severity: 'note' } : value])
+          .filter(([, value]) => Number.isFinite(value?.at))
+          .slice(-100));
       }
       if (Array.isArray(data.review_times)) state.reviewTimes = data.review_times.filter(Number.isFinite).slice(-60);
       if (Number.isFinite(data.last_review_at)) state.lastReviewAt = data.last_review_at;
@@ -146,12 +153,42 @@ export function createSidecarRuntime({
 
   function attach(ctx) {
     state.ctx = ctx;
+    if (!state.projectRoot) {
+      state.projectRoot = ctx?.cwd ?? null;
+      state.projectSource = state.projectRoot ? 'cwd' : null;
+    }
     updateUi();
+    let entries = [];
+    try { entries = ctx?.sessionManager?.getBranch?.() ?? []; } catch { entries = []; }
+    void resolveProject(entries).catch(() => {});
+  }
+
+  async function resolveProject(entries = []) {
+    const cwd = state.ctx?.cwd;
+    if (!cwd) return null;
+    const worktrees = await listWorktrees(pi.exec.bind(pi), cwd).catch(() => []);
+    const resolved = chooseProjectRoot({ cwd, entries, worktrees });
+    state.projectRoot = resolved.root;
+    state.projectSource = resolved.source;
+    return resolved;
+  }
+
+  async function latestReview() {
+    let project = state.projectRoot;
+    if (!project || state.projectSource !== 'worktree') {
+      let entries = [];
+      try { entries = state.ctx?.sessionManager?.getBranch?.() ?? []; } catch { entries = []; }
+      project = (await resolveProject(entries))?.root ?? null;
+    }
+    return readLatestReview(config, project);
   }
 
   function pruneSeen(at = now()) {
     const cutoff = at - 7 * 24 * 60 * 60 * 1000;
-    for (const [key, value] of state.seen) if (!Number.isFinite(value) || value < cutoff) state.seen.delete(key);
+    for (const [key, value] of state.seen) {
+      const at = typeof value === 'number' ? value : value?.at;
+      if (!Number.isFinite(at) || at < cutoff) state.seen.delete(key);
+    }
     while (state.seen.size > 100) state.seen.delete(state.seen.keys().next().value);
   }
 
@@ -361,18 +398,20 @@ export function createSidecarRuntime({
         return { ok: false, reason: state.lastError };
       }
     }
-    const project = state.ctx?.cwd;
+    let entries = [];
+    try { entries = state.ctx?.sessionManager?.getBranch?.() ?? []; } catch { entries = []; }
+    const projectInfo = await resolveProject(entries);
+    const project = projectInfo?.root;
     if (!project) {
       state.lastError = 'no project directory is attached to this session';
       if (manual) notify(`SideCar cannot review: ${state.lastError}`, 'warning');
       return { ok: false, reason: state.lastError };
     }
     const git = await readGit(pi.exec.bind(pi), project).catch(error => ({ available: false, reason: error instanceof Error ? error.message : String(error) }));
-    let entries = [];
-    try { entries = state.ctx?.sessionManager?.getBranch?.() ?? []; } catch { entries = []; }
     const brief = buildReviewBrief({
       entries,
       cwd: project,
+      projectSource: projectInfo.source,
       git,
       lastRing: state.lastRing,
       now: now(),
@@ -389,8 +428,9 @@ export function createSidecarRuntime({
     state.lastError = null;
     let promptPath = null;
     try {
-      makeSandbox(config.sandbox);
-      promptPath = makePrompt(config, id, helperPrompt(brief.text, state.instructions));
+      const projectSandbox = sandboxDirectory(config, project);
+      makeSandbox(projectSandbox);
+      promptPath = makePrompt(config, id, helperPrompt(brief.text, state.instructions), project);
       const invocation = buildHelperInvocation({
         config,
         project,
@@ -419,6 +459,8 @@ export function createSidecarRuntime({
         ring: selection.ring.label,
         ring_id: selection.ring.id,
         model: providerModel ?? model,
+        project,
+        project_source: projectInfo.source,
         route,
         pinned: Boolean(route),
         elapsed_ms: elapsedMs,
@@ -430,12 +472,16 @@ export function createSidecarRuntime({
         created_at: now(),
       };
       state.lastReview = { ...fresh, meta };
-      try { makeReview(config, id, { ...fresh, meta }); } catch (error) { log(`sidecar review persist failed: ${error instanceof Error ? error.message : String(error)}`); }
+      try { makeReview(config, id, { ...fresh, meta }, project); } catch (error) { log(`sidecar review persist failed: ${error instanceof Error ? error.message : String(error)}`); }
       state.lastReviewAt = now();
       state.lastReviewedFingerprint = brief.fingerprint;
       state.reviewTimes.push(state.lastReviewAt);
       state.reviewTimes = state.reviewTimes.filter(time => now() - time < 60 * 60 * 1000).slice(-60);
-      for (const finding of fresh.findings) state.seen.set(finding.fingerprint, now());
+      for (const finding of fresh.findings) {
+        const prior = state.seen.get(finding.fingerprint);
+        const priorRank = typeof prior === 'number' ? -1 : severityRank(prior?.severity);
+        if (!prior || severityRank(finding.severity) < priorRank) state.seen.set(finding.fingerprint, { at: now(), severity: finding.severity });
+      }
       pruneSeen();
       persist();
       if (!fresh.findings.length) {
@@ -482,7 +528,8 @@ export function createSidecarRuntime({
     const where = state.mode === 'on' ? 'normal traffic' : state.mode === 'off' ? null : (state.scope === 'ring' ? 'idle ring' : 'spare slot');
     lines.push(`SideCar: ${state.mode}${where ? ` · ${where}` : ''} · delivery ${state.delivery}`);
     if (state.mode === 'on') lines.push('On mode: helper requests use normal admission and may queue behind active work.');
-    lines.push(`Sandbox: ${config.sandbox}`);
+    lines.push(`Project: ${state.projectRoot ?? state.ctx?.cwd ?? 'unknown'}${state.projectSource ? ` (${state.projectSource})` : ''}`);
+    lines.push(`Sandbox: ${sandboxDirectory(config, state.projectRoot ?? state.ctx?.cwd ?? null)}`);
     lines.push(`Extra instructions: ${state.instructions.trim() ? `${state.instructions.trim().slice(0, 120)}${state.instructions.trim().length > 120 ? '…' : ''}` : 'none'}`);
     lines.push(`Helper: ${config.api_key ? `sidecar-stargate/${config.model ?? 'auto-discovered'}` : currentModel ? `${currentModel.spec} (current Pi provider)` : 'unavailable — no API key and current Pi model is not on the Stargate Door'}`);
     if (configErrors.length) lines.push(`Config errors: ${configErrors.join('; ')}`);
@@ -553,7 +600,7 @@ export function createSidecarRuntime({
           `Max reviews/hour: ${state.maxReviewsPerHour}`,
           'Review now',
           'Last review',
-          `Sandbox: ${config.sandbox}`,
+          `Sandbox: ${sandboxDirectory(config, state.projectRoot ?? state.ctx?.cwd ?? null)}`,
           'Reset ledger',
           'Done',
         ],
@@ -640,12 +687,12 @@ export function createSidecarRuntime({
         continue;
       }
       if (choice === 'Last review') {
-        const latest = readLatestReview(config);
+        const latest = await latestReview();
         notify(latest ? formatReviewSummary(latest.data, latest.data.meta) : 'SideCar has no saved review yet.', 'info');
         continue;
       }
       if (choice.startsWith('Sandbox:')) {
-        notify(`SideCar sandbox: ${config.sandbox}`, 'info');
+        notify(`SideCar sandbox: ${sandboxDirectory(config, state.projectRoot ?? state.ctx?.cwd ?? null)}`, 'info');
         continue;
       }
       if (choice === 'Reset ledger') {
@@ -705,7 +752,7 @@ export function createSidecarRuntime({
         return;
       }
       if (action === 'last') {
-        const latest = readLatestReview(config);
+        const latest = await latestReview();
         return notify(latest ? formatReviewSummary(latest.data, latest.data.meta) : 'SideCar has no saved review yet.', 'info');
       }
       if (action === 'threshold') {
@@ -726,7 +773,7 @@ export function createSidecarRuntime({
       }
       if (action === 'cooldown') return setCooldown(Number(rest[0]));
       if (action === 'max') return setMaxReviews(Number(rest[0]));
-      if (action === 'sandbox') return notify(`SideCar sandbox: ${config.sandbox}`, 'info');
+      if (action === 'sandbox') return notify(`SideCar sandbox: ${sandboxDirectory(config, state.projectRoot ?? state.ctx?.cwd ?? null)}`, 'info');
       if (action === 'reset') {
         state.seen.clear();
         state.reviewTimes = [];

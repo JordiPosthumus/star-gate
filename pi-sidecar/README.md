@@ -14,6 +14,8 @@ different checklist, not a second smarter model.
 
 ## What it checks
 
+- The user's literal deliverable first: a requested prompt, document, answer or
+  UI setup is audited before repository hygiene.
 - Goal alignment: did the latest change do what the user actually asked?
 - Boundaries and invariants: units, coordinate frames, time bases, index bases,
   nullability, ownership, ordering and state transitions.
@@ -21,14 +23,16 @@ different checklist, not a second smarter model.
   off-by-one and error paths.
 - Unverified claims: tests that were said to pass, files that were said to exist,
   APIs or facts asserted without evidence.
-- Repository hygiene: uncommitted or untracked work, debug output, temporary
-  files, generated artifacts and inconsistent docs.
+- Repository hygiene, after the deliverable: uncommitted or untracked work,
+  debug output, temporary files, generated artifacts and inconsistent docs.
 - Missing regression evidence: the smallest test or command that would catch the
   specific failure.
 - One simpler alternative, only when it is directly relevant.
 
-It returns at most three evidence-backed findings. "No findings" is a valid
-result. Generic advice is not.
+It returns at most three evidence-backed findings, one per root cause. Repeated
+observations across rings or turns collapse into one finding. "No findings" is a
+valid result. Generic advice is not. If SideCar cannot see the work, it says
+`unverified` and stops; it does not infer a failure from absence.
 
 ## Requirements
 
@@ -38,8 +42,9 @@ result. Generic advice is not.
 - A Star Gate model. If the current Pi model already points at the Stargate Door,
   SideCar reuses that provider; otherwise supply the API key and model alias
   through the environment.
-- A session working directory. SideCar reads the project but writes only its own
-  private sandbox.
+- A session working directory. SideCar resolves the project from the session's
+  file operations (including linked Git worktrees) and writes only its own private
+  sandbox.
 
 ## Install
 
@@ -85,20 +90,28 @@ Useful optional settings:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SIDECAR_SANDBOX` | `~/SideCar` | Private prompt/review directory. |
+| `SIDECAR_SANDBOX` | `~/SideCar` | Private base directory; each project gets a subdirectory. |
 | `SIDECAR_CAPACITY_SCOPE` | `ring` | `ring` = whole idle ring; `slot` = spare slot on an active ring. |
 | `SIDECAR_MIN_FREE_SLOTS` | `2` | Whenfree comfort threshold in slot mode. |
 | `SIDECAR_SUSTAIN_MS` | `60000` | How long a ring must stay spare before whenfree uses it. |
 | `SIDECAR_COOLDOWN_MS` | `300000` | Minimum time between background reviews. |
 | `SIDECAR_MAX_REVIEWS_PER_HOUR` | `6` | Hard background review limit. |
-| `SIDECAR_NOTE_MAX_FINDINGS` | `2` | Findings in the model-facing note; extra blockers are still included. |
+| `SIDECAR_NOTE_MAX_FINDINGS` | `2` | Highest-severity findings in the model-facing note; extra blockers are still included. |
 | `SIDECAR_HELPER_TIMEOUT_MS` | `180000` | Kill a stuck helper. |
 | `SIDECAR_MODEL_CONTEXT` | `524288` | Context advertised to Pi for the helper model. |
 | `SIDECAR_MODEL_MAX_TOKENS` | `32768` | Helper output ceiling. |
 | `SIDECAR_RING_ROUTES` | `{}` | JSON map of ring ID to a single-worker DSG model route. |
 
-The default sandbox is `~/SideCar` because macOS normally has a read-only root.
-Set `SIDECAR_SANDBOX=/SideCar` if your filesystem permits a root-level directory.
+The default base sandbox is `~/SideCar` because macOS normally has a read-only
+root. Each project gets its own private subdirectory under
+`~/SideCar/projects/<name>-<hash>/`, so prompts and reviews do not mix across
+projects. Set `SIDECAR_SANDBOX=/SideCar` if your filesystem permits a root-level
+directory; the project subdirectories are still created below it.
+
+The project root is resolved from the paths in the session's recent file
+operations and the checkout's linked worktrees. A clean parent checkout is not
+treated as evidence that the work is missing when the agent is working in a
+worktree.
 
 ## Ring pinning
 
@@ -243,13 +256,14 @@ The helper is a separate ephemeral Pi process. It is launched with:
 - `--no-session`, `--no-context-files`, `--no-skills`, `--no-mcp`
 - only `read`, `grep`, `find`, `ls` and `sidecar_readonly`
 - no `bash`, `write` or `edit`
-- a guard that blocks writes, shell, out-of-project reads and private paths
+- a guard that blocks writes, shell, out-of-project reads and private paths;
+  the project root is the resolved worktree, not necessarily the process cwd
   (`.env`, `.git`, keys, `config.local.json`, `runtime/`, `node_modules/`, etc.)
 - fixed `sidecar_readonly` actions: Git status/diff/stat/check/log/show,
   repository search with private-path excludes, and `node --check`
 
 The helper receives the review brief through a private prompt file in the
-sandbox. Prompt files are deleted after the review; the compact review JSON is
+sandbox. Prompt files are deleted after the review; the review JSON is
 kept under `~/SideCar/reviews/` with mode `0600`.
 
 This is a read-only review boundary, not a security sandbox. A repository can
