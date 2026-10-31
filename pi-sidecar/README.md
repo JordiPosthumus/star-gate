@@ -35,7 +35,9 @@ result. Generic advice is not.
 - Pi 1.4 or newer.
 - A Star Gate installation with the dashboard running. SideCar reads ring mode
   and capacity from `http://127.0.0.1:30010/api/status` by default.
-- The Star Gate API key and model alias, supplied through the environment.
+- A Star Gate model. If the current Pi model already points at the Stargate Door,
+  SideCar reuses that provider; otherwise supply the API key and model alias
+  through the environment.
 - A session working directory. SideCar reads the project but writes only its own
   private sandbox.
 
@@ -62,11 +64,22 @@ SideCar reads configuration from the environment. It does not write credentials
 to the project or to `models.json`.
 
 ```sh
-export SIDECAR_API_KEY='...'                 # required for the helper
+export SIDECAR_API_KEY='...'                 # optional if the current Pi model uses the Door
 export SIDECAR_MODEL='deepseek-v4.1-flash'   # optional; otherwise discover /v1/models
 export SIDECAR_STARGATE_URL='http://127.0.0.1:30000/v1'
 export SIDECAR_STATUS_URL='http://127.0.0.1:30010/api/status'
 ```
+
+If the session's current Pi model is served by the Stargate Door, SideCar runs
+the helper with that existing `provider/model` and does not need
+`SIDECAR_API_KEY`. This is the easiest setup when Pi is already configured for
+Star Gate. The helper is still a separate process with its own session, guard
+and sandbox; it is not the main session.
+
+The API-key path is for a Pi setup that has no Stargate model configured. It
+uses SideCar's own `sidecar-stargate` provider, which also enables the optional
+ring-pinning routes below. The current-model path is normally unpinned and lets
+Star Gate route the helper.
 
 Useful optional settings:
 
@@ -74,7 +87,7 @@ Useful optional settings:
 | --- | --- | --- |
 | `SIDECAR_SANDBOX` | `~/SideCar` | Private prompt/review directory. |
 | `SIDECAR_CAPACITY_SCOPE` | `ring` | `ring` = whole idle ring; `slot` = spare slot on an active ring. |
-| `SIDECAR_MIN_FREE_SLOTS` | `2` | Auto comfort threshold in slot mode. |
+| `SIDECAR_MIN_FREE_SLOTS` | `2` | Whenfree comfort threshold in slot mode. |
 | `SIDECAR_SUSTAIN_MS` | `60000` | How long a ring must stay spare before whenfree uses it. |
 | `SIDECAR_COOLDOWN_MS` | `300000` | Minimum time between background reviews. |
 | `SIDECAR_MAX_REVIEWS_PER_HOUR` | `6` | Hard background review limit. |

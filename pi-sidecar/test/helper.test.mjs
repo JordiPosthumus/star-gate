@@ -39,6 +39,21 @@ test('helper invocation is read-only and keeps credentials out of argv', () => {
   assert.match(helperPrompt('brief text', 'Check coordinate frames.'), /Operator instructions[\s\S]*Check coordinate frames/);
 });
 
+test('helper can reuse the current Pi provider without an API key', () => {
+  const invocation = buildHelperInvocation({
+    config: { ...config, api_key: null },
+    project: '/repo',
+    promptPath: '/tmp/SideCar/prompts/review.md',
+    model: 'PoolModel',
+    providerModel: 'dsg-pool/PoolModel',
+    piBin: '/usr/local/bin/pi',
+  });
+  assert.ok(invocation.args.includes('dsg-pool/PoolModel'));
+  assert.ok(!invocation.args.join(' ').includes('provider.js'));
+  assert.equal(invocation.env.SIDECAR_API_KEY, undefined);
+  assert.equal(invocation.env.SIDECAR_MODEL, 'PoolModel');
+});
+
 test('helper activity reports the tool and target being inspected', () => {
   assert.equal(helperActivity({ type: 'turn_start' }), 'reviewing');
   assert.equal(helperActivity({ type: 'tool_execution_start', toolName: 'read', args: { path: 'src/camera.js' } }), 'read src/camera.js');

@@ -7,6 +7,21 @@ import { ensureSandbox, readLatestReview, removePrompt, reviewId, writePrompt, w
 
 const MODES = new Set(['off', 'whenfree', 'on']);
 const DELIVERIES = new Set(['observe', 'assist']);
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function reusableCurrentModel(ctx, config) {
+  const model = ctx?.model;
+  if (!model || typeof model.provider !== 'string' || typeof model.id !== 'string' || typeof model.baseUrl !== 'string') return null;
+  try {
+    const base = new URL(model.baseUrl);
+    const stargate = new URL(config.stargate_url);
+    const sameLoopback = LOOPBACK.has(base.hostname) && LOOPBACK.has(stargate.hostname) && base.port === stargate.port;
+    if (base.origin !== stargate.origin && !sameLoopback) return null;
+    return { id: model.id, spec: `${model.provider}/${model.id}` };
+  } catch {
+    return null;
+  }
+}
 
 function shortStatus(state) {
   if (state.mode === 'off') return 'SideCar off';
@@ -313,23 +328,38 @@ export function createSidecarRuntime({
     }
     state.selectedRingId = selection.ring.id;
     updateUi();
+    const currentModel = reusableCurrentModel(state.ctx, config);
     let model;
-    try {
-      model = await discover(config);
-    } catch (error) {
-      state.lastError = `model discovery failed: ${error instanceof Error ? error.message : String(error)}`;
-      if (manual) notify(`SideCar cannot review: ${state.lastError}`, 'warning');
-      return { ok: false, reason: state.lastError };
-    }
-    if (!model) {
-      state.lastError = 'no Stargate model was discovered';
-      if (manual) notify(`SideCar cannot review: ${state.lastError}`, 'warning');
-      return { ok: false, reason: state.lastError };
-    }
+    let providerModel = null;
     if (!config.api_key) {
-      state.lastError = 'SIDECAR_API_KEY is required';
-      if (manual) notify(`SideCar cannot review: ${state.lastError}`, 'warning');
-      return { ok: false, reason: state.lastError };
+      if (!currentModel) {
+        state.lastError = 'SIDECAR_API_KEY is required, or use a Pi model served by the Stargate Door';
+        if (manual) notify(`SideCar cannot review: ${state.lastError}`, 'warning');
+        return { ok: false, reason: state.lastError };
+      }
+      model = currentModel.id;
+      providerModel = currentModel.spec;
+    } else {
+      try {
+        model = await discover(config);
+      } catch (error) {
+        state.lastError = `model discovery failed: ${error instanceof Error ? error.message : String(error)}`;
+        if (!currentModel) {
+          if (manual) notify(`SideCar cannot review: ${state.lastError}`, 'warning');
+          return { ok: false, reason: state.lastError };
+        }
+        model = currentModel.id;
+        providerModel = currentModel.spec;
+      }
+      if (!model && currentModel) {
+        model = currentModel.id;
+        providerModel = currentModel.spec;
+      }
+      if (!model) {
+        state.lastError = 'no Stargate model was discovered';
+        if (manual) notify(`SideCar cannot review: ${state.lastError}`, 'warning');
+        return { ok: false, reason: state.lastError };
+      }
     }
     const project = state.ctx?.cwd;
     if (!project) {
@@ -351,7 +381,7 @@ export function createSidecarRuntime({
     if (!manual && brief.fingerprint === state.lastReviewedFingerprint) return { ok: false, reason: 'no new work since the last review' };
 
     const id = reviewId(now());
-    const route = config.ring_routes[selection.ring.id] ?? selection.ring.route ?? null;
+    const route = providerModel ? null : (config.ring_routes[selection.ring.id] ?? selection.ring.route ?? null);
     const sessionKey = `sidecar:${id}`;
     state.running = true;
     state.helperStartedAt = now();
@@ -366,6 +396,7 @@ export function createSidecarRuntime({
         project,
         promptPath,
         model,
+        providerModel,
         route,
         sessionKey,
       });
@@ -387,7 +418,7 @@ export function createSidecarRuntime({
         review_id: id,
         ring: selection.ring.label,
         ring_id: selection.ring.id,
-        model,
+        model: providerModel ?? model,
         route,
         pinned: Boolean(route),
         elapsed_ms: elapsedMs,
@@ -413,7 +444,7 @@ export function createSidecarRuntime({
       try {
         deliver(formatNote(fresh, {
           ring: selection.ring.label,
-          model,
+          model: providerModel ?? model,
           pinned: Boolean(route),
           elapsedMs,
           now: now(),
@@ -444,13 +475,16 @@ export function createSidecarRuntime({
 
   function statusText() {
     const lines = [];
+    const currentModel = reusableCurrentModel(state.ctx, config);
     const where = state.mode === 'on' ? 'normal traffic' : state.mode === 'off' ? null : (state.scope === 'ring' ? 'idle ring' : 'spare slot');
     lines.push(`SideCar: ${state.mode}${where ? ` · ${where}` : ''} · delivery ${state.delivery}`);
     if (state.mode === 'on') lines.push('On mode: helper requests use normal admission and may queue behind active work.');
     lines.push(`Sandbox: ${config.sandbox}`);
     lines.push(`Extra instructions: ${state.instructions.trim() ? `${state.instructions.trim().slice(0, 120)}${state.instructions.trim().length > 120 ? '…' : ''}` : 'none'}`);
+    lines.push(`Helper: ${config.api_key ? `sidecar-stargate/${config.model ?? 'auto-discovered'}` : currentModel ? `${currentModel.spec} (current Pi provider)` : 'unavailable — no API key and current Pi model is not on the Stargate Door'}`);
     if (configErrors.length) lines.push(`Config errors: ${configErrors.join('; ')}`);
-    if (configMissing.length) lines.push(`Missing: ${configMissing.join(', ')}`);
+    const missing = configMissing.filter(name => !(name === 'SIDECAR_API_KEY' && currentModel));
+    if (missing.length) lines.push(`Missing: ${missing.join(', ')}`);
     if (state.statusError) lines.push(`Capacity: unavailable — ${state.statusError}`);
     else if (state.status) {
       lines.push(`Capacity: ${state.status.stale ? 'stale' : 'live'} from ${state.status.source}`);
@@ -637,7 +671,7 @@ export function createSidecarRuntime({
       if (action === 'status' || action === 'setup') {
         await refreshCapacity();
         const setup = action === 'setup'
-          ? '\n\nSet SIDECAR_API_KEY, SIDECAR_MODEL and (optionally) SIDECAR_STARGATE_URL in the environment, then restart Pi or reload the extension. The dashboard must be running for ring mode and capacity.'
+          ? '\n\nSet SIDECAR_API_KEY, SIDECAR_MODEL and (optionally) SIDECAR_STARGATE_URL in the environment, then restart Pi or reload the extension. If the current Pi model already points at the Stargate Door, SideCar reuses that provider and no key is needed. The dashboard must be running for ring mode and capacity.'
           : '';
         return notify(`${statusText()}${setup}`, 'info');
       }

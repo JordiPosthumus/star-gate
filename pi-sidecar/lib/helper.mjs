@@ -19,19 +19,20 @@ export function buildHelperInvocation({
   model,
   route = null,
   sessionKey = null,
+  providerModel = null,
   piBin = process.env.SIDECAR_PI_BIN || 'pi',
 }) {
   if (!config || typeof config !== 'object') throw new Error('SideCar helper needs configuration');
   if (typeof project !== 'string' || !project) throw new Error('SideCar helper needs a project directory');
   if (typeof promptPath !== 'string' || !promptPath) throw new Error('SideCar helper needs a prompt file');
   if (typeof model !== 'string' || !model) throw new Error('SideCar helper needs a model');
-  if (!config.api_key) throw new Error('SIDECAR_API_KEY is required');
+  if (!config.api_key && !providerModel) throw new Error('SIDECAR_API_KEY is required unless the current Pi provider can be reused');
   const env = {
     ...process.env,
     SIDECAR_PROJECT: project,
     SIDECAR_SANDBOX: config.sandbox,
     SIDECAR_STARGATE_URL: config.stargate_url,
-    SIDECAR_API_KEY: config.api_key,
+    ...(config.api_key ? { SIDECAR_API_KEY: config.api_key } : {}),
     SIDECAR_MODEL: model,
     SIDECAR_MODEL_CONTEXT: String(config.model_context),
     SIDECAR_MODEL_MAX_TOKENS: String(config.model_max_tokens),
@@ -43,14 +44,14 @@ export function buildHelperInvocation({
     '--print',
     '--no-session',
     '--no-extensions',
-    '--extension', PROVIDER_EXTENSION,
+    ...(providerModel ? [] : ['--extension', PROVIDER_EXTENSION]),
     '--extension', GUARD_EXTENSION,
     '--no-context-files',
     '--no-skills',
     '--no-prompt-templates',
     '--no-mcp',
     '--tools', 'read,grep,find,ls,sidecar_readonly',
-    '--model', `sidecar-stargate/${model}`,
+    '--model', providerModel ?? `sidecar-stargate/${model}`,
     '--thinking', config.helper_thinking,
     '--append-system-prompt', promptPath,
     'Task: Review the SideCar brief in your appended system prompt. Return JSON only.',
