@@ -11,6 +11,7 @@ import {sparkServiceBinding,validateServiceAddition,applyServiceAddition,restore
 import {MediaJobs,handleMediaRequest} from './media-jobs.mjs';
 import {inspectMediaJobInputs} from './media-input-placement.mjs';
 import {activeJobs,activeCount,requestCapacity,oldestActive} from './worker-activity.mjs';
+import {slotActivity} from './slot-activity.mjs';
 import {GENIE_KEY_HEADER,isGenieRequest,PRIORITY_HEADER,requestPriority,priorityRank,priorityIndex,priorityOrder} from './job-priority.mjs';
 import {outputShape} from './output-shape.mjs';
 import {upstreamAgentOptions} from './upstream-agent.mjs';
@@ -735,7 +736,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     workers: nodes.map(n => ({ id: n.id, url: n.url, is_healthy: n.healthy, drained: n.drained, archived: n.archived === true, quarantine:n.quarantine, inference_failures:n.inferenceFailures, transport_failures:n.transportFailures, last_failure_class:n.lastFailureClass??null,
       ...agents.pauseStatus(n.id),last_operator_action:lastOperatorAction(n.id),
       gateway_drained: n.drained && !n.active && !n.queue.length, load: activeCount(n),
-      max_concurrent_requests:requestCapacity(n),execution_capacity:routingCapacity(n),
+      max_concurrent_requests:requestCapacity(n),slot_activity:slotActivity(n.slots,requestCapacity(n)),execution_capacity:routingCapacity(n),
       turn_allocation:requestCapacity(n)===1?allocationStatus(n.slots[0]):null,
       turn_allocations:n.slots.map(allocationStatus).filter(Boolean),
       queued: n.queue.length, recovery_waiting:parkedFor(n).length, assigned_sessions: store.count(n.id), completed: n.completed, failed: n.failed, protected:n.protected, observation_limited:n.observationLimited, usage_missing_cache:n.usageMissingCache??0,
@@ -1522,6 +1523,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     delete headers.expect;
     const loopObserver = new ReasoningLoopObserver(config.reasoning_loop);
     const observer = new UsageObserver(req.url,{loopObserver});
+    job.observer = observer;
     job.thinking = new RequestedThinkingObserver(req.headers['content-encoding'],(body,thinking)=>{
       job.requestStream=typeof body?.stream==='boolean'?body.stream:null;
       job.requestedUsage=typeof body?.stream_options?.include_usage==='boolean'?body.stream_options.include_usage:null;

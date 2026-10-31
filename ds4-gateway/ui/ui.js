@@ -1208,12 +1208,54 @@ function animateRingWorkBars(){
   const bars=[...document.querySelectorAll?.('.ring-workbar [data-width]')??[]],apply=()=>{for(const bar of bars)bar.style.width=bar.dataset.width+'%';};
   if(typeof requestAnimationFrame==='function')requestAnimationFrame(apply);else apply();
 }
+function slotSampleClass(sample){
+  if(sample?.state==='active'&&sample.phase==='prefill')return 'prefill';
+  if(sample?.state==='active'&&sample.phase==='decode')return 'decode';
+  if(sample?.state==='reserved')return 'reserved';
+  if(sample?.state==='idle')return 'idle';
+  return 'unknown';
+}
+function slotBandMarkup(slot,index,now,windowMs,fresh,ringId){
+  const samples=(slot?.samples??[]).filter(sample=>Number.isFinite(sample.at)&&sample.at<=now).sort((a,b)=>a.at-b.at);
+  const start=now-windowMs;
+  let first=0;
+  for(let i=0;i<samples.length;i++){if(samples[i].at<=start)first=i;else break;}
+  const points=samples.slice(first),segments=[];
+  const hatchId=`slot-hatch-${String(ringId??'ring').replace(/[^a-zA-Z0-9_-]/g,'-')}-${index}`;
+  const span=value=>Math.max(0,Math.min(100,100*value/windowMs));
+  const rect=(cls,from,to)=>`<rect class="slot-seg ${cls}" x="${span(from-start).toFixed(3)}" y="0" width="${span(to-from).toFixed(3)}" height="7"${cls==='unknown'?` fill="url(#${hatchId})"`:''}></rect>`;
+  let cursor=start;
+  for(let i=0;i<points.length;i++){
+    const sample=points[i],segStart=Math.max(start,sample.at),next=points[i+1]?.at??(fresh?now:sample.at),segEnd=Math.min(now,next);
+    if(segEnd<=segStart)continue;
+    if(segStart>cursor)segments.push(rect('gap',cursor,segStart));
+    segments.push(rect(slotSampleClass(sample),segStart,segEnd));
+    cursor=segEnd;
+  }
+  if(cursor<now)segments.push(rect('gap',cursor,now));
+  const current=points.at(-1),label=current?`${current.state}${current.phase?` · ${current.phase}`:''}`:'no samples';
+  return `<div class="slot-row" title="Slot ${index+1}: ${esc(label)}"><span class="slot-index">${index+1}</span><svg class="slot-band" viewBox="0 0 100 7" preserveAspectRatio="none" role="img" aria-label="Slot ${index+1}, last fifteen minutes, current ${esc(label)}"><defs><pattern id="${hatchId}" patternUnits="userSpaceOnUse" width="6" height="6"><rect width="6" height="6" fill="#252b27"></rect><path d="M0 6L6 0" stroke="#3a443c" stroke-width="2"></path></pattern></defs>${segments.join('')}</svg></div>`;
+}
+
+function ringSlotBands(ring,slotHistory,now){
+  const at=Number.isFinite(now)?now:Date.now(),capacity=Number.isSafeInteger(ring.worker?.max_concurrent_requests)?Math.min(64,ring.worker.max_concurrent_requests):null;
+  const active=Number.isFinite(ring.telemetry?.active)?fmtWhole(ring.telemetry.active):'—',queued=Number.isFinite(ring.telemetry?.queued)?fmtWhole(ring.telemetry.queued):'—';
+  const history=slotHistory?.workers?.find(worker=>worker.id===ring.id);
+  const head=`<div class="ring-slots-head"><span class="label">SLOTS</span><strong>${active} / ${capacity??'—'}</strong><span>${queued} queued</span><span class="ring-slots-note">gateway · 15m</span></div>`;
+  if(!capacity)return `<div class="ring-slots">${head}<p class="slot-empty">Gateway slot capacity is unavailable.</p></div>`;
+  if(!history||!history.slots?.length)return `<div class="ring-slots">${head}<p class="slot-empty">Slot history is waiting for the gateway to report per-slot phase.</p></div>`;
+  const windowMs=slotHistory.window_ms??900000,fresh=history.stale!==true;
+  const slots=Array.from({length:capacity},(_,index)=>history.slots.find(slot=>slot.slot===index)??{slot:index,samples:[]});
+  const engineRunning=ring.telemetry?.engine_running;
+  const direct=Number.isFinite(engineRunning)&&Number.isFinite(ring.telemetry?.active)&&engineRunning>ring.telemetry.active;
+  return `<div class="ring-slots">${head}<div class="slot-bands">${slots.map((slot,index)=>slotBandMarkup(slot,index,at,windowMs,fresh,ring.id)).join('')}</div><div class="slot-axis"><span>−15m</span><span>−10m</span><span>−5m</span><span>now</span></div>${direct?'<p class="slot-direct">Engine work exceeds gateway slots; direct clients are not in these bands.</p>':''}</div>`;
+}
 function ringRateMarkup(kind,label,value,scope,connected){
   const available=Number.isFinite(value);
   const scopeText=!available?'not measured':scope==='live'||scope==='live · idle'?scope:scope==='session average'?(connected?'session avg':'session avg · stale'):'measured';
   return `<div class="ring-rate ${kind}"><span class="label">${label}</span><strong>${available?`${fmt(value)} <span>t/s</span>`:'—'}</strong><small>${esc(scopeText)}</small></div>`;
 }
-function ringCardMarkup(ring){
+function ringCardMarkup(ring,slotHistory,now){
   const worker=ring.worker??{},health=ring.health??{},watchdog=ring.watchdog??{},telemetry=ring.telemetry??{},rates=ring.rates??{};
   const state=health.state??'unknown',mode=ring.mode??'recipe';
   const thermalCount=(ring.nodes??[]).filter(node=>node.thermal_warning).length;
@@ -1240,6 +1282,7 @@ function ringCardMarkup(ring){
   return `<article class="ring-card" data-state="${esc(state)}" data-mode="${esc(mode)}">
 <div class="ring-card-head"><div><p class="ring-eyebrow">${esc(ring.shape??'unknown shape')} · ${fmtWhole(ring.nodes?.length??0)} nodes</p><h3>${esc(ring.label??ring.id)}</h3><p class="ring-head">head ${esc(ring.head??'unknown')}</p></div><div class="ring-badges"><span class="ring-state" data-state="${esc(state)}">${esc(ringStateLabel(state))}</span>${thermalCount?`<span class="ring-thermal" title="ACPI/CPU thermal warning; the gateway health badge is separate.">${fmtWhole(thermalCount)} hot</span>`:''}</div></div>
 <div class="ring-rates">${ringRateMarkup('decode','DECODE',rates.decode_tps,idle?'live · idle':rates.decode_scope,rates.connected)}${ringRateMarkup('prefill','PREFILL',rates.prefill_tps,rates.prefill_scope,rates.connected)}</div>
+${ringSlotBands(ring,slotHistory,now)}
 ${ringWorkBar(ring)}
 <p class="ring-verdict">${esc(verdict)}</p>
 <div class="ring-inline"><span>${active} active</span><span>${queued} queued</span><span>${cacheText} cache</span><span>${sessions} sessions</span>${ring.worker?.drained===true?'<span class="ring-drained">drained</span>':''}</div>
@@ -1282,7 +1325,8 @@ function renderRings(s,now){
 <div><h3>Recipe</h3><p>${esc(displayName)} · ${esc(recipe.repository??'repository unknown')}<br>baseline ${esc(recipe.baseline??'unknown')} · revision ${esc(recipe.revision??'unknown')}</p><p>${esc(images.join(' · ')||'No observed image')}</p></div>
 <div><h3>Watchdog</h3><p>${esc(ringWatchdogLabel(protection))} · ${esc(watchdog.mode_aware?'mode-aware':'recipe-only')}<br>${esc(watchdog.launchd_label??'no LaunchAgent')} · ${Number.isFinite(watchdog.last_probe_at)?`probe ${age(watchdog.last_probe_at,now)}`:'probe unknown'}</p><p>${esc(watchdog.note??'')}</p></div>
 </div><h3>All checks</h3><ul class="ring-notes">${notes||'<li>No checks recorded.</li>'}</ul>`;
-  grid.innerHTML=rings.map(ringCardMarkup).join('')||'<p class="muted">No rings configured.</p>';
+  const slotHistory=s.slot_history??value.slot_history;
+  grid.innerHTML=rings.map(ring=>ringCardMarkup(ring,slotHistory,now)).join('')||'<p class="muted">No rings configured.</p>';
   animateRingWorkBars();
 }
 function render(s) {

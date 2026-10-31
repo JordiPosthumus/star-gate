@@ -123,6 +123,18 @@ const demoRingConsole={
 };
 const snapshot = { version:1,demo:true,time:now,started:now-900000,read_only:false,worker_management:true,gateway_at:now,gateway_error:null,telemetry_error:null,
   ring_console:demoRingConsole,
+  slot_history:{schema:1,window_ms:900000,generated_at:now,workers:[
+    {id:'sparkA',last_sample_at:now,stale:false,slots:Array.from({length:8},(_,slot)=>({slot,status:'ready',samples:[
+      {at:now-900000,state:'idle',phase:null},
+      {at:now-780000+slot*12000,state:'active',phase:slot%3===0?'prefill':'decode'},
+      {at:now-420000+slot*9000,state:'idle',phase:null},
+      {at:now-180000+slot*5000,state:'active',phase:slot%2?'decode':'prefill'},
+      {at:now-60000,state:'idle',phase:null},
+    ]}))},
+    {id:'sparkB',last_sample_at:now,stale:false,slots:Array.from({length:16},(_,slot)=>({slot,status:'ready',samples:[
+      {at:now-900000,state:'idle',phase:null},
+    ]}))},
+  ]},
   rate_peaks:{schema:1,prefill:{tps:1250.5,time:now-86400000},decode:{tps:40.5,time:now-86400000},history_status:'ready',persistence_error:null,malformed_lines:0},
   cache_continuity:{schema:1,status:'ready',checked_at:now,interval_ms:15000,partial_history:false,workers:{sparkA:{candidate_pairs:12,assessed_pairs:10,high_suspicion_low_reuse:1,unconfirmed_low_reuse:1,last_low_reuse_at:now-120000,abstention_reasons:{worker_profile_changed:2}},sparkB:{candidate_pairs:8,assessed_pairs:8,high_suspicion_low_reuse:0,unconfirmed_low_reuse:0,abstention_reasons:{}},'mac-ultra':{candidate_pairs:0,assessed_pairs:0,high_suspicion_low_reuse:0,unconfirmed_low_reuse:0,abstention_reasons:{}}}},
   continuity_door:{service:'dwarf-star-gate-continuity-door',version:1,holding:false,held:0,active:2,core_ready:true,body_spooling:false,replay:false,last_transition:{action:'release',at:new Date(now-300000).toISOString()}},continuity_door_error:null,

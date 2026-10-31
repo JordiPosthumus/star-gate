@@ -41,6 +41,9 @@ recipe:
 - **Telemetry is recipe-aware.** Decode and prefill rates, cache reuse, KV
   headroom, long-chat occupancy and queue state are shown per ring. The console
   labels a live sample differently from a session average or a stale sample.
+  Below the rates, one row per gateway admission slot shows prefill, decode,
+  idle and unknown over the last fifteen minutes. A slot is a connection, not a
+  conversation: the same conversation can use a different slot on its next turn.
 - **Thermal evidence has a real limit.** Spark ACPI zones are generic board
   zones, not a labelled CPU package. The console shows the kernel's critical
   trip point and the remaining margin instead of inventing a CPU threshold.

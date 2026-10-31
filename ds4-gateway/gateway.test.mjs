@@ -81,17 +81,23 @@ async function backend(id) {
       }
       if (p.stream) {
         res.writeHead(200, { 'content-type': 'text/event-stream' });
-        res.write('data: {"choices":[{"delta":{"reasoning_content":"thinking"}}]}\n\n');
-        const progress=p.progress?setInterval(()=>res.write('data: {"choices":[{"delta":{"reasoning_content":"working"}}]}\n\n'),15):null;
-        res.on('close',()=>clearInterval(progress));
+        let progress=null;
         const complete = () => {
           if (res.destroyed) return;
           ended = true;
           res.end('data: {"choices":[{"delta":{"content":"OK"}}],"usage":{"prompt_tokens":9000,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":8192}}}\n\ndata: [DONE]\n\n');
         };
         if(p.fixture_hold_stream){(b.heldStreams??=[]).push(complete);return;}
-        const timer = setTimeout(complete, p.delay ?? 10);
-        res.on('close', () => clearTimeout(timer));
+        const begin=()=>{
+          if(res.destroyed)return;
+          res.write('data: {"choices":[{"delta":{"reasoning_content":"thinking"}}]}\n\n');
+          progress=p.progress?setInterval(()=>res.write('data: {"choices":[{"delta":{"reasoning_content":"working"}}]}\n\n'),15):null;
+          const timer=setTimeout(complete,p.delay??10);
+          res.once('close',()=>clearTimeout(timer));
+        };
+        if(p.first_delay)setTimeout(begin,p.first_delay);
+        else begin();
+        res.on('close',()=>clearInterval(progress));
       } else {
         setTimeout(() => { if (!res.destroyed) { ended = true; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ node: id, body: body.toString() })); } }, p.delay ?? 0);
       }
@@ -112,6 +118,16 @@ test('DSG ingress credentials never cross the unauthenticated stock-DS4 boundary
   assert.equal(models.status,200);
   assert.ok(r.backends[0].modelHeaders.length>=2,'startup probe and proxied model-list request were observed');
   assert.ok(r.backends[0].modelHeaders.every(headers=>headers.authorization===undefined));
+});
+
+test('gateway publishes per-slot prefill and decode phases without request identity',async t=>{
+  const r=await rig(t,1),request=r.request(JSON.stringify({stream:true,first_delay:220,delay:500}),'slot-phase');
+  await until(()=>r.gateway.stats().workers[0].slot_activity.some(slot=>slot.state==='active'&&slot.phase==='prefill'),2000);
+  await until(()=>r.gateway.stats().workers[0].slot_activity.some(slot=>slot.state==='active'&&slot.phase==='decode'),2000);
+  const result=await request;assert.equal(result.status,200);
+  await until(()=>r.gateway.stats().workers[0].slot_activity.every(slot=>slot.state==='idle'&&slot.phase===null),2000);
+  const serialized=JSON.stringify(r.gateway.stats().workers[0].slot_activity);
+  assert.doesNotMatch(serialized,/slot-phase|prompt|request_id|messages/);
 });
 
 test('model discovery preserves query bytes without admitting alternate paths or methods',async t=>{
@@ -204,6 +220,10 @@ test('fresh TCP refusal certifies no worker dispatch and patient transport retri
   assert.equal(receipt.request_id,refused.headers['x-request-id']);
   assert.equal(receipt.retry_class,'wait_then_retry');assert.equal(b.records.length,0);
   assert.equal(r.gateway.stats().active,0);
+  const idleWorker=r.gateway.stats().workers[0];
+  assert.ok(Array.isArray(idleWorker.slot_activity));
+  assert.equal(idleWorker.slot_activity.length,idleWorker.max_concurrent_requests);
+  assert.ok(idleWorker.slot_activity.every(slot=>Number.isSafeInteger(slot.slot)&&slot.state==='idle'&&slot.phase===null));
   let waits=0,attempts=0;
   const baseUrl=`http://127.0.0.1:${r.address.port}/v1`;
   const patient=createContinuityFetch({baseUrl,fetchImpl:async(...args)=>{attempts++;return fetch(...args);},wait:async()=>{

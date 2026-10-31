@@ -128,6 +128,33 @@ These are observed values, not a prediction. A ring with no measured work says
 **unknown** rather than implying zero load. A paused ring is not called stale;
 the drain state is authoritative.
 
+### Per-slot activity
+
+Below the rates, each ring shows one row per gateway admission slot, not one row
+per conversation. A conversation can move to a different slot between turns, so
+the slot is the stable unit for occupancy and phase. The gateway reports only
+the slot index, `active`/`idle`/`reserved`, and a phase:
+
+- **prefill** (orange) until the first semantic token of a streaming request;
+- **decode** (green) after that first token;
+- **idle** (dark) when the slot is not admitting work;
+- **reserved** (brown) while a slot is held for a turn;
+- **unknown** (hatched) for a non-streaming or unobserved request, or a gap in
+  the sample stream.
+
+The dashboard samples the gateway every two seconds and keeps state transitions
+for fifteen minutes in memory. It does not interpolate across a gap and does not
+invent a phase. The history starts when the dashboard starts and does not
+backfill from request logs, so a freshly restarted dashboard shows an empty band
+until samples arrive. A dashboard restart clears the fifteen-minute history
+today.
+
+Slots are gateway admission slots. A client that talks directly to the engine is
+not in these bands; when the engine reports more running work than the gateway
+has active slots, the card says so instead of silently treating the extra work
+as idle. An older gateway that does not publish `slot_activity` shows **slot
+history is waiting** rather than a fabricated timeline.
+
 ## Watchdog boundary
 
 The ring watchdog remains the only process that may restart a ring. The console
