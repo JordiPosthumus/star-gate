@@ -43,13 +43,11 @@ export function ringMediaCatalog({rings = [], media = {}, now = Date.now()} = {}
   const allJobs = Array.isArray(media.jobs) ? media.jobs : [];
   const rows = (Array.isArray(rings) ? rings : []).map(ring => {
     if (!ring || typeof ring.id !== 'string') return null;
-    const maintenance = !!ring.maintenance;
-    const recipePeers = (Array.isArray(rings) ? rings : []).filter(other => other && other.id !== ring.id && other.mode === 'recipe' && !other.maintenance).length;
+    const recipePeers = (Array.isArray(rings) ? rings : []).filter(other => other && other.id !== ring.id && other.mode === 'recipe').length;
     const watchdogModeAware = ring.watchdog?.mode_aware === true;
     const mediaTarget = ring.media?.target ?? ring.head ?? null;
     const mediaEngine = ring.media?.engine ?? null;
     const planBlockers = [];
-    if (maintenance) planBlockers.push('Ring is under recipe work; finish or release it first.');
     if (!ring.media?.configured) planBlockers.push('No media target is recorded for this ring.');
     if (!mediaEngine) planBlockers.push('No media engine is recorded for this ring.');
     if (!mediaTarget) planBlockers.push('No media target host is recorded for this ring.');
@@ -64,7 +62,6 @@ export function ringMediaCatalog({rings = [], media = {}, now = Date.now()} = {}
       label: ring.label ?? ring.id,
       mode: ring.mode ?? 'unknown',
       head: ring.head ?? null,
-      maintenance: ring.maintenance ?? null,
       production: ring.production === true,
       media: {
         configured: ring.media?.configured === true,

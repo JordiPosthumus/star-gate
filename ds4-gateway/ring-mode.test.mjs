@@ -51,17 +51,13 @@ test('a mode change is blocked while the watchdog is still recipe-only', () => {
   assert.ok(plan.blocked_by.includes('watchdog_mode'));
 });
 
-test('media without an engine, a head or a clear maintenance state is blocked', () => {
+test('media without an engine or a head is blocked', () => {
   const noEngine = planRingModeTransition({rings: rings(), ringId: 'ring-a', toMode: 'media', watchdogModeAware: true, now: 1000});
   assert.ok(noEngine.blocked_by.includes('media_engine'));
   const noHead = rings();
   noHead[0].head = null;
   const noHeadPlan = planRingModeTransition({rings: noHead, ringId: 'ring-a', toMode: 'media', mediaEngine: {kind: 'comfyui'}, watchdogModeAware: true, now: 1000});
   assert.ok(noHeadPlan.blocked_by.includes('head_present'));
-  const maintenance = rings();
-  maintenance[0].maintenance = {state: 'recipe_work'};
-  const maintenancePlan = planRingModeTransition({rings: maintenance, ringId: 'ring-a', toMode: 'media', mediaEngine: {kind: 'comfyui'}, watchdogModeAware: true, now: 1000});
-  assert.ok(maintenancePlan.blocked_by.includes('maintenance_clear'));
 });
 
 test('the planner refuses a no-op, an unknown mode and an unknown ring', () => {

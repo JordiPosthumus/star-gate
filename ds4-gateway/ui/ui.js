@@ -1170,10 +1170,10 @@ function renderServerRecords(value){
   if(value.unavailable?.length){const p=document.createElement('p');p.textContent='Some configuration records could not be read. Existing files were preserved.';items.append(p);}
 }
 function ringStateLabel(state){
-  return ({healthy:'Healthy',maintenance:'Recipe work',down:'Down',degraded:'Unavailable',paused:'Paused',archived:'Archived',unknown:'Unknown'})[state]??String(state??'unknown');
+  return ({healthy:'Healthy',down:'Down',degraded:'Unavailable',paused:'Paused',archived:'Archived',unknown:'Unknown'})[state]??String(state??'unknown');
 }
 function ringModeLabel(mode){
-  return ({recipe:'Recipe',media:'Media',dev:'Dev',paused:'Paused',maintenance:'Recipe work'})[mode]??'Unknown';
+  return ({recipe:'Recipe',media:'Media',dev:'Dev',paused:'Paused'})[mode]??'Unknown';
 }
 function ringImageRoleLabel(role){
   return ({baseline:'baseline',candidate:'candidate',unknown:'role unknown'})[role]??'role unknown';
@@ -1215,8 +1215,7 @@ function ringRateMarkup(kind,label,value,scope,connected){
 }
 function ringCardMarkup(ring){
   const worker=ring.worker??{},health=ring.health??{},watchdog=ring.watchdog??{},telemetry=ring.telemetry??{},rates=ring.rates??{};
-  const state=health.state??'unknown',mode=ring.mode??'recipe',maintenance=ring.maintenance;
-  const conflict=(ring.alerts??[]).find(alert=>alert.kind==='maintenance_conflict');
+  const state=health.state??'unknown',mode=ring.mode??'recipe';
   const thermalCount=(ring.nodes??[]).filter(node=>node.thermal_warning).length;
   const active=Number.isFinite(telemetry.active)?fmtWhole(telemetry.active):'—';
   const queued=Number.isFinite(telemetry.queued)?fmtWhole(telemetry.queued):'—';
@@ -1228,15 +1227,12 @@ function ringCardMarkup(ring){
   const longText=Number.isFinite(telemetry.long_chat_slots)?`${fmtWhole(telemetry.long_chat_slots)} slots · ${fmtWhole(telemetry.long_chat_in_flight)} in flight`:'no live sample';
   const idle=rates.connected===true&&rates.phase==='idle'&&rates.decode_tps===0;
   const watchdogLabel=ringWatchdogLabel(watchdog.protection??'unknown');
-  const verdict=conflict
-    ?'Recipe work underway. Gateway traffic is still being routed to this ring.'
-    :maintenance?'Recipe work underway; readmission pending.'
-    :!worker.present?'Not registered with the gateway.'
+  const verdict=!worker.present?'Not registered with the gateway.'
     :!worker.is_healthy?'Endpoint unavailable.'
     :worker.drained?'Routing paused.'
     :'Serving normally.';
   const alignment=(ring.alignment??[]).map(row=>`<tr data-state="${esc(row.state??'unknown')}"><th scope="row">${esc(row.label)}</th><td>${esc(row.live??'unknown')}</td><td>${esc(row.recipe??'—')}</td><td>${esc(row.note??'')}</td></tr>`).join('');
-  const alerts=(ring.alerts??[]).filter(alert=>alert.kind!=='maintenance_conflict').map(alert=>`<li data-level="${esc(alert.level??'info')}">${esc(alert.text)}</li>`).join('');
+  const alerts=(ring.alerts??[]).map(alert=>`<li data-level="${esc(alert.level??'info')}">${esc(alert.text)}</li>`).join('');
   const recipe=ring.recipe??{};
   const recipeBits=[recipe.checkout?`checkout ${recipe.checkout}`:null,recipe.profile?`profile ${recipe.profile}`:null,recipe.revision?`revision ${recipe.revision}`:null,recipe.vllm_tree?`tree ${recipe.vllm_tree}`:null,recipe.image_cap?`image cap ${recipe.image_cap}`:null,recipe.image?`image ${recipe.image} (${ringImageRoleLabel(recipe.image_role)})`:'image unknown'].filter(Boolean);
   const media=ring.media??{};
@@ -1246,7 +1242,6 @@ function ringCardMarkup(ring){
 <div class="ring-rates">${ringRateMarkup('decode','DECODE',rates.decode_tps,idle?'live · idle':rates.decode_scope,rates.connected)}${ringRateMarkup('prefill','PREFILL',rates.prefill_tps,rates.prefill_scope,rates.connected)}</div>
 ${ringWorkBar(ring)}
 <p class="ring-verdict">${esc(verdict)}</p>
-${conflict?`<p class="ring-conflict">${esc(conflict.text)}</p>`:''}
 <div class="ring-inline"><span>${active} active</span><span>${queued} queued</span><span>${cacheText} cache</span><span>${sessions} sessions</span>${ring.worker?.drained===true?'<span class="ring-drained">drained</span>':''}</div>
 <div class="ring-actions"><button type="button" class="button ring-media-action" data-ring-media="${esc(ring.id)}" data-ring-media-label="${esc(ring.label??ring.id)}">Use for media</button></div>
 <details class="ring-details"><summary>Ring details</summary>
@@ -1267,10 +1262,9 @@ function renderRings(s,now){
   const title=$('rings-title'),subtitle=$('rings-subtitle');
   if(title)title.textContent=displayName;
   if(subtitle)subtitle.textContent=[recipe.served_model?`served as ${recipe.served_model}`:null,recipe.model&&recipe.model!==displayName?recipe.model:null,recipe.topology??null].filter(Boolean).join(' · ')||'Recipe identity unavailable.';
-  const serving=rings.filter(ring=>ring.production).length,maintenance=rings.filter(ring=>ring.maintenance).length,thermal=Number.isSafeInteger(counts.thermal)?counts.thermal:rings.reduce((total,ring)=>total+(ring.nodes??[]).filter(node=>node.thermal_warning).length,0);
-  status.textContent=`${fmtWhole(counts.total)} rings · ${fmtWhole(serving)} serving · ${fmtWhole(maintenance)} recipe work${thermal?` · ${fmtWhole(thermal)} hot nodes`:''}`;
+  const serving=rings.filter(ring=>ring.production).length,paused=Number.isSafeInteger(counts.paused)?counts.paused:rings.filter(ring=>ring.mode==='paused').length,thermal=Number.isSafeInteger(counts.thermal)?counts.thermal:rings.reduce((total,ring)=>total+(ring.nodes??[]).filter(node=>node.thermal_warning).length,0);
+  status.textContent=`${fmtWhole(counts.total)} rings · ${fmtWhole(serving)} serving${paused?` · ${fmtWhole(paused)} paused`:''}${thermal?` · ${fmtWhole(thermal)} hot nodes`:''}`;
   const items=[];
-  for(const ring of rings){const conflict=(ring.alerts??[]).find(alert=>alert.kind==='maintenance_conflict');if(conflict)items.push({level:'warn',text:conflict.text});}
   if(thermal){
     let hottest=null;
     for(const ring of rings)for(const node of ring.nodes??[]){if(!node.thermal_warning)continue;const temperature=node.acpi_temperature_c??node.cpu_temperature_c;if(Number.isFinite(temperature)&&(!hottest||temperature>hottest.temperature))hottest={node,temperature};}
@@ -1859,7 +1853,7 @@ const setRingMediaEngine=id=>{ringMediaEngine=id;for(const button of ringMediaDi
 function renderRingMediaDialog(){
   const status=ringMediaDialog.querySelector('#ring-media-status'),engines=ringMediaDialog.querySelector('.ring-media-engines'),result=ringMediaDialog.querySelector('.ring-media-result');
   if(!ringMediaRing){status.textContent='This ring is not in the ring media catalog.';engines.replaceChildren();result.replaceChildren();return;}
-  status.textContent=`${ringMediaRing.label} · ${ringMediaRing.mode}${ringMediaRing.maintenance?' · recipe work, switching blocked':''} · head ${ringMediaRing.head??'unknown'}.`;
+  status.textContent=`${ringMediaRing.label} · ${ringMediaRing.mode} · head ${ringMediaRing.head??'unknown'}.`;
   engines.replaceChildren(...ringMediaEngines().map(engine=>{
     const button=document.createElement('button');button.type='button';button.className='ring-media-engine';button.dataset.ringMediaEngine=engine.id;button.setAttribute('aria-pressed',String(engine.id===ringMediaEngine));button.title=engine.reason??'';
     const strong=document.createElement('strong');strong.textContent=engine.label;const kind=document.createElement('span');kind.textContent=engine.kind;const small=document.createElement('small');small.textContent=engine.configured?'Configured':'Not configured';button.append(strong,kind,small);return button;

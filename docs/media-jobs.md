@@ -26,7 +26,7 @@ they predate rings. Existing jobs and results remain below.
 
 The plan is currently **plan-only**. The runtime has no ring media executor yet:
 no ring is drained, stopped, started or switched by the UI or API. A plan that
-would leave no recipe ring, a ring under recipe work, a ring with no media target,
+would leave no recipe ring, a ring with no media target,
 a recipe-only watchdog, or a missing media engine is blocked before any action.
 
 ### Ring media API

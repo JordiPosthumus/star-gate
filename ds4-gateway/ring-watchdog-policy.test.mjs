@@ -29,11 +29,10 @@ test('watchdog policy waits for the failure threshold before restarting a recipe
   assert.equal(decision.reason, 'recipe_dark');
 });
 
-test('watchdog policy never restarts when disarmed, paused or under maintenance', () => {
+test('watchdog policy never restarts when disarmed or paused', () => {
   assert.equal(watchdogPolicy({...base, armed: false}).reason, 'watchdog_disarmed');
   assert.equal(watchdogPolicy({...base, paused: true}).reason, 'watchdog_paused');
-  assert.equal(watchdogPolicy({...base, maintenance: true}).reason, 'maintenance');
-  for (const decision of [watchdogPolicy({...base, armed: false}), watchdogPolicy({...base, paused: true}), watchdogPolicy({...base, maintenance: true})]) {
+  for (const decision of [watchdogPolicy({...base, armed: false}), watchdogPolicy({...base, paused: true})]) {
     assert.equal(decision.restart, null);
     assert.notEqual(decision.action, 'restart');
   }
@@ -48,8 +47,12 @@ test('watchdog policy treats dev and paused modes as no-restart modes', () => {
   assert.equal(paused.action, 'observe');
   assert.equal(paused.reason, 'paused_expected');
   const answering = watchdogPolicy({...base, mode: 'paused', supportedModes: ['recipe', 'paused'], probe: 'healthy'});
-  assert.equal(answering.action, 'notify');
-  assert.equal(answering.reason, 'paused_but_answering');
+  assert.equal(answering.action, 'observe');
+  assert.equal(answering.reason, 'paused_expected');
+  const unsupported = watchdogPolicy({...base, mode: 'paused', supportedModes: ['recipe']});
+  assert.equal(unsupported.action, 'observe');
+  assert.equal(unsupported.reason, 'paused_expected');
+  assert.equal(unsupported.mode_compatible, true);
 });
 
 test('watchdog policy restarts only the media engine in media mode', () => {

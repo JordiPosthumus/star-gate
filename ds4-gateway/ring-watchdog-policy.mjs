@@ -33,7 +33,6 @@ export function watchdogPolicy({
   supportedModes = ['recipe'],
   armed = false,
   paused = false,
-  maintenance = false,
   probe = 'unknown',
   failures = 0,
   container = 'unknown',
@@ -49,7 +48,9 @@ export function watchdogPolicy({
   const rateLimit = Math.max(0, finite(rateLimitMs, 0, 7 * 24 * 60 * 60 * 1000, 600000));
   const count = Math.max(0, Math.floor(finite(failures, 0, 1_000_000, 0)));
   const supported = Array.isArray(supportedModes) ? supportedModes.filter(value => MODES.has(value)) : [];
-  const modeCompatible = supported.includes(mode);
+  // A drained/paused ring is an expected state. It does not need the watchdog
+  // to support a restart mode; the policy below simply observes it.
+  const modeCompatible = mode === 'paused' || supported.includes(mode);
   const normalizedProbe = PROBES.has(probe) ? probe : 'unknown';
   const normalizedContainer = CONTAINERS.has(container) ? container : 'unknown';
   const base = {
@@ -90,12 +91,8 @@ export function watchdogPolicy({
   }
 
   if (mode === 'paused') {
-    return normalizedProbe === 'healthy'
-      ? result('notify', 'paused_but_answering', 'The ring is marked paused but its endpoint is answering. No restart.')
-      : result('observe', 'paused_expected', 'The ring is marked paused; a dark endpoint is expected and no restart was attempted.');
+    return result('observe', 'paused_expected', 'The ring is paused; no restart was attempted.');
   }
-
-  if (maintenance) return result('observe', 'maintenance', 'The ring is under maintenance; no automatic restart.');
 
   if (normalizedProbe === 'healthy') return result('observe', 'healthy', 'The ring answered its mode-appropriate probe.');
   if (normalizedProbe === 'unknown') return result('observe', 'probe_unknown', 'No defensible probe result; no restart.');
@@ -136,10 +133,10 @@ export function watchdogCoverage({mode = 'recipe', supportedModes = [], armed = 
     schema: 1,
     mode,
     supported_modes: supported,
-    mode_compatible: supported.includes(mode),
+    mode_compatible: mode === 'paused' || supported.includes(mode),
     armed: armed === true,
     paused: paused === true,
     stale: stale === true,
-    state: !supported.includes(mode) ? 'unsupported_mode' : paused ? 'paused' : !armed ? 'disarmed' : stale ? 'stale' : 'observing',
+    state: !(mode === 'paused' || supported.includes(mode)) ? 'unsupported_mode' : paused ? 'paused' : !armed ? 'disarmed' : stale ? 'stale' : 'observing',
   };
 }

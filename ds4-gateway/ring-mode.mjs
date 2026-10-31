@@ -28,8 +28,8 @@ const phase = (name, detail, extra = {}) => ({phase: name, detail, ...extra});
  * returned object is safe to display but is not an execution receipt.
  *
  * A target other than `recipe` is refused when it would leave no other ring on
- * recipe. A ring under maintenance cannot be switched. Media requires an
- * engine descriptor; recipe and dev require their own profile references.
+ * recipe. Media requires an engine descriptor; recipe and dev require their
+ * own profile references.
  */
 export function planRingModeTransition({
   rings = [],
@@ -51,13 +51,12 @@ export function planRingModeTransition({
   const profile = text(devProfile, 160);
   const recipeProfile = text(ring?.recipe?.profile, 160);
 
-  const recipePeers = (Array.isArray(rings) ? rings : []).filter(row => row && row.id !== ringId && row.mode === 'recipe' && !row.maintenance).length;
+  const recipePeers = (Array.isArray(rings) ? rings : []).filter(row => row && row.id !== ringId && row.mode === 'recipe').length;
   const needsRecipePeer = target !== null && target !== 'recipe';
   const guards = [
     guard('ring_exists', !!ring, ring ? `Ring ${ringId} is known.` : `Ring ${ringId} is not in the private ring metadata.`),
     guard('mode_change', !!ring && from !== null && target !== null && from !== target, !ring ? 'No ring to compare.' : from === target ? `Ring ${ringId} is already in ${from} mode.` : `Transition ${from ?? 'unknown'} to ${target ?? 'unknown'}.`),
     guard('target_mode', target !== null, target ? `${target} is a known ring mode.` : `${toMode ?? 'missing'} is not a ring mode.`),
-    guard('maintenance_clear', !!ring && !ring.maintenance, ring?.maintenance ? `Ring ${ringId} is under maintenance; finish or release that work first.` : 'No maintenance state is recorded.'),
     guard('head_present', !needsRecipePeer || !!text(ring?.head, 160), needsRecipePeer ? (ring?.head ? `Ring head ${ring.head} is recorded.` : 'A ring head is required for this transition.') : 'A recipe-to-recipe plan needs no head change.'),
     guard('recipe_peer', !needsRecipePeer || recipePeers > 0, needsRecipePeer ? (recipePeers > 0 ? `${recipePeers} other ring${recipePeers === 1 ? '' : 's'} remain on recipe.` : 'This would leave no other ring on recipe.') : 'The target is recipe; no recipe peer guard is needed.'),
     guard('watchdog_mode', target === 'recipe' || watchdogModeAware === true, target === 'recipe' ? 'The recipe watchdog does not need a mode switch.' : watchdogModeAware ? 'The watchdog is mode-aware.' : 'The watchdog is recipe-only; it must be mode-aware before this ring changes mode.'),

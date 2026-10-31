@@ -79,24 +79,16 @@ intentionally small:
         "max_parallel_prefills": 1,
         "prefix_cache_retention_interval": 512,
         "kv_gate_tokens": 5366846
-      },
-      "maintenance": null
+      }
     }
   ]
 }
 ```
 
-`maintenance` is an annotation, not a switch. The gateway's `drained` state is
-the single source of truth. The console shows **Recipe work** only when the
-gateway reports the ring drained and the annotation exists. If the annotation
-exists but the gateway is not drained, the console warns and keeps showing the
-live mode; if the ring is drained without an annotation, it shows **Drained**.
-A ring with recipe work still exposes its assigned-session count, watchdog state
-and thermal evidence.
-
-There is no ring-maintenance write API. Drain and resume through the existing
-gateway control socket; clear the annotation when readmitting. The console only
-reads the drain state and renders it.
+The gateway's `drained` state is the only paused state. A drained ring is shown
+**Paused**. Drain and resume through the existing gateway control socket. A
+paused ring is expected to be dark, so the watchdog observes it without warning
+or restart.
 
 The recipe node map is the node identity. `name` is the recipe node name, taken
 from the recipe's `config/nodes-<ring>.local.json`; `ssh` is the gateway's
@@ -109,9 +101,8 @@ fingerprints. The console says **image unknown** when it has not been recorded.
 `image_role` is `baseline` or `candidate`; a candidate is not presented as the
 promoted baseline.
 
-`mode` is one of `recipe`, `media`, `dev` or `paused`; a drained ring with a
-recipe-work annotation is shown as `maintenance`. The mode is a label today,
-not a switch. A media target
+`mode` is one of `recipe`, `media`, `dev` or `paused`; a drained ring is shown
+as `paused`. The mode is a label today, not a switch. A media target
 can be recorded under `media`:
 
 ```json
@@ -134,10 +125,8 @@ totals, work share, KV headroom, long-chat occupancy, watchdog and alignment are
 behind **Ring details**.
 
 These are observed values, not a prediction. A ring with no measured work says
-**unknown** rather than implying zero load. A ring under recipe work is not
-called stale: recipe work is authoritative. If the gateway is still routing
-traffic to it, that is a separate **routing conflict** and is shown as one
-attention line with the active and last-hour counts.
+**unknown** rather than implying zero load. A paused ring is not called stale;
+the drain state is authoritative.
 
 ## Watchdog boundary
 
@@ -211,21 +200,6 @@ A failed probe during boot is **not** a fault. Cold boot can take up to about
 or marked failed only because `/v1/models` is not ready while the engine is
 still loading. The recipe agent's explicit safe-to-readmit signal is required;
 health alone is not consent.
-
-## Maintenance protocol
-
-The recipe agent posts two one-line signals:
-
-- `ring2 down for <purpose>, ETA <n> min`
-- `ring2 readmitted <HH:MM>, verified: /health 200, /v1/models 200,
-  2-token completion 200, cluster-ready marker on all nodes`
-
-Star Gate drains the worker and writes the annotation on the first signal. On
-the second, it verifies the gateway is not drained and clears the annotation.
-The annotation does **not** auto-expire silently: if the worker is resumed
-without a readmission signal, the console keeps the stale-annotation warning.
-A generic health probe is not a recipe readmission; the recipe readiness gate
-is separate.
 
 ## Current limits
 

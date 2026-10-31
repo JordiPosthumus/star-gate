@@ -56,18 +56,6 @@ function nodeForMetadata(raw) {
   };
 }
 
-function maintenanceForDisplay(raw) {
-  if (!isObject(raw)) return null;
-  const state = text(raw.state, 32) ?? 'maintenance';
-  const note = text(raw.note, 240) ?? 'Readmission pending.';
-  return {
-    state,
-    owner: text(raw.owner, 80),
-    note,
-    since: timestamp(raw.since),
-  };
-}
-
 export function sanitizeRingMetadata(raw) {
   if (!isObject(raw) || raw.schema !== RING_CONSOLE_SCHEMA) {
     return {available: false, error: 'Ring metadata schema is missing or unsupported.'};
@@ -114,7 +102,6 @@ export function sanitizeRingMetadata(raw) {
       image_role: oneOf(item.recipe.image_role, ['baseline', 'candidate', 'unknown']),
       image_observed_at: timestamp(item.recipe.image_observed_at),
     } : {};
-    const maintenance = maintenanceForDisplay(item.maintenance);
     const mode = oneOf(item.mode, ['recipe', 'media', 'dev', 'paused'], 'recipe');
     const media = isObject(item.media) ? {
       configured: true,
@@ -131,7 +118,6 @@ export function sanitizeRingMetadata(raw) {
       nodes,
       recipe: ringRecipe,
       nominal: nominalForDisplay(item.nominal),
-      maintenance,
       mode,
       media,
       mode_note: text(item.mode_note, 240),
@@ -374,16 +360,15 @@ function alignmentRow(key, label, live, recipe, state, note) {
   return {key, label, live, recipe, state, note};
 }
 
-function healthFor(ring, worker, maintenance) {
-  if (maintenance) return {state: 'maintenance', label: 'Recipe work', reason: maintenance.note};
+function healthFor(ring, worker) {
   if (!worker.present) return {state: 'unknown', label: 'Not registered', reason: 'No gateway worker uses this ring id.'};
   if (worker.archived) return {state: 'archived', label: 'Archived', reason: 'Registered but hidden from the fleet.'};
   if (worker.drained) return {
     state: 'paused',
-    label: 'Drained',
+    label: 'Paused',
     reason: worker.operator_paused
-      ? `Gateway routing is paused by the operator${worker.probe_error ? `; last probe: ${worker.probe_error}` : ''}. No recipe-work annotation is recorded.`
-      : `Gateway routing is paused${worker.probe_error ? `; last probe: ${worker.probe_error}` : ''}. No recipe-work annotation is recorded.`,
+      ? `Gateway routing is paused by the operator${worker.probe_error ? `; last probe: ${worker.probe_error}` : ''}.`
+      : `Gateway routing is paused${worker.probe_error ? `; last probe: ${worker.probe_error}` : ''}.`,
   };
   if (!worker.is_healthy) return {state: 'degraded', label: 'Unavailable', reason: worker.probe_error ? `Last probe: ${worker.probe_error}` : 'Endpoint readiness is unavailable.'};
   return {state: 'healthy', label: 'Healthy', reason: 'Endpoint ready; routing is enabled.'};
@@ -508,21 +493,17 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
   const queueTimeout = integer(gateway?.queue_timeout_ms);
   const rings = metadata.rings.map(ring => {
     const worker = workerForDisplay(workers.get(ring.id));
-    // The gateway drain is the single source of truth. The metadata annotation
-    // only explains why a drained ring is held; it never overrides the gateway.
-    const maintenance = ring.maintenance && worker.drained ? ring.maintenance : null;
-    const maintenanceAnnotation = ring.maintenance;
-    const mode = worker.drained
-      ? (maintenance ? 'maintenance' : 'paused')
-      : (ring.mode === 'maintenance' ? 'recipe' : ring.mode);
-    const health = healthFor(ring, worker, maintenance);
+    // The gateway drain is the only paused/readiness state. There is no
+    // separate recipe-work annotation to reconcile.
+    const mode = worker.drained ? 'paused' : ring.mode;
+    const health = healthFor(ring, worker);
     const serving = worker.present && worker.is_healthy && !worker.drained && !worker.archived;
     const production = serving;
     const ringWatchdog = watchdog?.rings?.[ring.id] ?? {protection: 'unknown', armed: false, paused: false, interval_ms: null, last_probe_at: null, failures: null, last_restart_at: null, last_event: null, last_result: null, stale: true, launchd_label: null};
     const cache = workByRing.get(ring.id);
     const workShare = cache && cache.completed !== null && cache.completed > 0 && totalWorkTokens > 0 ? cache.tokens / totalWorkTokens : null;
     const telemetry = telemetryFor(ring, worker, cache, workShare, serving, production);
-    const modeCompatible = mode === 'maintenance' || supportedModes.includes(mode);
+    const modeCompatible = mode === 'paused' || supportedModes.includes(mode);
     const nominal = ring.nominal;
     const liveLong = worker.admission?.long_chat;
     const liveKv = worker.admission?.kv_gate;
@@ -571,10 +552,7 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
     ];
     const nodes = ring.nodes.map(node => nodeForDisplay(node, hardware.get(node.hardware)));
     const alerts = [];
-    if (maintenance) alerts.push({level: 'info', text: `${ring.label} is drained for recipe work; readmission is pending.`});
-    else if (maintenanceAnnotation) alerts.push({level: 'warn', kind: 'maintenance_conflict', text: `${ring.label} has a recipe-work annotation, but the gateway is not drained. The annotation is not a switch; drain the worker or clear the annotation.`});
-    else if (worker.drained) alerts.push({level: 'info', text: `${ring.label} is drained; no recipe-work annotation is recorded.`});
-    else if (!production) alerts.push({level: 'warn', text: `${ring.label} is not serving production traffic.`});
+    if (!worker.drained && !production) alerts.push({level: 'warn', text: `${ring.label} is not serving production traffic.`});
     if (worker.assigned_sessions !== null && worker.assigned_sessions > 0 && !production) alerts.push({level: 'warn', text: `${formatTokens(worker.assigned_sessions)} conversation-affinity assignments are recorded for ${ring.label} while it is not serving production.`});
     if (ringWatchdog.protection === 'disarmed') alerts.push({level: 'warn', text: `The watchdog is disarmed; ${ring.label} will not be restarted automatically.`});
     if (ringWatchdog.stale) alerts.push({level: 'warn', text: `The watchdog probe for ${ring.label} is stale or missing.`});
@@ -594,10 +572,7 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
       nodes,
       recipe: ring.recipe,
       nominal,
-      maintenance,
-      maintenance_annotation: maintenanceAnnotation,
       mode,
-      mode_annotation: ring.mode,
       mode_note: ring.mode_note,
       media: ring.media,
       context_policy: ring.context_policy,
@@ -619,7 +594,7 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
       alerts,
     };
   });
-  const counts = {total: rings.length, healthy: 0, production: 0, recipe: 0, media: 0, dev: 0, paused: 0, maintenance: 0, down: 0, unknown: 0, thermal: 0};
+  const counts = {total: rings.length, healthy: 0, production: 0, recipe: 0, media: 0, dev: 0, paused: 0, down: 0, unknown: 0, thermal: 0};
   for (const ring of rings) {
     if (ring.health.state === 'healthy') counts.healthy++;
     if (ring.production) counts.production++;
@@ -627,16 +602,14 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
     if (ring.mode === 'media') counts.media++;
     if (ring.mode === 'dev') counts.dev++;
     if (ring.mode === 'paused') counts.paused++;
-    if (ring.maintenance) counts.maintenance++;
     if (['down', 'degraded'].includes(ring.health.state)) counts.down++;
     if (ring.health.state === 'unknown') counts.unknown++;
     counts.thermal += ring.nodes.filter(node => node.thermal_warning).length;
   }
   const notes = [];
   for (const ring of rings) {
-    if (ring.maintenance) notes.push({level: 'info', text: `${ring.label}: ${ring.maintenance.note}${ring.maintenance.owner ? ` (${ring.maintenance.owner})` : ''}`});
     if (ring.worker.assigned_sessions !== null && ring.worker.assigned_sessions > 0 && !ring.production) notes.push({level: 'warn', text: `${ring.label} has ${formatTokens(ring.worker.assigned_sessions)} assigned sessions while not serving production.`});
-    for (const alert of ring.alerts) if (['thermal', 'watchdog_mode', 'maintenance_conflict'].includes(alert.kind)) notes.push(alert);
+    for (const alert of ring.alerts) if (['thermal', 'watchdog_mode'].includes(alert.kind)) notes.push(alert);
   }
   const candidateRings = rings.filter(ring => ring.recipe.image_role === 'candidate');
   if (candidateRings.length) notes.push({level: 'info', text: `${candidateRings.map(ring => ring.label).join(', ')} running a candidate image; telemetry is tagged by image and is not mixed with the baseline.`});

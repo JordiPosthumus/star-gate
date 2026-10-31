@@ -71,7 +71,6 @@
         "kv_gate_tokens": 5366846
       },
       "context_policy": "The pool context limit is an operator choice; this console does not change it.",
-      "maintenance": null,
       "media": {
         "engine": "h3",
         "target": "spark-c",
@@ -131,8 +130,7 @@
         "kv_cache_memory_gb": 11.27,
         "kv_gate_tokens": null
       },
-      "context_policy": "The pool context limit is an operator choice; this console does not change it.",
-      "maintenance": null
+      "context_policy": "The pool context limit is an operator choice; this console does not change it."
     }
   ]
 }

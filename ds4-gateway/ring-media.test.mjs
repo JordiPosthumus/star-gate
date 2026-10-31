@@ -7,7 +7,6 @@ const ring = (id, extra = {}) => ({
   label: id,
   mode: 'recipe',
   head: `head-${id}`,
-  maintenance: null,
   production: true,
   media: {configured: false, engine: null, target: null, state: 'not_configured'},
   watchdog: {mode_aware: true},
@@ -48,15 +47,11 @@ test('a configured ring with a recipe peer can plan media but still cannot switc
   assert.equal(plan.phases.find(row => row.phase === 'starting_media').target, 'head-a');
 });
 
-test('maintenance, a missing recipe peer and a recipe-only watchdog block the media plan', () => {
+test('a missing recipe peer and a recipe-only watchdog block the media plan', () => {
   const configured = ring('a', {media: {configured: true, engine: 'h3', target: 'head-a'}});
-  const maintenance = ring('a', {maintenance: {state: 'recipe_work'}, media: configured.media});
   const noPeer = ringMediaCatalog({rings: [configured, ring('b', {mode: 'paused'})], media, now: 1000});
   assert.equal(noPeer.rings[0].media.can_plan, false);
   assert.ok(noPeer.rings[0].media.plan_blockers.some(text => /No other ring is on recipe/.test(text)));
-  const planMaintenance = planRingMedia({rings: [maintenance, ring('b')], ringId: 'a', engineId: 'h3', media, now: 1000});
-  assert.equal(planMaintenance.ok, false);
-  assert.ok(planMaintenance.blocked_by.includes('maintenance_clear'));
   const recipeOnly = ring('a', {media: configured.media, watchdog: {mode_aware: false}});
   const planWatchdog = planRingMedia({rings: [recipeOnly, ring('b')], ringId: 'a', engineId: 'h3', media, now: 1000});
   assert.equal(planWatchdog.ok, false);

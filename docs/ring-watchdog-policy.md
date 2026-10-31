@@ -16,16 +16,16 @@ next deployment; they do not arm or restart anything.
 | `recipe` | The recipe's readiness endpoint. | Yes, after the failure threshold, when armed and corroborated. Restarts the recipe ring. |
 | `media` | The media engine's readiness endpoint. | Yes, only when a media engine target is configured and at least one other ring is still on `recipe`. Restarts the media engine only. |
 | `dev` | Whatever the operator configured. | No. A dark development ring notifies; it is never restarted automatically. |
-| `paused` | The ring's endpoint. | No. A dark paused ring is expected. An answering paused ring notifies because the state is inconsistent. |
+| `paused` | The ring's endpoint. | No. A paused ring is expected; it is observed without notification or restart. |
 
-A ring under maintenance is observed but never restarted automatically. The
-watchdog must not override the owner of a recipe experiment.
 
 ## Decision order
 
 1. An unknown mode, or a mode the watchdog does not support, is **blocked**.
+   `paused` is always an expected no-restart state, even when it is not in the
+   configured support list.
 2. A paused watchdog notifies on a dark ring and never restarts.
-3. `dev`, `paused` and maintenance are no-restart states.
+3. `dev` and `paused` are no-restart states.
 4. A healthy probe resets the failure count.
 5. An unknown probe stays **unknown**; it is never treated as healthy.
 6. A failed probe below the failure threshold is observed.
@@ -54,7 +54,6 @@ watchdogPolicy({
   supportedModes,
   armed,
   paused,
-  maintenance,
   probe: 'healthy' | 'failed' | 'unknown',
   failures,              // consecutive failures including this probe
   container: 'running' | 'not_running' | 'unknown',

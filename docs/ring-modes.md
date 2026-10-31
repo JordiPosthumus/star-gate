@@ -10,10 +10,9 @@ modes:
 | `dev` | A development profile is using the ring; no production claim. |
 | `paused` | The ring is intentionally stopped. |
 
-A ring under recipe work is a **maintenance annotation**, not a fifth mode and
-not a separate switch. The gateway's drain state is authoritative; the
-annotation only explains why the ring is held. It is expected to be dark and
-must not be switched until the work is released.
+A paused ring is the `paused` mode. The gateway's drain state is authoritative.
+A paused ring is expected to be dark and must not be switched until the work is
+released.
 
 ## Plan first
 
@@ -46,7 +45,6 @@ A plan is refused when any of these is false:
 
 - the ring exists in the private ring metadata;
 - the target is a known mode and differs from the current mode;
-- the ring is not under maintenance;
 - the watchdog is mode-aware for any target other than `recipe`;
 - a ring head is recorded for a transition away from recipe;
 - at least one **other** ring remains on `recipe` whenever the target is
@@ -90,9 +88,8 @@ operator decision.
 The planner and its fixture tests are in the repository. The runtime has **not**
 been wired to execute a transition, no ring is switched by the dashboard, and
 there is no ring-maintenance write API. Drain and resume use the existing
-gateway control socket.
-Ring 2 is still under recipe work. The mode-aware watchdog policy is also tested
-but not wired; see [Ring watchdog policy](ring-watchdog-policy.md).
+gateway control socket. The mode-aware watchdog policy is also tested but not
+wired; see [Ring watchdog policy](ring-watchdog-policy.md).
 
 Do not treat a successful plan as a serving claim. The plan says what would
 happen; only the executor's receipt and a verified readiness probe say what did

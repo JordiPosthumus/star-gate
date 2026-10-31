@@ -11,8 +11,8 @@ function renderRingMedia(value){
   host.replaceChildren(...catalog.rings.map(ring=>{
     const card=el('article',undefined,'media-ring-card');card.dataset.mode=ring.mode;
     const head=el('div',undefined,'media-ring-head');head.append(el('h3',ring.label));
-    const badge=el('span',ring.mode==='media'?'On media':ring.maintenance?'Recipe work':ring.mode==='recipe'?'Recipe':ring.mode,'media-ring-mode');badge.dataset.mode=ring.mode;head.append(badge);card.append(head);
-    card.append(el('p',`Head ${ring.head??'unknown'} · ${ring.maintenance?'readmission pending':'no maintenance hold'}`, 'muted'));
+    const badge=el('span',ring.mode==='media'?'On media':ring.mode==='recipe'?'Recipe':ring.mode,'media-ring-mode');badge.dataset.mode=ring.mode;head.append(badge);card.append(head);
+    card.append(el('p',`Head ${ring.head??'unknown'}`, 'muted'));
     const engines=el('div',undefined,'media-ring-engines');
     for(const engine of ring.media?.engines??[]){const chip=el('span',`${engine.label} · ${engine.kind}`,'media-ring-engine');chip.dataset.state=engine.ready?'ready':engine.configured?'configured':'available';chip.title=engine.reason??'';engines.append(chip);}
     card.append(engines);

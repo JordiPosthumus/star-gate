@@ -47,18 +47,17 @@ const metadata = sanitizeRingMetadata({
       {name: 'Spark 2', recipe_name: 'spark2', role: 'worker', hardware: 'spark2'},
       {name: 'Spark 3', recipe_name: 'spark3', role: 'worker', hardware: 'spark3'},
       {name: 'Spark 4', recipe_name: 'spark4', role: 'worker', hardware: 'spark4'},
-    ], maintenance: {state: 'recipe_work', owner: 'SparkSetup agent', note: 'Down for recipe work; readmission pending.', since: '2026-10-30T07:35:00-03:00'}}),
+    ]}),
     {id: '', label: 'Invalid'},
   ],
 });
 
-test('ring metadata keeps 3- and 4-node shapes, maintenance ownership and bounded values', () => {
+test('ring metadata keeps 3- and 4-node shapes and bounded values', () => {
   assert.equal(metadata.available, true);
   assert.equal(metadata.rings.length, 2);
   assert.equal(metadata.rings[0].nodes.length, 3);
   assert.equal(metadata.rings[1].nodes.length, 4);
   assert.equal(metadata.rings[1].shape, 'tp4-ring');
-  assert.equal(metadata.rings[1].maintenance.owner, 'SparkSetup agent');
   assert.equal(metadata.rings[1].nominal.max_num_seqs, 8);
   assert.equal(metadata.rings[1].head, 'spark1');
   assert.equal(sanitizeRingMetadata({schema: 2}).available, false);
@@ -168,7 +167,7 @@ test('ring console keeps production, maintenance and unknown states separate and
   assert.equal(console.read_only, true);
   assert.equal(console.counts.total, 2);
   assert.equal(console.counts.production, 1);
-  assert.equal(console.counts.maintenance, 1);
+  assert.equal(console.counts.paused, 1);
   assert.equal(console.rings[0].health.state, 'healthy');
   assert.equal(console.rings[0].production, true);
   assert.equal(console.rings[0].nodes.length, 3);
@@ -205,11 +204,11 @@ test('ring console keeps production, maintenance and unknown states separate and
   assert.equal(console.rings[0].alignment.find(row => row.key === 'long_chat').state, 'review');
   assert.equal(console.rings[0].alignment.find(row => row.key === 'kv_gate').state, 'review');
   assert.equal(console.rings[0].alignment.find(row => row.key === 'turns').state, 'review');
-  assert.equal(console.rings[1].health.state, 'maintenance');
+  assert.equal(console.rings[1].health.state, 'paused');
+  assert.equal(console.rings[1].mode, 'paused');
   assert.equal(console.rings[1].production, false);
   assert.equal(console.rings[1].nodes.length, 4);
   assert.equal(console.rings[1].worker.assigned_sessions, 210);
-  assert.ok(console.rings[1].alerts.some(alert => /recipe work/i.test(alert.text)));
   assert.ok(console.notes.some(note => /transplant is paused/i.test(note.text)));
   assert.ok(console.notes.some(note => /watchdog is paused/i.test(note.text)));
   assert.ok(console.notes.some(note => /210 assigned sessions/i.test(note.text)));
@@ -257,31 +256,7 @@ test('ring modes and watchdog coverage are explicit, and media mode is not claim
   assert.deepEqual(result.watchdog.supported_modes, ['recipe']);
 });
 
-test('a maintenance annotation cannot override the gateway drain state', () => {
-  const maintenanceMetadata = sanitizeRingMetadata({
-    schema: 1,
-    recipe: {name: 'spark-ds41f', display_name: 'DeepSeek-V4.1-Flash'},
-    watchdog: {supported_modes: ['recipe']},
-    rings: [ring('ring2', {mode: 'maintenance', maintenance: {state: 'recipe_work', note: 'readmission pending'}})],
-  });
-  const gateway = {
-    workers: [{id: 'ring2', is_healthy: true, drained: false, load: 1, queued: 0, assigned_sessions: 10, context_length: 1048576, max_concurrent_requests: 8}],
-    session_transplant: {rings: [{id: 'ring2', work_last_hour: {completed: 5, tokens: 500, prompt_tokens: 450, cached_tokens: 400, cache_hit: 0.8, cache_health: 'green'}}]},
-  };
-  const result = ringConsoleForDisplay({metadata: maintenanceMetadata, gateway, hardwareMachines: [], watchdog: null, now: 1000});
-  assert.equal(result.rings[0].health.state, 'healthy');
-  assert.equal(result.rings[0].mode, 'recipe');
-  assert.equal(result.rings[0].production, true);
-  assert.equal(result.rings[0].maintenance, null);
-  assert.equal(result.rings[0].maintenance_annotation.note, 'readmission pending');
-  assert.equal(result.rings[0].telemetry.serving, true);
-  assert.equal(result.rings[0].telemetry.gateway_ready, true);
-  assert.equal(result.rings[0].telemetry.admission_evidence, 'live');
-  assert.ok(result.rings[0].alerts.some(alert => alert.kind === 'maintenance_conflict' && /not drained/i.test(alert.text)));
-  assert.ok(result.notes.some(note => /not drained/i.test(note.text)));
-});
-
-test('a drained ring without a recipe-work annotation is paused, not recipe work', () => {
+test('a drained ring is paused without a separate annotation', () => {
   const plain = sanitizeRingMetadata({
     schema: 1,
     recipe: {name: 'spark-ds41f', display_name: 'DeepSeek-V4.1-Flash'},
@@ -293,10 +268,12 @@ test('a drained ring without a recipe-work annotation is paused, not recipe work
   };
   const result = ringConsoleForDisplay({metadata: plain, gateway, hardwareMachines: [], watchdog: null, now: 1000});
   assert.equal(result.rings[0].health.state, 'paused');
-  assert.equal(result.rings[0].health.label, 'Drained');
+  assert.equal(result.rings[0].health.label, 'Paused');
   assert.equal(result.rings[0].mode, 'paused');
-  assert.equal(result.rings[0].maintenance, null);
-  assert.ok(result.rings[0].alerts.some(alert => /drained/i.test(alert.text) && /no recipe-work annotation/i.test(alert.text)));
+  assert.equal(result.rings[0].maintenance, undefined);
+  assert.equal(result.rings[0].watchdog.mode_compatible, true);
+  assert.ok(!result.rings[0].alerts.some(alert => /recipe work|annotation/i.test(alert.text)));
+  assert.ok(!result.rings[0].alerts.some(alert => alert.kind === 'watchdog_mode'));
 });
 
 test('ring console reports unknown hardware and missing metadata honestly', () => {

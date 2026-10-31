@@ -44,9 +44,8 @@ recipe:
 - **Thermal evidence has a real limit.** Spark ACPI zones are generic board
   zones, not a labelled CPU package. The console shows the kernel's critical
   trip point and the remaining margin instead of inventing a CPU threshold.
-- **Maintenance is a first-class state.** A ring under recipe work is not called
-  stale. If the gateway is still routing production traffic to it, that is a
-  separate routing conflict and is shown as one attention line.
+- **Drain is the only paused state.** A drained ring is shown as paused. The
+  watchdog observes a paused ring without warning or restart.
 - **Restarts are planned.** The recipe's startup and stop semantics, the
   watchdog, and the gateway's drain/admission rules are part of the same
   operational model. A ring is not restarted because a generic health check
@@ -82,7 +81,7 @@ Star Gate records the recipe identity in private runtime metadata:
 ```
 
 The private file also records each ring's shape, head, recipe nodes, profile,
-image, nominal context/sequence/KV values, and maintenance state. Recipe node
+image, and nominal context/sequence/KV values. Recipe node
 names are the identity; gateway SSH aliases are transport only and are shown
 separately. The public example is
 [`examples/rings.example.json`](../examples/rings.example.json); private node
