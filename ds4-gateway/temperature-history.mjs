@@ -172,6 +172,50 @@ export class TemperatureHistory {
     };
   }
 
+  /**
+   * Compact multi-node series for the Rings page. One value per scope per
+   * bucket: the hottest sensor in that scope. The response contains only node
+   * ids, timestamps, scopes and temperatures, never sensor names or raw data.
+   */
+  trends(ids, {hours = 24, bucketMs = 15 * 60 * 1000, now = this.now()} = {}) {
+    const span = Math.max(1, Math.min(24, Number.isFinite(Number(hours)) ? Number(hours) : 24));
+    const bucket = Math.max(60000, Math.min(60 * 60 * 1000, Number.isFinite(Number(bucketMs)) ? Number(bucketMs) : 15 * 60 * 1000));
+    const from = now - span * 60 * 60 * 1000;
+    const nodes = [];
+    for (const id of Array.isArray(ids) ? ids : []) {
+      if (typeof id !== 'string' || !ID.test(id)) continue;
+      const snapshot = this.snapshot(id, {hours: span, now});
+      const byScope = new Map();
+      for (const point of snapshot.points) {
+        const at = Math.floor(point.time / bucket) * bucket;
+        for (const row of point.temperatures ?? []) {
+          if (!SCOPES.has(row.scope) || !Number.isFinite(row.celsius)) continue;
+          const scope = byScope.get(row.scope) ?? {scope: row.scope, buckets: new Map(), critical_celsius: null};
+          if (Number.isFinite(row.critical_celsius)) scope.critical_celsius = Math.max(scope.critical_celsius ?? -Infinity, row.critical_celsius);
+          const old = scope.buckets.get(at);
+          if (old === undefined || row.celsius > old) scope.buckets.set(at, row.celsius);
+          byScope.set(row.scope, scope);
+        }
+      }
+      const scopes = [...byScope.values()].map(scope => {
+        const points = [...scope.buckets.entries()].sort((a, b) => a[0] - b[0]);
+        const values = points.map(row => row[1]);
+        const sensors = snapshot.sensors.filter(row => row.scope === scope.scope && Number.isFinite(row.last_celsius));
+        const latest = sensors.reduce((best, row) => !best || row.last_celsius > best.last_celsius ? row : best, null);
+        return {
+          scope: scope.scope,
+          latest: latest?.last_celsius ?? values.at(-1) ?? null,
+          min_celsius: values.length ? Math.min(...values) : null,
+          max_celsius: values.length ? Math.max(...values) : null,
+          critical_celsius: Number.isFinite(scope.critical_celsius) ? scope.critical_celsius : null,
+          points: points.map(([time, celsius]) => [time, celsius]),
+        };
+      }).sort((a, b) => a.scope.localeCompare(b.scope));
+      nodes.push({id, status: snapshot.status, last_sample_at: snapshot.last_sample_at, scopes});
+    }
+    return {schema: 1, hours: span, bucket_ms: bucket, generated_at: now, nodes};
+  }
+
   meta() {
     return {schema: 1, status: this.status, saved_at: this.savedAt, bucket_ms: this.bucketMs, retention_ms: this.retentionMs, nodes: this.nodes.size};
   }

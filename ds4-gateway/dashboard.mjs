@@ -293,6 +293,14 @@ export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 
       return;
     }
     if (req.method !== 'GET') { res.writeHead(405, headers); return res.end(dsgReport('Read-only')); }
+    if(req.method==='GET'&&req.url?.split('?')[0]==='/api/hardware/temperatures'){
+      if(!temperatureHistory)return reply(503,{error:'Temperature history is not configured'});
+      let hours=24;
+      try{const params=new URL(req.url,'http://localhost').searchParams;if([...params.keys()].some(key=>key!=='hours'))throw new Error();if(params.has('hours')){if(!/^\d{1,2}$/.test(params.get('hours')))throw new Error();hours=Number(params.get('hours'));if(![1,6,24].includes(hours))throw new Error();}}catch{return reply(400,{error:'hours must be 1, 6 or 24'});}
+      const bucketMs=hours===24?15*60*1000:hours===6?5*60*1000:60*1000;
+      const ids=(getSnapshot().hardware_machines??[]).map(row=>row?.id).filter(id=>typeof id==='string');
+      return reply(200,temperatureHistory.trends(ids,{hours,bucketMs}));
+    }
     if(req.method==='GET'&&req.url?.split('?')[0]?.match(/^\/api\/hardware\/[\w-]{1,64}\/temperature$/)){
       if(!temperatureHistory)return reply(503,{error:'Temperature history is not configured'});
       const pathname=req.url.split('?')[0],id=pathname.split('/')[3];

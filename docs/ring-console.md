@@ -151,6 +151,23 @@ has active slots, the card says so instead of silently treating the extra work
 as idle. An older gateway that does not publish `slot_activity` shows **slot
 history is waiting** rather than a fabricated timeline.
 
+### Temperature trends
+
+The Rings homepage shows every ring node without opening **Ring details**. Each
+node card carries the current **GPU** and **CPU/board** temperatures and a
+24-hour trend with both sensors on the same time axis. Clicking a card opens the
+existing 1, 6 and 24-hour history dialog with the kernel critical-trip line.
+GPU and CPU/board are separate sensors: the Spark CPU/board reading is a generic
+kernel ACPI zone, not a labelled CPU package. The card shows the margin to the
+reported critical trip; without one it says **limit unknown** rather than
+inventing a normal range.
+
+The homepage fetches the bulk read-only
+`GET /api/hardware/temperatures?hours=24` summary, which keeps one hottest value
+per scope per fifteen-minute bucket. Current values remain visible if that
+history request fails, and the section says the trend is unavailable. Gaps are
+not interpolated.
+
 ## Watchdog boundary
 
 The ring watchdog remains the only process that may restart a ring. The console

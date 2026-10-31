@@ -152,8 +152,10 @@ never changes fan control, scheduling or the watchdog.
 
 ## Temperature history
 
-Clicking a machine card on the Servers page opens a read-only history dialog with
-1-hour, 6-hour and 24-hour windows. The source is the same thermal observer; no
+The Rings homepage shows every ring node with its current GPU and CPU/board
+temperatures and a 24-hour trend. Clicking a node opens the read-only history
+dialog with 1-hour, 6-hour and 24-hour windows. The Servers page keeps its
+machine cards and the same dialog. The source is the same thermal observer; no
 new SSH command, inference call or control path is added.
 
 - One point per machine per minute, keeping the hottest reading from each sensor
@@ -172,9 +174,13 @@ new SSH command, inference call or control path is added.
   IDs, timestamps, allowlisted sensor names/scopes, temperatures, critical trips
   and thermal flags. Paths, SSH aliases, raw command output and prompts never
   enter it.
-- The local read-only route is
-  `GET /api/hardware/<machine>/temperature?hours=1|6|24`. It accepts no other
-  parameters and is available only on the loopback dashboard.
+- The local read-only routes are
+  `GET /api/hardware/<machine>/temperature?hours=1|6|24` for one machine and
+  `GET /api/hardware/temperatures?hours=1|6|24` for the homepage summary. The
+  bulk route returns one hottest value per scope per bucket (one minute for 1h,
+  five minutes for 6h, fifteen minutes for 24h) and only node IDs, scopes,
+  timestamps, temperatures and critical trips. Neither route accepts other
+  parameters; both are available only on the loopback dashboard.
 
 The machine card itself shows the hottest ACPI/CPU sensor and its margin to the
 kernel critical trip, not a generic 75/85 °C band. It turns critical only within

@@ -67,6 +67,33 @@ test('temperature history persists and reloads only bounded, allowlisted points'
   fs.rmSync(dir, {recursive: true, force: true});
 });
 
+test('temperature trends downsample to one hottest reading per scope per bucket', () => {
+  let now = 1_000_000_000;
+  const dir = tempDir();
+  const history = new TemperatureHistory(fileIn(dir), {now: () => now});
+  const at = (minutes, gpu, board) => history.observe(sample(now - minutes * 60_000, [
+    {sensor: 'nvidia_gpu', scope: 'gpu', celsius: gpu},
+    {sensor: 'acpitz0', scope: 'board', celsius: board, critical_celsius: 104.8},
+  ]));
+  at(50, 60, 78);
+  at(49, 64, 82);
+  at(20, 68, 86);
+  at(0, 70, 88);
+  const trends = history.trends(['spark-1'], {hours: 1, bucketMs: 15 * 60_000, now});
+  assert.equal(trends.nodes.length, 1);
+  const node = trends.nodes[0];
+  assert.equal(node.status, 'ready');
+  assert.deepEqual(node.scopes.map(row => row.scope), ['board', 'gpu']);
+  const gpu = node.scopes.find(row => row.scope === 'gpu');
+  assert.equal(gpu.latest, 70);
+  assert.equal(gpu.max_celsius, 70);
+  assert.equal(gpu.points.length, 3);
+  assert.equal(gpu.points[0][1], 64);
+  assert.equal(node.scopes.find(row => row.scope === 'board').critical_celsius, 104.8);
+  assert.equal(JSON.stringify(trends).includes('nvidia_gpu'), false);
+  fs.rmSync(dir, {recursive: true, force: true});
+});
+
 test('temperature history marks old points stale and keeps them visible', () => {
   const now = 1_000_000_000;
   const dir = tempDir();

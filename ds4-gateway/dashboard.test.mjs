@@ -584,6 +584,20 @@ test('machine temperature history is bounded, read-only and validates the window
   response=await fetch(`${base}/api/hardware/spark-1/temperature?extra=1`);assert.equal(response.status,400);
   response=await fetch(`${base}/api/hardware/spark-1/temperature`,{method:'POST'});assert.equal(response.status,405);
 });
+test('bulk temperature trends are read-only, scoped to known hardware and downsample by window',async t=>{
+  const calls=[];
+  const temperatureHistory={trends:(ids,options)=>{calls.push({ids,...options});return {schema:1,hours:options.hours,bucket_ms:options.bucketMs,generated_at:1000,nodes:ids.map(id=>({id,status:'ready',last_sample_at:1000,scopes:[]}))};}};
+  const server=createDashboard(()=>({hardware_machines:[{id:'spark-1'},{id:'spark-2'}]}),{temperatureHistory});
+  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>{server.closeAllConnections();server.close();});
+  const base=`http://127.0.0.1:${server.address().port}`;
+  let response=await fetch(`${base}/api/hardware/temperatures?hours=24`),body=await response.json();
+  assert.equal(response.status,200);assert.deepEqual(calls[0],{ids:['spark-1','spark-2'],hours:24,bucketMs:900000});assert.equal(body.nodes.length,2);
+  response=await fetch(`${base}/api/hardware/temperatures?hours=6`);assert.equal(response.status,200);assert.equal(calls[1].bucketMs,300000);
+  response=await fetch(`${base}/api/hardware/temperatures?hours=12`);assert.equal(response.status,400);
+  response=await fetch(`${base}/api/hardware/temperatures?extra=1`);assert.equal(response.status,400);
+  response=await fetch(`${base}/api/hardware/temperatures`,{method:'POST'});assert.equal(response.status,405);
+});
+
 test('media status includes the ring-centric catalog and never claims an executor',async t=>{
   const mediaTools={tool:async()=>({enabled:true,engines:[{id:'h3',label:'MiniMax H3',kind:'video',supported:true}],jobs:[],hosts:[]})};
   const ring={id:'ring-a',label:'Ring A',mode:'recipe',head:'head-a',production:true,media:{configured:false,engine:null,target:null,state:'not_configured'},watchdog:{mode_aware:false},nodes:[]};
@@ -823,7 +837,7 @@ test('dashboard uses accessible persistent views instead of one overwhelming ver
   assert.match(html,/id="view-analytics"[^>]*hidden>[\s\S]*id="dataset-status"[\s\S]*class="cache-cost-panel"/);
   assert.match(html,/id="view-activity"[^>]*hidden>[\s\S]*id="continuity-rejections"[\s\S]*id="requests"/);
   assert.match(html,/id="view-settings"[^>]*hidden>[\s\S]*id="worker-management"[\s\S]*id="worker-form"/);
-  assert.match(js,/function activateWorkspaceTab/);assert.match(js,/ArrowRight/);assert.match(js,/history\?\.replaceState/);assert.match(js,/activateWorkspaceTab\('settings',\{updateHash:true\}\)/);assert.match(js,/workspaceNames=\['rings','media','activity','analytics','fleet','settings'\]/);assert.doesNotMatch(html,/data-workspace-tab="brain"|data-workspace-tab="memory"|data-workspace-tab="soul"/);assert.match(html,/id="rings-title"/);
+  assert.match(js,/function activateWorkspaceTab/);assert.match(js,/ArrowRight/);assert.match(js,/history\?\.replaceState/);assert.match(js,/activateWorkspaceTab\('settings',\{updateHash:true\}\)/);assert.match(js,/workspaceNames=\['rings','media','activity','analytics','fleet','settings'\]/);assert.doesNotMatch(html,/data-workspace-tab="brain"|data-workspace-tab="memory"|data-workspace-tab="soul"/);assert.match(html,/id="rings-title"/);assert.match(html,/id="rings-thermals"/);assert.match(html,/id="rings-thermals-title"/);assert.match(html,/Temperatures · 24h/);
   assert.match(css,/\.workspace-tabs\{/);assert.match(css,/\.workspace-view\[hidden\]\{display:none\}/);assert.match(css,/\.workspace-tabs button\[aria-selected="true"\]/);
 });
 test('an idle live ring is labelled idle, not failed',()=>{
@@ -848,6 +862,24 @@ test('ring console UI renders 3- and 4-node rings, paused state and ACPI thermal
   const html=nodes.get('rings-grid').innerHTML;
   assert.match(html,/ring-a/);assert.match(html,/ring-b/);assert.match(html,/tp4-ring/);assert.match(html,/ACPI 86/);assert.match(html,/ssh spark6-lan/);assert.match(html,/Paused/);assert.match(html,/data-state="warn"/);assert.match(html,/data-mode="recipe"/);assert.match(html,/data-mode="paused"/);assert.match(html,/ring-drained/);assert.match(html,/drained/);assert.match(html,/DECODE/);assert.match(html,/PREFILL/);assert.match(html,/120/);assert.match(html,/4,000/);assert.match(html,/44.9/);assert.match(html,/session avg · stale/);assert.match(html,/Work · 1h/);assert.match(html,/400 tokens/);assert.match(html,/50% of measured work/);assert.match(html,/SLOTS/);assert.match(html,/1 \/ 8/);assert.match(html,/slot-band/);assert.match(html,/slot-seg decode/);assert.match(html,/slot-seg prefill/);assert.match(html,/slot-seg unknown/);assert.match(html,/slot-hatch-ring-a-0/);assert.equal((html.match(/class="slot-row"/g)??[]).length,8);assert.match(html,/Slot 8: idle/);assert.match(html,/Media mode/);assert.match(html,/No media target/);assert.match(html,/data-ring-media="ring-a"/);assert.match(html,/Use for media/);assert.doesNotMatch(html,/undefined|NaN|\[object Object\]/);
   assert.equal(nodes.get('rings-title').textContent,'DeepSeek-V4.1-Flash');assert.match(nodes.get('rings-subtitle').textContent,/served as served/);assert.match(nodes.get('rings-status').textContent,/2 rings · 1 serving · 1 paused · 2 hot nodes/);
+});
+
+test('homepage temperature cards show GPU and CPU/board with a 24-hour trend and open history',()=>{
+  const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
+  const context=vm.createContext({});vm.runInContext(source,context);
+  const now=1_000_000;
+  const node={name:'spark1',role:'head',hardware:'spark1',hardware_state:'connected',gpu_temperature_c:67,acpi_temperature_c:84,thermal_critical_c:104.8,thermal_margin_c:20.8,thermal_warning:false};
+  const trend={id:'spark1',status:'ready',last_sample_at:now,scopes:[
+    {scope:'gpu',latest:67,min_celsius:60,max_celsius:72,critical_celsius:104.8,points:[[now-6*3600000,61],[now-5*3600000-50*60000,63],[now-3*3600000,67],[now-2*3600000-50*60000,66],[now-60000,66]]},
+    {scope:'board',latest:84,min_celsius:75,max_celsius:86,critical_celsius:104.8,points:[[now-6*3600000,76],[now-5*3600000-50*60000,78],[now-3*3600000,84],[now-2*3600000-50*60000,83],[now-60000,83]]},
+  ]};
+  const html=vm.runInContext(`ringThermalNodeMarkup(${JSON.stringify(node)},${JSON.stringify(trend)},${now})`,context);
+  assert.match(html,/GPU/);assert.match(html,/CPU\/board/);assert.match(html,/67/);assert.match(html,/84/);assert.match(html,/20.8° margin/);
+  assert.match(html,/ring-thermal-line gpu/);assert.match(html,/ring-thermal-line cpu/);assert.match(html,/ring-thermal-critical/);
+  assert.match(html,/data-machine-history="spark1"/);assert.match(html,/24h peak/);assert.match(html,/24h window/);assert.match(html,/h recorded/);
+  assert.doesNotMatch(html,/undefined|NaN|\[object Object\]/);
+  const noTrend=vm.runInContext(`ringThermalNodeMarkup(${JSON.stringify({...node,hardware_state:'stale'})},null,${now})`,context);
+  assert.match(noTrend,/24h trend unavailable/);assert.match(noTrend,/stale/);
 });
 
 test('media is presented as a ring decision and the legacy host list is secondary',async t=>{

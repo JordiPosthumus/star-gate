@@ -1178,6 +1178,69 @@ function ringModeLabel(mode){
 function ringImageRoleLabel(role){
   return ({baseline:'baseline',candidate:'candidate',unknown:'role unknown'})[role]??'role unknown';
 }
+let ringThermalTrends=null,ringThermalAt=0,ringThermalError=null,ringThermalLoading=false,lastRingThermalSpec=null;
+function ringThermalTrendChart(gpu,cpu,{from,to,bucketMs=15*60*1000,label='temperature'}={}){
+  const width=320,height=56,left=4,right=4,top=6,bottom=6,minY=40,maxY=110;
+  const x=time=>left+Math.max(0,Math.min(1,(time-from)/Math.max(1,to-from)))*(width-left-right);
+  const y=value=>top+(1-Math.max(0,Math.min(1,(value-minY)/(maxY-minY))))*(height-top-bottom);
+  const rowsFor=scope=>(scope?.points??[]).filter(([time,value])=>Number.isFinite(time)&&Number.isFinite(value)&&time>=from&&time<=to).sort((a,b)=>a[0]-b[0]);
+  const line=(scope,cls)=>{
+    const groups=[];
+    for(const row of rowsFor(scope)){const current=groups.at(-1);if(!current||row[0]-current.at(-1)[0]>Math.max(2*bucketMs,45*60000))groups.push([row]);else current.push(row);}
+    return groups.map(group=>group.length===1?`<circle class="ring-thermal-point ${cls}" cx="${x(group[0][0]).toFixed(1)}" cy="${y(group[0][1]).toFixed(1)}" r="1.8"/>`:`<polyline class="ring-thermal-line ${cls}" points="${group.map(([time,value])=>`${x(time).toFixed(1)},${y(value).toFixed(1)}`).join(' ')}"/>`).join('');
+  };
+  const critical=[gpu?.critical_celsius,cpu?.critical_celsius].filter(Number.isFinite).sort((a,b)=>b-a)[0];
+  const criticalLine=Number.isFinite(critical)&&critical>=minY&&critical<=maxY?`<line class="ring-thermal-critical" x1="${left}" y1="${y(critical).toFixed(1)}" x2="${width-right}" y2="${y(critical).toFixed(1)}"/>`:'';
+  const grid=[60,80,100].map(value=>`<line class="ring-thermal-grid" x1="${left}" y1="${y(value).toFixed(1)}" x2="${width-right}" y2="${y(value).toFixed(1)}"/>`).join('');
+  if(!rowsFor(gpu).length&&!rowsFor(cpu).length)return '<span class="ring-thermal-empty">24h trend unavailable</span>';
+  return `<svg class="ring-thermal-trend" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${esc(label)} 24-hour trend, 40 to 110 degrees Celsius, gaps not interpolated"><title>${esc(label)} · 24 hours · 40–110 °C</title>${grid}${criticalLine}${line(gpu,'gpu')}${line(cpu,'cpu')}</svg>`;
+}
+function ringThermalNodeMarkup(node,trend,now){
+  const gpu=Number.isFinite(node.gpu_temperature_c)?node.gpu_temperature_c:Number.isFinite(node.temperature_c)?node.temperature_c:null;
+  const board=Number.isFinite(node.acpi_temperature_c)?node.acpi_temperature_c:Number.isFinite(node.cpu_temperature_c)?node.cpu_temperature_c:null;
+  const boardIsCpu=Number.isFinite(node.cpu_temperature_c),boardLabel=boardIsCpu?'CPU':'CPU/board';
+  const gpuTrend=trend?.scopes?.find(scope=>scope.scope==='gpu')??null;
+  const boardTrend=trend?.scopes?.find(scope=>scope.scope===(boardIsCpu?'cpu':'board'))??null;
+  const currentGpu=Number.isFinite(gpu)?gpu:gpuTrend?.latest??null;
+  const currentBoard=Number.isFinite(board)?board:boardTrend?.latest??null;
+  const critical=Number.isFinite(node.thermal_critical_c)?node.thermal_critical_c:(gpuTrend?.critical_celsius??boardTrend?.critical_celsius??null);
+  const peak=[gpuTrend?.max_celsius,boardTrend?.max_celsius].filter(Number.isFinite).sort((a,b)=>b-a)[0]??null;
+  const recordedPoints=[...(gpuTrend?.points??[]),...(boardTrend?.points??[])].filter(([time,value])=>Number.isFinite(time)&&Number.isFinite(value));
+  const recorded=recordedPoints.length?Math.max(...recordedPoints.map(([time])=>time))-Math.min(...recordedPoints.map(([time])=>time)):null;
+  const margin=Number.isFinite(node.thermal_margin_c)?node.thermal_margin_c:Number.isFinite(critical)&&Number.isFinite(currentBoard)?critical-currentBoard:null;
+  const stale=node.hardware_state&&node.hardware_state!=='connected';
+  const chart=ringThermalTrendChart(gpuTrend,boardTrend,{from:now-24*60*60*1000,to:now,bucketMs:900000,label:`${node.name} GPU and ${boardLabel}`});
+  const machine=typeof node.hardware==='string'?node.hardware:null;
+  const attrs=machine?`data-machine-history="${esc(machine)}" data-machine-label="${esc(node.name??machine)}"`:'disabled aria-disabled="true"';
+  const value=number=>Number.isFinite(number)?`${fmtWhole(number)}<em>°C</em>`:'—';
+  const headBits=[node.role,node.ssh?`ssh ${node.ssh}`:null,stale?'stale':null].filter(Boolean);
+  const aria=`${node.name??'node'}: GPU ${Number.isFinite(currentGpu)?`${fmt(currentGpu)} degrees`:'unknown'}, ${boardLabel} ${Number.isFinite(currentBoard)?`${fmt(currentBoard)} degrees`:'unknown'}. ${trend?'24-hour trend shown':'24-hour trend unavailable'}. Click for 1, 6 or 24-hour temperature history.`;
+  return `<button type="button" class="ring-thermal-node${node.thermal_warning===true?' warn':''}${stale?' stale':''}" ${attrs} aria-label="${esc(aria)}"><span class="ring-thermal-head"><strong>${esc(node.name??'Unknown node')}</strong><span>${esc(headBits.join(' · '))}</span></span><span class="ring-thermal-values"><span class="ring-thermal-value"><span>GPU</span><strong>${value(currentGpu)}</strong><small>${Number.isFinite(gpuTrend?.max_celsius)?`24h peak ${fmtWhole(gpuTrend.max_celsius)}°`:'no trend'}</small></span><span class="ring-thermal-value"><span>${boardLabel}</span><strong>${value(currentBoard)}</strong><small>${Number.isFinite(margin)?`${fmt(margin)}° margin`:Number.isFinite(critical)?`critical ${fmt(critical)}°`:'limit unknown'}</small></span></span>${chart}${trend?'<span class="ring-thermal-axis"><span>24h ago</span><span>now</span></span>':''}<span class="ring-thermal-foot"><span>${trend?`24h window · ${Number.isFinite(recorded)?`${fmt(recorded/3600000)}h recorded`:'no samples'}${trend.status==='stale'?' · stale':''}`:'24h trend unavailable'}</span><span>${Number.isFinite(critical)?`critical ${fmt(critical)}°`:''}${Number.isFinite(peak)?` · peak ${fmtWhole(peak)}°`:''}</span></span></button>`;
+}
+async function loadRingThermalTrends(){
+  if(ringThermalLoading||typeof fetch!=='function')return;
+  ringThermalLoading=true;
+  try{
+    const response=await fetch('/api/hardware/temperatures?hours=24',{headers:{accept:'application/json'},cache:'no-store'});
+    const body=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(body.error||`History request failed (${response.status})`);
+    if(body?.schema!==1)throw new Error('Unexpected temperature history response');
+    ringThermalTrends=body;ringThermalError=null;
+  }catch{ringThermalError='24-hour history unavailable';}
+  finally{ringThermalLoading=false;ringThermalAt=Date.now();if(lastRingThermalSpec)renderRingThermals(lastRingThermalSpec.rings,lastRingThermalSpec.now);}
+}
+function renderRingThermals(rings,now){
+  const container=$('rings-thermals'),status=$('rings-thermals-status');
+  if(!container)return;
+  const list=Array.isArray(rings)?rings:[],nodes=list.flatMap(ring=>Array.isArray(ring.nodes)?ring.nodes:[]);
+  if(!nodes.length){container.innerHTML='<p class="ring-thermal-empty">No ring node temperature data is available.</p>';if(status)status.textContent='No ring node temperature data.';return;}
+  container.innerHTML=list.map(ring=>{
+    const cards=(ring.nodes??[]).map(node=>ringThermalNodeMarkup(node,ringThermalTrends?.nodes?.find(row=>row.id===node.hardware),now)).join('');
+    return `<section class="ring-thermal-group" aria-label="${esc(ring.label??ring.id)} temperatures"><h3>${esc(ring.label??ring.id)}</h3><div class="ring-thermal-cards">${cards||'<p class="ring-thermal-empty">No node mapping.</p>'}</div></section>`;
+  }).join('');
+  if(status)status.textContent=ringThermalError?'Current temperatures shown; 24-hour history unavailable.':!ringThermalTrends?'Current temperatures shown; reading 24-hour history…':`${nodes.length} nodes · GPU and CPU/board · 24h · click for detail`;
+  if(nodes.some(node=>typeof node.hardware==='string')&&(!ringThermalTrends||Date.now()-ringThermalAt>60000))void loadRingThermalTrends();
+}
 function ringNodeMarkup(node){
   const bits=[];
   if(node.role)bits.push(node.role);
@@ -1288,7 +1351,7 @@ ${alerts?`<ul class="ring-alerts">${alerts}</ul>`:''}
 }
 function renderRings(s,now){
   const value=s.ring_console,status=$('rings-status'),attention=$('rings-attention'),grid=$('rings-grid'),details=$('rings-details');
-  if(!value?.available){status.textContent=value?.error??'Ring console unavailable.';attention.hidden=true;attention.innerHTML='';grid.innerHTML='';if(details)details.innerHTML='';return;}
+  if(!value?.available){status.textContent=value?.error??'Ring console unavailable.';attention.hidden=true;attention.innerHTML='';grid.innerHTML='';if(details)details.innerHTML='';lastRingThermalSpec=null;const thermal=$('rings-thermals');if(thermal)thermal.innerHTML='';const thermalStatus=$('rings-thermals-status');if(thermalStatus)thermalStatus.textContent='Ring temperature data unavailable.';return;}
   const counts=value.counts??{},recipe=value.recipe??{},watchdog=value.watchdog??{},rings=value.rings??[];
   const displayName=recipe.display_name??recipe.model??'Unknown model';
   const title=$('rings-title'),subtitle=$('rings-subtitle');
@@ -1316,6 +1379,8 @@ function renderRings(s,now){
 </div><h3>All checks</h3><ul class="ring-notes">${notes||'<li>No checks recorded.</li>'}</ul>`;
   const slotHistory=s.slot_history??value.slot_history;
   grid.innerHTML=rings.map(ring=>ringCardMarkup(ring,slotHistory,now)).join('')||'<p class="muted">No rings configured.</p>';
+  lastRingThermalSpec={rings,now};
+  renderRingThermals(rings,now);
 }
 function render(s) {
   renderServerRecords(s.server_records);
