@@ -1,0 +1,70 @@
+# SideCar: a spare-ring reviewer for Pi
+
+[SideCar](../pi-sidecar/README.md) is a Pi package that turns an idle Star Gate
+ring into a read-only second pair of eyes. It is off by default and is enabled
+per session with `/sidecar auto` or `/sidecar eager`.
+
+The split is deliberate:
+
+- **Star Gate** owns capacity truth, ring mode, admission and the model
+  endpoint.
+- **Pi** owns session context, the review checklist and the advisory note.
+- **SideCar** owns the helper lifecycle, the sandbox and the rate limits.
+
+SideCar is not a mixture-of-agents aggregator. It runs one ephemeral helper with
+a fresh context and a narrow review job. Both rings normally serve the same
+model, so the benefit is independence and focus, not a stronger model.
+
+## Capacity contract
+
+SideCar reads the dashboard's `/api/status` snapshot. It uses the same ring
+fields the Rings console uses:
+
+- `mode` must be `recipe`;
+- the worker must be present, healthy and not drained;
+- `queued` must be zero;
+- `execution_capacity.waiting` must be zero;
+- free slots are `min(max_concurrent_requests, engine_execution,
+  effective_dispatch) - max(load, running)`;
+- `auto` requires at least `SIDECAR_MIN_FREE_SLOTS` free and a sustained spare
+  window;
+- `eager` may use the last free slot when `SIDECAR_EAGER_LAST_SLOT=1`, but never
+  queues.
+
+Unknown capacity, stale snapshots, paused rings, media rings and dashboard
+failure are all reported as reasons to stay asleep. SideCar never guesses a ring
+is free.
+
+## Ring selection and pinning
+
+The main session's ring comes from the `x-ds4-node` response header. SideCar
+prefers a different ring and then the ring with the most free slots. If the
+dashboard exposes a single-worker `model_routes` entry for a ring, SideCar pins
+the helper to it with `x-dsg-model`; otherwise the note says **unpinned** and
+Stargate chooses normally. The helper also gets its own session-affinity key so
+its turns stay together when no route is configured.
+
+## Review and delivery
+
+The helper receives a compact brief: the latest user goal, the agent's latest
+claim, recent actions and errors, Git status/diff, and the last five commits. It
+can use read-only file tools and a fixed `sidecar_readonly` command tool. It
+returns JSON findings; SideCar validates, deduplicates and limits them before
+showing a note.
+
+`observe` stores a session entry that is visible to the user but excluded from
+model context. `assist` sends a custom message with `triggerTurn: false`, so the
+main agent sees the note on its next turn without being interrupted. Neither mode
+edits the project or starts a turn.
+
+## Boundaries
+
+- No ring restart, drain, mode change or watchdog action.
+- No request replay or admission change.
+- No project writes. The helper's sandbox is `~/SideCar` by default; set
+  `SIDECAR_SANDBOX` if you need a different private path.
+- No shell. The only command surface is a fixed Git/search/syntax-check tool.
+- No web research in this version.
+
+See [the package README](../pi-sidecar/README.md) for installation, environment
+variables, commands and limitations.

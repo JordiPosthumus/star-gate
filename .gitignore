@@ -64,3 +64,6 @@ re-enroll-*.mjs
 unenroll-*.mjs
 pick_up_here*.md
 3d-prints/
+
+# SideCar's private review sandbox when it is placed inside a checkout.
+SideCar/

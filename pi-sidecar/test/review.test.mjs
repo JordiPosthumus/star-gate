@@ -1,0 +1,59 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildReviewBrief, extractMessages, findingFingerprint, filterNewFindings, formatNote, parseReview, recentActions } from '../lib/review.mjs';
+
+const entries = [
+  { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Fix the coordinate conversion in the camera.' }] } },
+  { type: 'message', message: { role: 'assistant', content: [
+    { type: 'text', text: 'I will update the camera transform.' },
+    { type: 'toolCall', name: 'edit', arguments: { path: 'src/camera.js' } },
+  ] } },
+  { type: 'message', message: { role: 'toolResult', toolName: 'edit', isError: false, content: [{ type: 'text', text: 'ok' }] } },
+  { type: 'message', message: { role: 'toolResult', toolName: 'bash', isError: true, content: [{ type: 'text', text: 'test failed: expected local, got world' }] } },
+];
+
+test('brief extracts the goal, latest claim, actions and evidence', () => {
+  const brief = buildReviewBrief({
+    entries,
+    cwd: '/repo',
+    lastRing: 'ds41f-ring',
+    git: { available: true, status: ' M src/camera.js', diffStat: ' src/camera.js | 2 +-', diff: '-local\n+world', log: 'abc initial' },
+    now: 0,
+  });
+  assert.match(brief.text, /Fix the coordinate conversion/);
+  assert.match(brief.text, /I will update the camera transform/);
+  assert.match(brief.text, /edit \(path=src\/camera.js\)/);
+  assert.match(brief.text, /test failed/);
+  assert.match(brief.text, /ds41f-ring/);
+  assert.equal(brief.last_ring, 'ds41f-ring');
+  assert.match(brief.fingerprint, /^[a-f0-9]{64}$/);
+  assert.deepEqual(extractMessages(entries).length, 4);
+  assert.deepEqual(recentActions(extractMessages(entries)), ['edit (path=src/camera.js)', 'edit: ok', 'bash: ERROR']);
+});
+
+test('brief caps large diffs and reports a missing repository honestly', () => {
+  const brief = buildReviewBrief({ entries, cwd: '/repo', git: { available: false, reason: 'not a Git repository' }, maxChars: 1_000 });
+  assert.ok(brief.text.length <= 1_100);
+  assert.match(brief.text, /truncated|not a Git repository/);
+});
+
+test('review parsing accepts fenced JSON and drops findings without evidence', () => {
+  const review = parseReview('```json\n{"summary":"One issue","findings":[{"severity":"warning","title":"Frame mismatch","evidence":"src/camera.js:42","why":"world vs local","check":"trace the transform"},{"severity":"note","title":"No evidence"}]}\n```', { maxFindings: 3 });
+  assert.equal(review.summary, 'One issue');
+  assert.equal(review.findings.length, 1);
+  assert.equal(review.findings[0].title, 'Frame mismatch');
+  assert.equal(review.findings[0].severity, 'warning');
+  assert.throws(() => parseReview('not json'), /valid review JSON/);
+});
+
+test('notes are deduped and rendered with evidence and advisory boundary', () => {
+  const review = parseReview({ summary: 'One issue', findings: [{ severity: 'blocker', title: 'Frame mismatch', evidence: 'src/camera.js:42', why: 'world vs local', check: 'trace it' }] });
+  const fingerprint = findingFingerprint(review.findings[0]);
+  const filtered = filterNewFindings(review, new Map([[fingerprint, Date.now()]]));
+  assert.equal(filtered.findings.length, 0);
+  const note = formatNote(review, { ring: 'Ring 2', model: 'deepseek', pinned: true, elapsedMs: 42_000 });
+  assert.match(note, /Blocker/);
+  assert.match(note, /src\/camera\.js:42/);
+  assert.match(note, /advisory only/);
+  assert.match(note, /ring-pinned/);
+});

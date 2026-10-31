@@ -44,6 +44,16 @@ Read [Star Gate and spark-ds41f](docs/spark-ds41f.md) for the ownership
 boundary, credits, benefits and the development discipline both repositories
 share.
 
+## SideCar (Pi extension)
+
+[SideCar](pi-sidecar/README.md) is an optional Pi package that uses an idle Star
+Gate ring as a read-only background reviewer. Enable it per session with
+`/sidecar auto` or `/sidecar eager`; it inspects the current goal, diff and
+repository state, then drops a short advisory note without editing files or
+starting a turn. It never runs on a paused or media ring, never queues work, and
+can be pinned to a specific ring with a Star Gate model route. See
+[docs/sidecar.md](docs/sidecar.md).
+
 ## What it does
 
 - **One endpoint for many servers.** Clients talk to `http://127.0.0.1:30000/v1`;
@@ -249,6 +259,7 @@ Start here:
 - [Ring watchdog policy](docs/ring-watchdog-policy.md) — deterministic recipe/media/dev/paused restart rules and the last-recipe guard.
 - [Ring modes](docs/ring-modes.md) — the plan-only recipe/media/dev/paused transition contract and its guards.
 - [Media jobs](docs/media-jobs.md) — ring-centric media planning, the durable queue, and the legacy host path.
+- [SideCar](docs/sidecar.md) — the opt-in Pi extension that uses a spare ring as a read-only reviewer.
 - [Roadmap](docs/roadmap.md) — direction, not promises.
 - [Screenshots](docs/screenshots.md) — how the demo images are produced.
 

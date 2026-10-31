@@ -1,0 +1,28 @@
+{
+  "name": "@jordiposthumus/pi-sidecar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A read-only background reviewer for Pi, powered by an idle Star Gate ring.",
+  "keywords": [
+    "pi-package",
+    "stargate",
+    "star-gate",
+    "sidecar",
+    "reviewer"
+  ],
+  "license": "MIT",
+  "pi": {
+    "extensions": [
+      "./extensions/sidecar.js"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
