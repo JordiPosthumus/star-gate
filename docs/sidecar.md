@@ -25,15 +25,20 @@ fields the Rings console uses:
 - `queued` must be zero;
 - `execution_capacity.waiting` must be zero;
 - free slots are `min(max_concurrent_requests, engine_execution,
-  effective_dispatch) - max(load, running)`;
-- `auto` requires at least `SIDECAR_MIN_FREE_SLOTS` free and a sustained spare
-  window;
-- `eager` may use the last free slot when `SIDECAR_EAGER_LAST_SLOT=1`, but never
-  queues.
+  effective_dispatch) - max(load, running)`.
 
-Unknown capacity, stale snapshots, paused rings, media rings and dashboard
-failure are all reported as reasons to stay asleep. SideCar never guesses a ring
-is free.
+There are two capacity levels:
+
+- **idle ring** (default): `load` and `running` must both be zero. SideCar will
+  not share a ring that is already serving anything.
+- **spare slot**: the ring may be active. `auto` requires at least
+  `SIDECAR_MIN_FREE_SLOTS` free and a sustained window; `eager` may use the last
+  free slot when `SIDECAR_EAGER_LAST_SLOT=1`, but never queues. This level can
+  add concurrency to work already on that ring.
+
+Both modes still require zero queued and zero engine waiting. Unknown capacity,
+stale snapshots, paused rings, media rings and dashboard failure are reported as
+reasons to stay asleep. SideCar never guesses a ring is free.
 
 ## Ring selection and pinning
 
@@ -57,6 +62,12 @@ model context. `assist` sends a custom message with `triggerTurn: false`, so the
 main agent sees the note on its next turn without being interrupted. Neither mode
 edits the project or starts a turn.
 
+Bare `/sidecar` opens a menu with the current values and defaults: mode, capacity
+level, delivery, extra instructions, threshold, sustain, cooldown, hourly cap,
+eager-last-slot, review now, last review and sandbox. While a helper is running,
+the status line reports the tool and target it is inspecting; `/sidecar last`
+shows the latest saved review summary and evidence.
+
 ## Boundaries
 
 - No ring restart, drain, mode change or watchdog action.
@@ -65,6 +76,7 @@ edits the project or starts a turn.
   `SIDECAR_SANDBOX` if you need a different private path.
 - No shell. The only command surface is a fixed Git/search/syntax-check tool.
 - No web research in this version.
+- Slot mode can add concurrency to an active ring; idle-ring mode is the safer default.
 
 See [the package README](../pi-sidecar/README.md) for installation, environment
 variables, commands and limitations.

@@ -58,6 +58,7 @@ function config(sandbox) {
     stargate_url: 'http://127.0.0.1:30000/v1',
     api_key: 'test-key',
     model: 'deepseek-v4.1-flash',
+    capacity_scope: 'slot',
     min_free_slots: 2,
     sustain_ms: 0,
     cooldown_ms: 0,
@@ -214,4 +215,87 @@ test('automatic reviews respect cooldown and deduplicate the same finding', asyn
   assert.equal(manual.ok, true);
   assert.equal(manual.findings, 0);
   assert.equal(calls, 2);
+});
+
+test('bare /sidecar opens the menu and writes mode, scope and instructions', async t => {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sidecar-runtime-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const pi = fakePi();
+  const answers = [
+    'Mode: off (default: off)',
+    'Auto — wait for the chosen capacity',
+    'Capacity: idle ring (default: idle ring)',
+    'Spare slot — may share an active ring; can add concurrency',
+    'Extra instructions: none',
+    'Check coordinate frames and units.',
+    'Done',
+  ];
+  const notifications = [];
+  const ctx = {
+    ...fakeContext(),
+    hasUI: true,
+    mode: 'tui',
+    ui: {
+      select: async () => answers.shift(),
+      editor: async (_title, prefill) => {
+        assert.equal(prefill, '');
+        return answers.shift();
+      },
+      input: async () => undefined,
+      confirm: async () => true,
+      notify: message => notifications.push(message),
+      setStatus() {},
+    },
+  };
+  const runtime = createSidecarRuntime({
+    pi,
+    config: config(sandbox),
+    deps: {
+      fetchStatus: async () => statusWith({ in_use: 0, load: 0, running: 0, free: 8 }),
+      discoverModel: async () => 'deepseek-v4.1-flash',
+      readGit: async () => ({ available: false, reason: 'not git' }),
+      runHelper: async () => { throw new Error('must not run'); },
+    },
+  });
+  runtime.attach(ctx);
+  await runtime.command('', ctx);
+  runtime.shutdown();
+  assert.equal(runtime.state.mode, 'auto');
+  assert.equal(runtime.state.scope, 'slot');
+  assert.equal(runtime.state.instructions, 'Check coordinate frames and units.');
+  assert.ok(notifications.some(message => /extra instructions saved/.test(message)));
+});
+
+test('extra instructions are included in the helper prompt and live activity is visible', async t => {
+  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'sidecar-runtime-'));
+  t.after(() => fs.rmSync(sandbox, { recursive: true, force: true }));
+  const pi = fakePi();
+  let promptText = '';
+  let runtime;
+  const ctx = { ...fakeContext(), hasUI: true, ui: { setStatus() {}, notify() {} } };
+  runtime = createSidecarRuntime({
+    pi,
+    config: config(sandbox),
+    deps: {
+      fetchStatus: async () => statusWith(),
+      discoverModel: async () => 'deepseek-v4.1-flash',
+      readGit: async () => ({ available: true, status: '', diff: '+x', diffStat: '1 file', log: '' }),
+      writePrompt: (_config, _id, text) => { promptText = text; return '/tmp/prompt.md'; },
+      writeReview: () => {},
+      removePrompt: () => {},
+      runHelper: async (_invocation, options) => {
+        options.onEvent({ type: 'tool_execution_start', toolName: 'read', args: { path: 'src/camera.js' } });
+        assert.equal(runtime.state.activity, 'read src/camera.js');
+        return { text: reviewJson };
+      },
+    },
+  });
+  runtime.attach(ctx);
+  runtime.setInstructions('Always check coordinate frames.');
+  runtime.setMode('eager');
+  const result = await runtime.reviewNow({ manual: true });
+  runtime.shutdown();
+  assert.equal(result.ok, true);
+  assert.match(promptText, /Always check coordinate frames/);
+  assert.equal(runtime.state.activity, null);
 });

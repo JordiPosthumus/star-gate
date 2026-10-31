@@ -85,6 +85,7 @@ export function normalizeStatus(snapshot, { fetchedAt = Date.now(), now = Date.n
  */
 export function evaluateRing(ring, {
   mode = 'auto',
+  scope = 'ring',
   minFreeSlots = 2,
   allowLastSlot = true,
 } = {}) {
@@ -99,13 +100,22 @@ export function evaluateRing(ring, {
   if (ring?.engine_waiting === null) reasons.push('engine waiting depth is unknown');
   else if (ring.engine_waiting > 0) reasons.push(`${ring.engine_waiting} engine request${ring.engine_waiting === 1 ? '' : 's'} waiting`);
   if (ring?.free === null) reasons.push('free slot count is unknown');
-  const required = mode === 'eager' && allowLastSlot ? 1 : minFreeSlots;
-  if (ring?.free !== null && ring.free < required) reasons.push(`${ring.free} free slot${ring.free === 1 ? '' : 's'}, needs ${required}`);
+  if (!['ring', 'slot'].includes(scope)) reasons.push(`capacity scope is ${scope || 'unknown'}, not ring or slot`);
+  let required = 1;
+  if (scope === 'ring') {
+    if (ring?.in_use === null) reasons.push('active request count is unknown');
+    else if (ring?.in_use !== 0) reasons.push(`ring has ${ring.in_use} active request${ring.in_use === 1 ? '' : 's'}`);
+  } else if (scope === 'slot') {
+    required = mode === 'eager' && allowLastSlot ? 1 : minFreeSlots;
+    if (ring?.free !== null && ring.free < required) reasons.push(`${ring.free} free slot${ring.free === 1 ? '' : 's'}, needs ${required}`);
+  }
+  if (ring?.free !== null && ring.free < 1) reasons.push('no free admission slot');
   return {
     eligible: reasons.length === 0,
     reasons,
     required,
     mode,
+    scope,
   };
 }
 
@@ -116,6 +126,7 @@ export function evaluateRing(ring, {
  */
 export function selectRing(rings, {
   mode = 'auto',
+  scope = 'ring',
   lastRing = null,
   minFreeSlots = 2,
   allowLastSlot = true,
@@ -124,7 +135,7 @@ export function selectRing(rings, {
   sustainMs = 60_000,
 } = {}) {
   const evaluated = (Array.isArray(rings) ? rings : []).map(ring => {
-    const result = evaluateRing(ring, { mode, minFreeSlots, allowLastSlot });
+    const result = evaluateRing(ring, { mode, scope, minFreeSlots, allowLastSlot });
     let sustained = true;
     if (mode === 'auto') {
       const since = spareSince instanceof Map ? spareSince.get(ring.id) : spareSince?.[ring.id];
@@ -158,5 +169,6 @@ export function selectRing(rings, {
 export function capacityLine(ring) {
   if (!ring) return 'no ring selected';
   const free = ring.free === null ? 'free unknown' : `${ring.free}/${ring.capacity} free`;
-  return `${ring.label} · ${free} · ${ring.queued ?? '?'} queued · ${ring.mode ?? 'mode unknown'}${ring.route ? ` · route ${ring.route}` : ''}`;
+  const use = ring.in_use === null ? 'use unknown' : `${ring.in_use} active`;
+  return `${ring.label} · ${free} · ${use} · ${ring.queued ?? '?'} queued · ${ring.mode ?? 'mode unknown'}${ring.route ? ` · route ${ring.route}` : ''}`;
 }

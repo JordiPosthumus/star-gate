@@ -1,17 +1,18 @@
 import { capacityLine, evaluateRing, selectRing } from './capacity.mjs';
-import { buildReviewBrief, filterNewFindings, formatNote, parseReview } from './review.mjs';
-import { buildHelperInvocation, helperPrompt, runHelper } from './helper.mjs';
+import { buildReviewBrief, filterNewFindings, formatNote, formatReviewSummary, parseReview } from './review.mjs';
+import { buildHelperInvocation, helperActivity, helperPrompt, runHelper } from './helper.mjs';
 import { discoverModel, fetchStargateStatus } from './stargate.mjs';
 import { readGitSnapshot } from './git.mjs';
-import { ensureSandbox, removePrompt, reviewId, writePrompt, writeReview } from './sandbox.mjs';
+import { ensureSandbox, readLatestReview, removePrompt, reviewId, writePrompt, writeReview } from './sandbox.mjs';
 
 const MODES = new Set(['off', 'auto', 'eager']);
 const DELIVERIES = new Set(['observe', 'assist']);
 
-function shortStatus(state, config) {
+function shortStatus(state) {
   if (state.mode === 'off') return 'SideCar off';
+  if (state.running) return `SideCar reviewing · ${state.activity ?? 'helper'}`;
   const ring = state.status?.rings?.find(item => item.id === state.selectedRingId);
-  return `SideCar ${state.mode} · ${ring ? `${ring.label} ${ring.free ?? '?'}/${ring.capacity ?? '?'}` : state.statusError ? 'capacity unavailable' : 'waiting for capacity'}`;
+  return `SideCar ${state.mode} · ${state.scope === 'ring' ? 'idle ring' : 'spare slot'} · ${ring ? `${ring.label} ${ring.free ?? '?'}/${ring.capacity ?? '?'}` : state.statusError ? 'capacity unavailable' : 'waiting for capacity'}`;
 }
 
 export function createSidecarRuntime({
@@ -41,8 +42,15 @@ export function createSidecarRuntime({
   const state = {
     mode: 'off',
     delivery: 'assist',
+    scope: config.capacity_scope ?? 'ring',
     minFreeSlots: config.min_free_slots,
     sustainMs: config.sustain_ms,
+    cooldownMs: config.cooldown_ms,
+    maxReviewsPerHour: config.max_reviews_per_hour,
+    allowLastSlot: config.allow_last_slot,
+    instructions: '',
+    activity: null,
+    lastReview: null,
     lastRing: null,
     selectedRingId: null,
     status: null,
@@ -64,7 +72,7 @@ export function createSidecarRuntime({
   function updateUi() {
     if (!state.ctx?.hasUI) return;
     if (state.mode === 'off') state.ctx.ui.setStatus('sidecar', undefined);
-    else state.ctx.ui.setStatus('sidecar', shortStatus(state, config));
+    else state.ctx.ui.setStatus('sidecar', shortStatus(state));
   }
 
   function notify(message, type = 'info') {
@@ -77,8 +85,13 @@ export function createSidecarRuntime({
       pi.appendEntry('sidecar-state', {
         mode: state.mode,
         delivery: state.delivery,
+        capacity_scope: state.scope,
         min_free_slots: state.minFreeSlots,
         sustain_ms: state.sustainMs,
+        cooldown_ms: state.cooldownMs,
+        max_reviews_per_hour: state.maxReviewsPerHour,
+        allow_last_slot: state.allowLastSlot,
+        instructions: state.instructions,
         seen,
         review_times: state.reviewTimes.slice(-60),
         last_review_at: state.lastReviewAt,
@@ -97,8 +110,13 @@ export function createSidecarRuntime({
       const data = entry.data;
       if (MODES.has(data.mode)) state.mode = data.mode;
       if (DELIVERIES.has(data.delivery)) state.delivery = data.delivery;
+      if (['ring', 'slot'].includes(data.capacity_scope)) state.scope = data.capacity_scope;
       if (Number.isSafeInteger(data.min_free_slots) && data.min_free_slots >= 1 && data.min_free_slots <= 64) state.minFreeSlots = data.min_free_slots;
       if (Number.isSafeInteger(data.sustain_ms) && data.sustain_ms >= 0 && data.sustain_ms <= 3_600_000) state.sustainMs = data.sustain_ms;
+      if (Number.isSafeInteger(data.cooldown_ms) && data.cooldown_ms >= 0 && data.cooldown_ms <= 86_400_000) state.cooldownMs = data.cooldown_ms;
+      if (Number.isSafeInteger(data.max_reviews_per_hour) && data.max_reviews_per_hour >= 1 && data.max_reviews_per_hour <= 60) state.maxReviewsPerHour = data.max_reviews_per_hour;
+      if (typeof data.allow_last_slot === 'boolean') state.allowLastSlot = data.allow_last_slot;
+      if (typeof data.instructions === 'string') state.instructions = data.instructions.slice(0, 8_000);
       if (data.seen && typeof data.seen === 'object' && !Array.isArray(data.seen)) {
         state.seen = new Map(Object.entries(data.seen).filter(([, at]) => Number.isFinite(at)).slice(-100));
       }
@@ -123,9 +141,9 @@ export function createSidecarRuntime({
   }
 
   function canReview(at = now()) {
-    if (state.lastReviewAt && at - state.lastReviewAt < config.cooldown_ms) return { ok: false, reason: `cooldown (${Math.ceil((config.cooldown_ms - (at - state.lastReviewAt)) / 1000)}s remaining)` };
+    if (state.lastReviewAt && at - state.lastReviewAt < state.cooldownMs) return { ok: false, reason: `cooldown (${Math.ceil((state.cooldownMs - (at - state.lastReviewAt)) / 1000)}s remaining)` };
     state.reviewTimes = state.reviewTimes.filter(time => Number.isFinite(time) && at - time < 60 * 60 * 1000);
-    if (state.reviewTimes.length >= config.max_reviews_per_hour) return { ok: false, reason: 'hourly review limit reached' };
+    if (state.reviewTimes.length >= state.maxReviewsPerHour) return { ok: false, reason: 'hourly review limit reached' };
     return { ok: true };
   }
 
@@ -135,7 +153,7 @@ export function createSidecarRuntime({
       state.status = status;
       state.statusError = null;
       for (const ring of status.rings) {
-        const evaluated = evaluateRing(ring, { mode: 'auto', minFreeSlots: state.minFreeSlots, allowLastSlot: config.allow_last_slot });
+        const evaluated = evaluateRing(ring, { mode: 'auto', scope: state.scope, minFreeSlots: state.minFreeSlots, allowLastSlot: state.allowLastSlot });
         if (evaluated.eligible) {
           if (!state.spareSince.has(ring.id)) state.spareSince.set(ring.id, now());
         } else {
@@ -185,6 +203,49 @@ export function createSidecarRuntime({
     persist();
     notify(`SideCar delivery: ${delivery === 'assist' ? 'advisory notes visible to the agent next turn' : 'notes visible to you only'}.`, 'info');
     return { ok: true, delivery };
+  }
+
+  function setScope(scope) {
+    if (!['ring', 'slot'].includes(scope)) throw new Error('capacity scope must be ring or slot');
+    state.scope = scope;
+    state.spareSince.clear();
+    persist();
+    updateUi();
+    notify(scope === 'ring'
+      ? 'SideCar capacity: whole idle ring only. It will not share an active ring.'
+      : 'SideCar capacity: spare slot. It may share an active ring; eager may use the last free slot.', 'info');
+    return { ok: true, scope };
+  }
+
+  function setInstructions(instructions) {
+    state.instructions = String(instructions ?? '').slice(0, 8_000);
+    persist();
+    notify(state.instructions.trim() ? 'SideCar extra instructions saved for this session.' : 'SideCar extra instructions cleared.', 'info');
+    return { ok: true, instructions: state.instructions };
+  }
+
+  function setCooldown(seconds) {
+    const value = Number(seconds);
+    if (!Number.isFinite(value) || value < 0 || value > 86_400) throw new Error('cooldown must be 0–86400 seconds');
+    state.cooldownMs = Math.round(value * 1000);
+    persist();
+    notify(`SideCar cooldown: ${value}s.`, 'info');
+    return { ok: true, cooldown_ms: state.cooldownMs };
+  }
+
+  function setMaxReviews(value) {
+    if (!Number.isSafeInteger(value) || value < 1 || value > 60) throw new Error('max reviews per hour must be 1–60');
+    state.maxReviewsPerHour = value;
+    persist();
+    notify(`SideCar hourly cap: ${value}.`, 'info');
+    return { ok: true, max_reviews_per_hour: value };
+  }
+
+  function setAllowLastSlot(value) {
+    state.allowLastSlot = value === true;
+    persist();
+    notify(`SideCar eager last slot: ${state.allowLastSlot ? 'allowed' : 'not allowed'}.`, 'info');
+    return { ok: true, allow_last_slot: state.allowLastSlot };
   }
 
   function onProviderResponse(headers) {
@@ -244,9 +305,10 @@ export function createSidecarRuntime({
     const mode = manual ? 'eager' : state.mode;
     const selection = selectRing(status.rings, {
       mode,
+      scope: state.scope,
       lastRing: state.lastRing,
       minFreeSlots: state.minFreeSlots,
-      allowLastSlot: config.allow_last_slot,
+      allowLastSlot: state.allowLastSlot,
       spareSince: state.spareSince,
       now: now(),
       sustainMs: state.sustainMs,
@@ -306,7 +368,7 @@ export function createSidecarRuntime({
     let promptPath = null;
     try {
       makeSandbox(config.sandbox);
-      promptPath = makePrompt(config, id, helperPrompt(brief.text));
+      promptPath = makePrompt(config, id, helperPrompt(brief.text, state.instructions));
       const invocation = buildHelperInvocation({
         config,
         project,
@@ -318,6 +380,13 @@ export function createSidecarRuntime({
       const helper = await runReviewHelper(invocation, {
         timeout: config.helper_timeout_ms,
         signal: state.abort.signal,
+        onEvent: event => {
+          const activity = helperActivity(event);
+          if (activity) {
+            state.activity = activity;
+            updateUi();
+          }
+        },
       });
       const review = parseReview(helper.text, { maxFindings: config.max_findings });
       const fresh = filterNewFindings(review, state.seen);
@@ -332,8 +401,11 @@ export function createSidecarRuntime({
         elapsed_ms: elapsedMs,
         findings: fresh.findings.length,
         summary: fresh.summary,
+        goal: brief.last_user.slice(0, 600),
+        actions: brief.actions.slice(-8),
         created_at: now(),
       };
+      state.lastReview = { ...fresh, meta };
       try { makeReview(config, id, { ...fresh, meta }); } catch (error) { log(`sidecar review persist failed: ${error instanceof Error ? error.message : String(error)}`); }
       state.lastReviewAt = now();
       state.lastReviewedFingerprint = brief.fingerprint;
@@ -370,6 +442,7 @@ export function createSidecarRuntime({
       state.running = false;
       state.helperStartedAt = null;
       state.abort = null;
+      state.activity = null;
       if (promptPath) {
         try { dropPrompt(config, promptPath); } catch { /* prompt cleanup is best effort */ }
       }
@@ -379,21 +452,28 @@ export function createSidecarRuntime({
 
   function statusText() {
     const lines = [];
-    lines.push(`SideCar: ${state.mode} · delivery ${state.delivery}`);
+    lines.push(`SideCar: ${state.mode} · ${state.scope === 'ring' ? 'idle ring' : 'spare slot'} · delivery ${state.delivery}`);
     lines.push(`Sandbox: ${config.sandbox}`);
+    lines.push(`Extra instructions: ${state.instructions.trim() ? `${state.instructions.trim().slice(0, 120)}${state.instructions.trim().length > 120 ? '…' : ''}` : 'none'}`);
     if (configErrors.length) lines.push(`Config errors: ${configErrors.join('; ')}`);
     if (configMissing.length) lines.push(`Missing: ${configMissing.join(', ')}`);
     if (state.statusError) lines.push(`Capacity: unavailable — ${state.statusError}`);
     else if (state.status) {
       lines.push(`Capacity: ${state.status.stale ? 'stale' : 'live'} from ${state.status.source}`);
       for (const ring of state.status.rings) {
-        const gate = evaluateRing(ring, { mode: state.mode === 'off' ? 'auto' : state.mode, minFreeSlots: state.minFreeSlots, allowLastSlot: config.allow_last_slot });
+        const gate = evaluateRing(ring, {
+          mode: state.mode === 'off' ? 'auto' : state.mode,
+          scope: state.scope,
+          minFreeSlots: state.minFreeSlots,
+          allowLastSlot: state.allowLastSlot,
+        });
         lines.push(`- ${capacityLine(ring)}${gate.eligible ? '' : ` · ${gate.reasons.join(', ')}`}`);
       }
     } else lines.push('Capacity: not read yet');
     lines.push(`Main session ring: ${state.lastRing ?? 'unknown'}`);
     lines.push(`Last review: ${state.lastReviewAt ? new Date(state.lastReviewAt).toISOString() : 'never'}`);
-    if (state.running) lines.push('Helper: running');
+    if (state.running) lines.push(`Helper: running${state.activity ? ` — ${state.activity}` : ''}`);
+    if (state.lastReview) lines.push(formatReviewSummary(state.lastReview, state.lastReview.meta));
     if (state.lastError) lines.push(`Last error: ${state.lastError}`);
     return lines.join('\n');
   }
@@ -401,24 +481,174 @@ export function createSidecarRuntime({
   function helpText() {
     return [
       'SideCar commands:',
+      '/sidecar — open the settings menu',
       '/sidecar status — capacity, mode, sandbox, last review',
       '/sidecar setup — status plus environment guidance',
-      '/sidecar auto — review only when a recipe ring has spare capacity',
-      '/sidecar eager — review when a ring has one free slot (never when queued)',
+      '/sidecar auto — review only when the chosen capacity level is available',
+      '/sidecar eager — start when the chosen capacity level exists; slot mode may use the last slot',
       '/sidecar off — stop background reviews',
-      '/sidecar observe — notes visible to you only',
-      '/sidecar assist — notes visible to the agent next turn',
+      '/sidecar ring | slot — whole idle ring vs spare slot on an active ring',
+      '/sidecar observe | assist — note delivery',
+      '/sidecar instructions [text] — extra review instructions',
       '/sidecar review — run one read-only review now',
-      '/sidecar threshold N — auto comfort threshold (free slots)',
+      '/sidecar last — show the latest saved review',
+      '/sidecar threshold N — auto comfort threshold (slot mode)',
       '/sidecar sustain S — auto sustain window in seconds',
+      '/sidecar cooldown S — minimum seconds between reviews',
+      '/sidecar max N — maximum reviews per hour',
       '/sidecar reset — clear the seen-finding ledger and rate limits',
     ].join('\n');
   }
 
+  async function choose(ctx, title, options) {
+    const labels = options.map(option => option.label);
+    const picked = await ctx.ui.select(title, labels);
+    return options.find(option => option.label === picked)?.value;
+  }
+
+  async function menu(ctx) {
+    if (!ctx?.hasUI || !ctx.ui?.select) return notify(statusText(), 'info');
+    for (;;) {
+      const choice = await ctx.ui.select(
+        `SideCar — ${state.mode} · ${state.scope === 'ring' ? 'idle ring' : 'spare slot'} · ${state.delivery}`,
+        [
+          'Status',
+          `Mode: ${state.mode} (default: off)`,
+          `Capacity: ${state.scope === 'ring' ? 'idle ring' : 'spare slot'} (default: idle ring)`,
+          `Delivery: ${state.delivery} (default: assist)`,
+          `Extra instructions: ${state.instructions.trim() ? `${state.instructions.trim().slice(0, 48)}…` : 'none'}`,
+          `Auto threshold: ${state.minFreeSlots} free slots (slot mode)`,
+          `Sustain: ${Math.round(state.sustainMs / 1000)}s`,
+          `Cooldown: ${Math.round(state.cooldownMs / 1000)}s`,
+          `Max reviews/hour: ${state.maxReviewsPerHour}`,
+          `Eager last slot: ${state.allowLastSlot ? 'allowed' : 'not allowed'}`,
+          'Review now',
+          'Last review',
+          `Sandbox: ${config.sandbox}`,
+          'Reset ledger',
+          'Done',
+        ],
+      );
+      if (!choice || choice === 'Done') return;
+      if (choice === 'Status') {
+        await refreshCapacity();
+        notify(statusText(), 'info');
+        continue;
+      }
+      if (choice.startsWith('Mode:')) {
+        const mode = await choose(ctx, 'SideCar mode', [
+          { label: 'Off (default)', value: 'off' },
+          { label: 'Auto — wait for the chosen capacity', value: 'auto' },
+          { label: 'Eager — start when capacity exists', value: 'eager' },
+        ]);
+        if (mode) setMode(mode);
+        continue;
+      }
+      if (choice.startsWith('Capacity:')) {
+        const scope = await choose(ctx, 'SideCar capacity level', [
+          { label: 'Idle ring only (default) — do not share an active ring', value: 'ring' },
+          { label: 'Spare slot — may share an active ring; can add concurrency', value: 'slot' },
+        ]);
+        if (scope) setScope(scope);
+        continue;
+      }
+      if (choice.startsWith('Delivery:')) {
+        const delivery = await choose(ctx, 'SideCar delivery', [
+          { label: 'Observe — notes visible to you only', value: 'observe' },
+          { label: 'Assist — agent sees notes next turn (default)', value: 'assist' },
+        ]);
+        if (delivery) setDelivery(delivery);
+        continue;
+      }
+      if (choice.startsWith('Extra instructions:')) {
+        const text = await ctx.ui.editor('SideCar extra instructions', state.instructions);
+        if (text !== undefined) setInstructions(text);
+        continue;
+      }
+      if (choice.startsWith('Auto threshold:')) {
+        const value = await ctx.ui.input('Auto free-slot threshold (1–64)', String(state.minFreeSlots));
+        if (value !== undefined) {
+          const number = Number(value);
+          if (!Number.isSafeInteger(number) || number < 1 || number > 64) notify('Threshold must be 1–64 free slots.', 'warning');
+          else {
+            state.minFreeSlots = number;
+            persist();
+            notify(`SideCar auto threshold: ${number} free slots.`, 'info');
+          }
+        }
+        continue;
+      }
+      if (choice.startsWith('Sustain:')) {
+        const value = await ctx.ui.input('Auto sustain window in seconds (0–3600)', String(Math.round(state.sustainMs / 1000)));
+        if (value !== undefined) {
+          const number = Number(value);
+          if (!Number.isFinite(number) || number < 0 || number > 3600) notify('Sustain must be 0–3600 seconds.', 'warning');
+          else {
+            state.sustainMs = Math.round(number * 1000);
+            persist();
+            notify(`SideCar auto sustain: ${number}s.`, 'info');
+          }
+        }
+        continue;
+      }
+      if (choice.startsWith('Cooldown:')) {
+        const value = await ctx.ui.input('Minimum seconds between reviews (0–86400)', String(Math.round(state.cooldownMs / 1000)));
+        if (value !== undefined) {
+          try { setCooldown(Number(value)); } catch (error) { notify(error.message, 'warning'); }
+        }
+        continue;
+      }
+      if (choice.startsWith('Max reviews/hour:')) {
+        const value = await ctx.ui.input('Maximum reviews per hour (1–60)', String(state.maxReviewsPerHour));
+        if (value !== undefined) {
+          try { setMaxReviews(Number(value)); } catch (error) { notify(error.message, 'warning'); }
+        }
+        continue;
+      }
+      if (choice.startsWith('Eager last slot:')) {
+        const value = await choose(ctx, 'Eager may use the last free slot?', [
+          { label: 'Allowed — can take the last slot; never queues', value: true },
+          { label: 'Not allowed — require the comfort threshold', value: false },
+        ]);
+        if (value !== undefined) setAllowLastSlot(value);
+        continue;
+      }
+      if (choice === 'Review now') {
+        const result = await reviewNow({ manual: true });
+        if (!result.ok) notify(`SideCar: ${result.reason}`, 'info');
+        continue;
+      }
+      if (choice === 'Last review') {
+        const latest = readLatestReview(config);
+        notify(latest ? formatReviewSummary(latest.data, latest.data.meta) : 'SideCar has no saved review yet.', 'info');
+        continue;
+      }
+      if (choice.startsWith('Sandbox:')) {
+        notify(`SideCar sandbox: ${config.sandbox}`, 'info');
+        continue;
+      }
+      if (choice === 'Reset ledger') {
+        if (await ctx.ui.confirm('Reset SideCar ledger?', 'This clears seen findings, cooldowns and the hourly counter. It does not delete saved reviews.')) {
+          state.seen.clear();
+          state.reviewTimes = [];
+          state.lastReviewAt = 0;
+          state.lastReviewedFingerprint = null;
+          persist();
+          notify('SideCar review ledger and rate limits reset.', 'info');
+        }
+        continue;
+      }
+    }
+  }
+
   async function command(args, ctx) {
     if (ctx) state.ctx = ctx;
-    const [action = 'status', ...rest] = String(args ?? '').trim().split(/\s+/).filter(Boolean);
+    const [action, ...rest] = String(args ?? '').trim().split(/\s+/).filter(Boolean);
     try {
+      if (!action || action === 'menu') {
+        if (ctx?.hasUI) return menu(ctx);
+        return notify(statusText(), 'info');
+      }
       if (action === 'help') return notify(helpText(), 'info');
       if (action === 'status' || action === 'setup') {
         await refreshCapacity();
@@ -435,10 +665,27 @@ export function createSidecarRuntime({
         setDelivery(action);
         return;
       }
+      if (action === 'ring' || action === 'slot' || action === 'scope') {
+        const scope = action === 'scope' ? rest[0] : action;
+        if (!['ring', 'slot'].includes(scope)) throw new Error('scope must be ring or slot');
+        setScope(scope);
+        return;
+      }
+      if (action === 'instructions') {
+        if (rest.length) return setInstructions(rest.join(' '));
+        if (!ctx?.hasUI || !ctx.ui?.editor) return notify(`SideCar extra instructions: ${state.instructions || '(none)'}`, 'info');
+        const text = await ctx.ui.editor('SideCar extra instructions', state.instructions);
+        if (text !== undefined) setInstructions(text);
+        return;
+      }
       if (action === 'review' || action === 'now') {
         const result = await reviewNow({ manual: true });
         if (!result.ok) notify(`SideCar: ${result.reason}`, 'info');
         return;
+      }
+      if (action === 'last') {
+        const latest = readLatestReview(config);
+        return notify(latest ? formatReviewSummary(latest.data, latest.data.meta) : 'SideCar has no saved review yet.', 'info');
       }
       if (action === 'threshold') {
         const value = Number(rest[0]);
@@ -456,6 +703,8 @@ export function createSidecarRuntime({
         notify(`SideCar auto sustain: ${seconds}s.`, 'info');
         return;
       }
+      if (action === 'cooldown') return setCooldown(Number(rest[0]));
+      if (action === 'max') return setMaxReviews(Number(rest[0]));
       if (action === 'sandbox') return notify(`SideCar sandbox: ${config.sandbox}`, 'info');
       if (action === 'reset') {
         state.seen.clear();
@@ -488,6 +737,11 @@ export function createSidecarRuntime({
     loadState,
     setMode,
     setDelivery,
+    setScope,
+    setInstructions,
+    setCooldown,
+    setMaxReviews,
+    setAllowLastSlot,
     onProviderResponse,
     onSettled,
     refreshCapacity,

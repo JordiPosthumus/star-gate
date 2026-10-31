@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ensureSandbox, removePrompt, reviewId, writePrompt, writeReview } from '../lib/sandbox.mjs';
+import { ensureSandbox, readLatestReview, removePrompt, reviewId, writePrompt, writeReview } from '../lib/sandbox.mjs';
 
 test('sandbox creates private prompt/review directories and refuses symlinks', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sidecar-sandbox-'));
@@ -21,4 +21,7 @@ test('sandbox creates private prompt/review directories and refuses symlinks', t
   fs.symlinkSync(sandbox, link);
   assert.throws(() => ensureSandbox(link), /symlink/);
   assert.match(reviewId(0, 'abc'), /^1970-01-01T00-00-00-000Z-abc$/);
+  const latest = readLatestReview({ sandbox });
+  assert.equal(latest.id, 'review-1');
+  assert.deepEqual(latest.data.findings, []);
 });

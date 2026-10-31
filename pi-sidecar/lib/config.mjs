@@ -8,6 +8,7 @@ export const SIDECAR_DEFAULTS = Object.freeze({
   api_key: null,
   model: null,
   sandbox: null,
+  capacity_scope: 'ring',
   min_free_slots: 2,
   sustain_ms: 60_000,
   cooldown_ms: 300_000,
@@ -89,6 +90,7 @@ export function parseSidecarConfig(env = process.env, { home = os.homedir() } = 
     api_key: env.SIDECAR_API_KEY ?? env.STARGATE_API_KEY ?? env.DSG_API_KEY ?? null,
     model: env.SIDECAR_MODEL?.trim() || null,
     sandbox: path.resolve(env.SIDECAR_SANDBOX?.trim() || path.join(home, 'SideCar')),
+    capacity_scope: ['ring', 'slot'].includes(env.SIDECAR_CAPACITY_SCOPE) ? env.SIDECAR_CAPACITY_SCOPE : 'ring',
     min_free_slots: integer(env.SIDECAR_MIN_FREE_SLOTS, SIDECAR_DEFAULTS.min_free_slots, 1, 64, 'SIDECAR_MIN_FREE_SLOTS', errors),
     sustain_ms: integer(env.SIDECAR_SUSTAIN_MS, SIDECAR_DEFAULTS.sustain_ms, 0, 3_600_000, 'SIDECAR_SUSTAIN_MS', errors),
     cooldown_ms: integer(env.SIDECAR_COOLDOWN_MS, SIDECAR_DEFAULTS.cooldown_ms, 0, 86_400_000, 'SIDECAR_COOLDOWN_MS', errors),
@@ -108,6 +110,9 @@ export function parseSidecarConfig(env = process.env, { home = os.homedir() } = 
     allow_last_slot: boolean(env.SIDECAR_EAGER_LAST_SLOT, SIDECAR_DEFAULTS.allow_last_slot, 'SIDECAR_EAGER_LAST_SLOT', errors),
     ring_routes: routes(env.SIDECAR_RING_ROUTES, errors),
   };
+  if (env.SIDECAR_CAPACITY_SCOPE && !['ring', 'slot'].includes(env.SIDECAR_CAPACITY_SCOPE)) {
+    errors.push('SIDECAR_CAPACITY_SCOPE must be ring or slot');
+  }
   if (env.SIDECAR_HELPER_THINKING && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(env.SIDECAR_HELPER_THINKING)) {
     errors.push('SIDECAR_HELPER_THINKING must be off, minimal, low, medium, high, xhigh or max');
   }

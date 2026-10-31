@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildHelperInvocation, helperPrompt, parseHelperJsonLines } from '../lib/helper.mjs';
+import { buildHelperInvocation, helperActivity, helperPrompt, parseHelperJsonLines } from '../lib/helper.mjs';
 
 const config = {
   stargate_url: 'http://127.0.0.1:30000/v1',
@@ -36,6 +36,14 @@ test('helper invocation is read-only and keeps credentials out of argv', () => {
   assert.ok(!invocation.args.join(' ').includes('local-key'));
   assert.match(helperPrompt('brief text'), /read-only background reviewer/);
   assert.match(helperPrompt('brief text'), /brief text/);
+  assert.match(helperPrompt('brief text', 'Check coordinate frames.'), /Operator instructions[\s\S]*Check coordinate frames/);
+});
+
+test('helper activity reports the tool and target being inspected', () => {
+  assert.equal(helperActivity({ type: 'turn_start' }), 'reviewing');
+  assert.equal(helperActivity({ type: 'tool_execution_start', toolName: 'read', args: { path: 'src/camera.js' } }), 'read src/camera.js');
+  assert.equal(helperActivity({ type: 'message_start', message: { role: 'assistant' } }), 'writing review');
+  assert.equal(helperActivity({ type: 'other' }), null);
 });
 
 test('helper output parser chooses the final non-empty assistant text', () => {

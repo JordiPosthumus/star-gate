@@ -5,8 +5,11 @@ import { SIDECAR_SYSTEM_PROMPT } from './review.mjs';
 const PROVIDER_EXTENSION = fileURLToPath(new URL('../extensions/provider.js', import.meta.url));
 const GUARD_EXTENSION = fileURLToPath(new URL('../extensions/guard.js', import.meta.url));
 
-export function helperPrompt(briefText) {
-  return `${SIDECAR_SYSTEM_PROMPT}\n\n---\n\n${briefText}\n`;
+export function helperPrompt(briefText, instructions = '') {
+  const extra = typeof instructions === 'string' && instructions.trim()
+    ? `\n\n## Operator instructions for this review\n${instructions.trim()}\n`
+    : '';
+  return `${SIDECAR_SYSTEM_PROMPT}${extra}\n\n---\n\n${briefText}\n`;
 }
 
 export function buildHelperInvocation({
@@ -55,6 +58,18 @@ export function buildHelperInvocation({
   return { command: piBin, args, env, cwd: project };
 }
 
+export function helperActivity(event) {
+  if (!event || typeof event !== 'object') return null;
+  if (event.type === 'turn_start') return 'reviewing';
+  if (event.type === 'tool_execution_start') {
+    const args = event.args ?? {};
+    const target = args.path ?? args.file_path ?? args.pattern ?? args.command;
+    return `${event.toolName ?? 'tool'}${typeof target === 'string' ? ` ${target.slice(0, 80)}` : ''}`;
+  }
+  if (event.type === 'message_start' && event.message?.role === 'assistant') return 'writing review';
+  return null;
+}
+
 export function parseHelperJsonLines(stdout) {
   const texts = [];
   let usage = null;
@@ -81,12 +96,17 @@ export function parseHelperJsonLines(stdout) {
 }
 
 /** Spawn one ephemeral Pi helper. It has no write/edit/bash tools and no session. */
-export async function runHelper(invocation, { timeout = 180_000, signal, maxOutput = 4_000_000 } = {}) {
+export async function runHelper(invocation, { timeout = 180_000, signal, maxOutput = 4_000_000, onEvent } = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let stdout = '';
     let stderr = '';
+    let lineBuffer = '';
     let timedOut = false;
+    const consume = line => {
+      if (!line.trim()) return;
+      try { onEvent?.(JSON.parse(line)); } catch { /* ignore non-JSON diagnostics */ }
+    };
     const child = spawn(invocation.command, invocation.args, {
       cwd: invocation.cwd,
       env: invocation.env,
@@ -111,13 +131,21 @@ export async function runHelper(invocation, { timeout = 180_000, signal, maxOutp
     }, timeout);
     signal?.addEventListener('abort', abort, { once: true });
     child.stdout.on('data', chunk => {
-      if (stdout.length < maxOutput) stdout += chunk.toString('utf8');
+      const text = chunk.toString('utf8');
+      if (stdout.length < maxOutput) stdout += text;
+      lineBuffer += text;
+      let index;
+      while ((index = lineBuffer.indexOf('\n')) >= 0) {
+        consume(lineBuffer.slice(0, index));
+        lineBuffer = lineBuffer.slice(index + 1);
+      }
     });
     child.stderr.on('data', chunk => {
       if (stderr.length < maxOutput) stderr += chunk.toString('utf8');
     });
     child.once('error', error => finish(new Error(`SideCar helper could not start: ${error.message}`)));
     child.once('close', code => {
+      consume(lineBuffer);
       if (timedOut) return finish(new Error(`SideCar helper timed out after ${Math.round(timeout / 1000)}s`));
       if (code !== 0) return finish(new Error(`SideCar helper exited ${code}: ${stderr.trim().slice(-800) || 'no stderr'}`));
       const parsed = parseHelperJsonLines(stdout);

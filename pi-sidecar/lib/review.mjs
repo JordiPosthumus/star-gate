@@ -234,3 +234,18 @@ export function formatNote(review, {
   lines.push(`_${ring}${model ? ` · ${model}` : ''}${pinned ? ' · ring-pinned' : ' · unpinned'}${seconds} · advisory only; SideCar never edits._`);
   return cap(lines.join('\n\n'), maxChars);
 }
+
+export function formatReviewSummary(review, meta = {}, { maxChars = 2_000 } = {}) {
+  const lines = ['SideCar last review'];
+  if (meta.created_at) lines.push(`When: ${new Date(meta.created_at).toISOString()}`);
+  if (meta.ring) lines.push(`Ring: ${meta.ring}${meta.pinned ? ' (pinned)' : ' (unpinned)'}`);
+  if (meta.goal) lines.push(`Goal: ${cap(meta.goal, 600)}`);
+  if (meta.actions?.length) lines.push(`Recent actions: ${meta.actions.slice(-6).join(' · ')}`);
+  if (review?.summary) lines.push(`Summary: ${review.summary}`);
+  for (const finding of review?.findings ?? []) {
+    const label = finding.severity === 'blocker' ? 'Blocker' : finding.severity === 'warning' ? 'Warning' : 'Note';
+    lines.push(`- ${label}: ${finding.title} — ${finding.evidence}`);
+  }
+  if (!review?.findings?.length) lines.push('No evidence-backed findings.');
+  return cap(lines.join('\n'), maxChars);
+}

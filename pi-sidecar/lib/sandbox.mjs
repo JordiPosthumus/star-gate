@@ -58,3 +58,32 @@ export function removePrompt(config, promptPath) {
     if (error.code !== 'ENOENT') throw error;
   }
 }
+
+export function readLatestReview(config) {
+  const directory = path.join(config.sandbox, 'reviews');
+  let names;
+  try {
+    names = fs.readdirSync(directory).filter(name => name.endsWith('.json'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  let latest = null;
+  for (const name of names) {
+    const target = path.join(directory, name);
+    let stat;
+    try {
+      stat = fs.lstatSync(target);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.isSymbolicLink()) continue;
+    if (!latest || stat.mtimeMs > latest.mtimeMs) latest = { target, name, mtimeMs: stat.mtimeMs };
+  }
+  if (!latest) return null;
+  try {
+    return { id: latest.name.replace(/\.json$/, ''), path: latest.target, data: JSON.parse(fs.readFileSync(latest.target, 'utf8')) };
+  } catch {
+    return null;
+  }
+}

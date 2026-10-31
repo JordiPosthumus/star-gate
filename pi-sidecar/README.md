@@ -73,7 +73,8 @@ Useful optional settings:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SIDECAR_SANDBOX` | `~/SideCar` | Private prompt/review directory. |
-| `SIDECAR_MIN_FREE_SLOTS` | `2` | Auto comfort threshold. |
+| `SIDECAR_CAPACITY_SCOPE` | `ring` | `ring` = whole idle ring; `slot` = spare slot on an active ring. |
+| `SIDECAR_MIN_FREE_SLOTS` | `2` | Auto comfort threshold in slot mode. |
 | `SIDECAR_SUSTAIN_MS` | `60000` | How long a ring must stay spare before auto uses it. |
 | `SIDECAR_COOLDOWN_MS` | `300000` | Minimum time between automatic reviews. |
 | `SIDECAR_MAX_REVIEWS_PER_HOUR` | `6` | Hard automatic review limit. |
@@ -111,23 +112,54 @@ session, but it cannot guarantee that the helper stays on the other ring. The
 note says **unpinned** when that is the case. Adding the routes needs a planned
 gateway restart.
 
+## Capacity level
+
+This is separate from mode, because “use an idle ring” and “use a free slot on a
+busy ring” are different risks:
+
+```text
+ring   (default)  the whole recipe ring must be idle: zero active requests,
+                  zero queued, zero engine requests waiting
+slot              the ring may be active; SideCar uses one free admission slot
+```
+
+Slot mode is the one that can add concurrency to work already running on that
+ring. It is useful when you want the second opinion and accept that trade-off.
+Ring mode never shares an active ring.
+
 ## Modes
 
 ```text
 /sidecar off       no background work
-/sidecar auto      review only when a recipe ring is genuinely spare
-/sidecar eager     review when a ring has at least one free slot
+/sidecar auto      wait for the chosen capacity level and the sustain window
+/sidecar eager     start when the chosen capacity level exists
 ```
 
-`auto` requires a healthy, non-drained ring in `recipe` mode, zero queued
-requests, zero engine requests waiting, at least `SIDECAR_MIN_FREE_SLOTS` free
-slots, and the same ring spare for `SIDECAR_SUSTAIN_MS`. `eager` may use the last
-free slot when `SIDECAR_EAGER_LAST_SLOT=1`, but it never queues and never uses a
-paused, media, unhealthy or unknown ring.
+Both modes still require a healthy, non-drained ring in `recipe` mode, zero
+queued requests and zero engine requests waiting. In slot mode, `auto` also
+requires `SIDECAR_MIN_FREE_SLOTS` free slots; `eager` may use the last free slot
+when `SIDECAR_EAGER_LAST_SLOT=1`. In ring mode, eager simply skips the sustain
+wait; it still refuses an active ring.
 
-A ring is only used if the dashboard reports it as `recipe`. SideCar does not
-run on a media ring or a paused ring, and it does not interfere with the ring
-watchdog.
+SideCar never queues work and never uses a paused, media, unhealthy or unknown
+ring. It does not interfere with the ring watchdog.
+
+## Menu
+
+Run `/sidecar` with no arguments to open the interactive menu. It shows the
+current values and defaults, and lets you change:
+
+- mode (off / auto / eager)
+- capacity level (idle ring / spare slot)
+- delivery (observe / assist)
+- extra instructions for the reviewer
+- auto threshold and sustain window
+- cooldown and hourly cap
+- whether eager may use the last free slot
+- review now, last review, sandbox and reset
+
+Typed commands remain available as shortcuts. In print mode there is no dialog
+UI, so `/sidecar` falls back to status text.
 
 ## Delivery
 
@@ -140,16 +172,43 @@ Both modes are non-interrupting. `assist` uses a custom message with
 `triggerTurn: false`, so it never starts a new turn. `observe` stores a custom
 session entry with a renderer and no model context.
 
+## Extra instructions
+
+Use the menu’s **Extra instructions** editor or:
+
+```text
+/sidecar instructions Always check coordinate frames and units.
+/sidecar instructions
+```
+
+The text is stored in the session, not the project, and is appended to the
+helper’s system prompt as trusted operator guidance. It can add project-specific
+questions, not change the read-only rules or the output schema.
+
+## Seeing what it is doing
+
+While a review is running, the Pi status line changes to show the helper’s
+current tool, for example `SideCar reviewing · read src/camera.js`. The menu and
+`/sidecar status` show the selected ring, capacity evidence, last review and any
+error. `/sidecar last` shows the latest saved review summary and evidence; full
+review JSON is under `~/SideCar/reviews/`.
+
 ## Commands
 
 ```text
+/sidecar                        open the settings menu
 /sidecar status
 /sidecar setup                  status plus environment guidance
 /sidecar auto | eager | off
+/sidecar ring | slot            capacity level
 /sidecar observe | assist
+/sidecar instructions [text]    extra review instructions
 /sidecar review                 run one read-only review now
-/sidecar threshold N            auto free-slot threshold
+/sidecar last                   show the latest saved review
+/sidecar threshold N            auto free-slot threshold (slot mode)
 /sidecar sustain S              auto sustain window in seconds
+/sidecar cooldown S             minimum seconds between reviews
+/sidecar max N                  maximum reviews per hour
 /sidecar sandbox                show the private sandbox path
 /sidecar reset                  clear the seen-finding ledger and rate limits
 ```
@@ -194,8 +253,9 @@ non-denylisted project files. Run it only against projects you trust.
 - The dashboard must be running for capacity and ring mode.
 - Unpinned helpers may land on the main session's ring; use per-ring routes for
   the guarantee.
-- `eager` can consume the last free slot by design. Use `auto` when the fleet is
-  busy.
+- `eager` in slot mode can consume the last free slot by design. Use `auto` or
+  ring mode when the fleet is busy.
+- Slot mode deliberately adds concurrency to a ring that is already working.
 
 ## Test
 
