@@ -71,6 +71,11 @@ model context. `assist` sends a custom message with `triggerTurn: false`, so the
 main agent sees the note on its next turn without being interrupted. Neither mode
 edits the project or starts a turn.
 
+The TUI renders a compact preview by default — count, ring, summary and up to
+three finding titles. Expanding the message shows the evidence, why and check.
+The preview is display-only: in `assist` mode the model still receives the full
+note. Use `observe` to keep it out of model context.
+
 Bare `/sidecar` opens a menu with the current values and defaults: mode, capacity
 level, delivery, extra instructions, threshold, sustain, cooldown, hourly cap,
 review now, last review and sandbox. While a helper is running,

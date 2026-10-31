@@ -235,6 +235,46 @@ export function formatNote(review, {
   return cap(lines.join('\n\n'), maxChars);
 }
 
+/** Compact, display-only view of a delivered note. The model still receives the full text. */
+export function notePreview(text, meta = {}) {
+  const raw = String(text ?? '');
+  const lines = raw.split(/\r?\n/);
+  let summary = typeof meta.summary === 'string' ? meta.summary.trim() : '';
+  if (!summary) {
+    const start = lines.findIndex(line => line.trim() === '### SideCar review');
+    for (let index = Math.max(0, start + 1); index < lines.length; index++) {
+      const line = lines[index].trim();
+      if (!line) { if (summary) break; continue; }
+      if (line.startsWith('**') || line.startsWith('_')) break;
+      summary = line;
+      break;
+    }
+  }
+  const titles = [];
+  if (Array.isArray(meta.finding_titles)) {
+    for (const value of meta.finding_titles) {
+      if (typeof value !== 'string') continue;
+      const match = value.match(/^(blocker|warning|note):\s*(.+)$/i);
+      if (match) titles.push({severity: match[1].toLowerCase(), title: match[2].trim()});
+    }
+  }
+  if (!titles.length) {
+    for (const line of lines) {
+      const match = line.match(/^\*\*(Blocker|Warning|Note) — (.+)\*\*$/);
+      if (match) titles.push({severity: match[1].toLowerCase(), title: match[2].trim()});
+    }
+  }
+  const count = Number.isSafeInteger(meta.findings) ? meta.findings : titles.length;
+  return {
+    count,
+    summary: cap(summary, 240),
+    titles,
+    ring: typeof meta.ring === 'string' ? meta.ring : null,
+    model: typeof meta.model === 'string' ? meta.model : null,
+    elapsedMs: Number.isFinite(meta.elapsed_ms) ? meta.elapsed_ms : null,
+  };
+}
+
 export function formatReviewSummary(review, meta = {}, { maxChars = 2_000 } = {}) {
   const lines = ['SideCar last review'];
   if (meta.created_at) lines.push(`When: ${new Date(meta.created_at).toISOString()}`);

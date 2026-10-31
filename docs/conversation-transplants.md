@@ -33,7 +33,8 @@ All of these must be true before a move is proposed:
 - the conversation has never been transplanted before (`move_count < 1`);
 - the cooldown since the last move has elapsed and the rolling 24-hour cap has
   not been reached;
-- the same candidate is seen on `confirmations` consecutive evaluations.
+- the same candidate is seen on `confirmations` evaluations, ignoring transient
+  destination-capacity skips;
 
 The last condition is the debounce. The first evaluation records a proposal;
 the next evaluation applies it only if the same conversation is still active on

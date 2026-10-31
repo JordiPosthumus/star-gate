@@ -9,13 +9,15 @@ import path from 'node:path';
 // The policy is conservative on purpose:
 //   - both configured rings must be healthy and unpaused;
 //   - the busy ring must have real completed work, not a single request;
-//   - the idle ring must be genuinely idle (no active, queued, or parked work);
+//   - the destination must have at least one free dispatch slot and no queued,
+//     parked or reserved work;
 //   - only a conversation with an in-flight request and at least two completed
 //     turns is a candidate;
 //   - the active prompt must be small enough that one cold prefill is bounded;
 //   - one move per conversation, ever;
 //   - a cooldown and a rolling 24-hour cap bound the blast radius;
-//   - the same candidate must be seen on consecutive evaluations;
+//   - the same candidate must be seen on the configured number of evaluations;
+//     transient destination-capacity skips do not reset the proposal;
 //   - a bad first/second turn pauses automatic moves until an operator clears it.
 
 export const SESSION_TRANSPLANT_DEFAULTS = Object.freeze({

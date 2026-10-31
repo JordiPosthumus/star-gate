@@ -184,6 +184,12 @@ Both modes are non-interrupting. `assist` uses a custom message with
 `triggerTurn: false`, so it never starts a new turn. `observe` stores a custom
 session entry with a renderer and no model context.
 
+The TUI shows a compact preview by default: the finding count, ring, summary and
+up to three finding titles. Expand the message to read the evidence, why it
+matters and the check. The full note still reaches the model in `assist` mode;
+the preview is display-only. Use `observe` if you want the note kept out of model
+context entirely.
+
 ## Extra instructions
 
 Use the menu’s **Extra instructions** editor or:

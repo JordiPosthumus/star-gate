@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildReviewBrief, extractMessages, findingFingerprint, filterNewFindings, formatNote, parseReview, recentActions } from '../lib/review.mjs';
+import { buildReviewBrief, extractMessages, findingFingerprint, filterNewFindings, formatNote, notePreview, parseReview, recentActions } from '../lib/review.mjs';
 
 const entries = [
   { type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Fix the coordinate conversion in the camera.' }] } },
@@ -56,4 +56,20 @@ test('notes are deduped and rendered with evidence and advisory boundary', () =>
   assert.match(note, /src\/camera\.js:42/);
   assert.match(note, /advisory only/);
   assert.match(note, /ring-pinned/);
+});
+
+test('note preview is compact and reads the structured finding titles', () => {
+  const review = parseReview({ summary: 'Two issues', findings: [
+    { severity: 'warning', title: 'Frame mismatch', evidence: 'src/camera.js:42', why: 'world vs local', check: 'trace it' },
+    { severity: 'note', title: 'Docs drift', evidence: 'README.md:1' },
+  ] });
+  const note = formatNote(review, { ring: 'Ring 2', elapsedMs: 175_000 });
+  const preview = notePreview(note, { summary: review.summary, finding_titles: ['warning: Frame mismatch', 'note: Docs drift'], findings: 2, ring: 'Ring 2', elapsed_ms: 175_000 });
+  assert.equal(preview.count, 2);
+  assert.equal(preview.summary, 'Two issues');
+  assert.deepEqual(preview.titles, [{severity: 'warning', title: 'Frame mismatch'}, {severity: 'note', title: 'Docs drift'}]);
+  assert.equal(preview.ring, 'Ring 2');
+  assert.equal(preview.elapsedMs, 175_000);
+  assert.match(note, /Why it matters/);
+  assert.match(note, /Evidence/);
 });

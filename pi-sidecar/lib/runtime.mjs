@@ -423,6 +423,7 @@ export function createSidecarRuntime({
         pinned: Boolean(route),
         elapsed_ms: elapsedMs,
         findings: fresh.findings.length,
+        finding_titles: fresh.findings.map(finding => `${finding.severity}: ${finding.title}`),
         summary: fresh.summary,
         goal: brief.last_user.slice(0, 600),
         actions: brief.actions.slice(-8),
