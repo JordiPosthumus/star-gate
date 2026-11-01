@@ -864,6 +864,32 @@ test('ring console UI renders 3- and 4-node rings, paused state and ACPI thermal
   assert.equal(nodes.get('rings-title').textContent,'DeepSeek-V4.1-Flash');assert.match(nodes.get('rings-subtitle').textContent,/served as served/);assert.match(nodes.get('rings-status').textContent,/2 rings · 1 serving · 1 paused · 2 hot nodes/);
 });
 
+test('ring cards expose pause and readmit controls without claiming to start an engine',()=>{
+  const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
+  const context=vm.createContext({});vm.runInContext(source,context);
+  vm.runInContext('workerControlsVisible=true;workerControlsReady=true;workerUiStale=false;workerBusy=false',context);
+  const base={id:'ring-a',label:'Ring 1',shape:'tp3-triangle',head:'spark1',nodes:[],mode:'recipe',production:true,health:{state:'healthy',label:'Healthy',reason:''},worker:{present:true,is_healthy:true,drained:false,archived:false,load:0,queued:0,max_concurrent_requests:8},telemetry:{active:0,queued:0,assigned_sessions:0,cache_hit:0.9},rates:{},recipe:{},media:{configured:false},watchdog:{},cache:{},transplant:{},alignment:[],alerts:[]};
+  const render=ring=>vm.runInContext(`ringCardMarkup(${JSON.stringify(ring)})`,context);
+  const serving=render(base);
+  assert.match(serving,/data-action="drain"/);assert.match(serving,/Pause ring/);
+  assert.doesNotMatch(serving,/data-action="resume"/);
+  const paused=render({...base,worker:{...base.worker,drained:true},mode:'paused',production:false,health:{state:'paused',label:'Paused',reason:''}});
+  assert.match(paused,/data-action="resume"/);assert.match(paused,/Readmit ring/);
+  assert.doesNotMatch(paused,/data-action="drain"/);
+  const quarantined=render({...base,worker:{...base.worker,is_healthy:false,quarantine:{reason:'repeated_inference_failures'}}});
+  assert.match(quarantined,/data-action="resume"/);assert.match(quarantined,/Verify &amp; readmit/);
+  assert.match(serving,/does not start, stop or restart|model server and watchdog are untouched/i);
+  vm.runInContext('workerControlsReady=false',context);
+  assert.match(render(base),/data-action="drain"[^>]*disabled/);
+  vm.runInContext('workerControlsReady=true;workerUiStale=true',context);
+  assert.match(render(base),/data-action="drain"[^>]*disabled/);
+  vm.runInContext('workerUiStale=false;workerControlsVisible=false',context);
+  assert.doesNotMatch(render(base),/data-action="(?:drain|resume)"/);
+  assert.match(source,/\$\('rings-grid'\)\.addEventListener\('click',handleWorkerClick\)/);
+  const html=fs.readFileSync(new URL('./ui/index.html',import.meta.url),'utf8');
+  assert.match(html,/id="rings-message"[^>]*role="status"/);
+});
+
 test('homepage temperature cards show GPU and CPU/board with a 24-hour trend and open history',()=>{
   const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
   const context=vm.createContext({});vm.runInContext(source,context);

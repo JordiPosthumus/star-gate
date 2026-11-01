@@ -251,7 +251,7 @@ Start here:
 - [Agent API](docs/agent-api.md) and [Agent Watch](docs/agent-watch.md).
 - [Worker recovery](docs/worker-recovery.md) — opt-in, guarded.
 - [Hardware telemetry](docs/hardware-telemetry.md) — opt-in adapters and the click-through 24-hour temperature history.
-- [Ring console](docs/ring-console.md) — the Rings home view: recipe identity, measured last-hour telemetry, mode/watchdog coverage and ACPI thermal evidence.
+- [Ring console](docs/ring-console.md) — the Rings home view: recipe identity, measured last-hour telemetry, mode/watchdog coverage, ACPI thermal evidence and checked gateway pause/readmit controls.
 - [Ring watchdog policy](docs/ring-watchdog-policy.md) — deterministic recipe/media/dev/paused restart rules and the last-recipe guard.
 - [Ring modes](docs/ring-modes.md) — the plan-only recipe/media/dev/paused transition contract and its guards.
 - [SideCar](docs/sidecar.md) — the opt-in Pi extension that uses a spare ring as a read-only reviewer.

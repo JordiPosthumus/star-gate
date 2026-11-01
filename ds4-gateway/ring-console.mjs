@@ -265,6 +265,9 @@ function workerForDisplay(raw) {
     is_healthy: raw.is_healthy === true,
     drained: raw.drained === true,
     archived: raw.archived === true,
+    quarantine: raw.quarantine && typeof raw.quarantine === 'object'
+      ? {reason: text(raw.quarantine.reason, 80), at: timestamp(raw.quarantine.at)}
+      : null,
     operator_paused: raw.operator_paused === true,
     load: integer(raw.load),
     queued: integer(raw.queued),

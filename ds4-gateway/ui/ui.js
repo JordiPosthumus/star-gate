@@ -1334,13 +1334,23 @@ function ringCardMarkup(ring,slotHistory,now){
   const recipeBits=[recipe.checkout?`checkout ${recipe.checkout}`:null,recipe.profile?`profile ${recipe.profile}`:null,recipe.revision?`revision ${recipe.revision}`:null,recipe.vllm_tree?`tree ${recipe.vllm_tree}`:null,recipe.image_cap?`image cap ${recipe.image_cap}`:null,recipe.image?`image ${recipe.image} (${ringImageRoleLabel(recipe.image_role)})`:'image unknown'].filter(Boolean);
   const media=ring.media??{};
   const mediaNote=media.configured?`Media target ${media.target??'unknown'}; engine ${media.engine??'unknown'}; state ${media.state??'unknown'}.`:'No media target is configured.';
+  const canRoute=workerControlsVisible&&worker.present===true&&worker.archived!==true;
+  const routingAction=worker.drained||worker.quarantine?'resume':'drain';
+  const routingLabel=worker.quarantine?'Verify & readmit':worker.drained?'Readmit ring':'Pause ring';
+  const routingTitle=worker.quarantine
+    ?'Run the gateway readiness check and readmit this ring. Failed checks keep it isolated; the model server and watchdog are untouched.'
+    :worker.drained
+      ?'Run the gateway readiness check and readmit this ring to new traffic. The model server and watchdog are untouched.'
+      :'Stop new gateway admission to this ring. Admitted requests finish; the model server and watchdog are untouched.';
+  const routingBlocked=workerUiStale||!workerControlsReady||workerBusy;
+  const routingButton=canRoute?`<button type="button" class="button ring-routing-action" data-action="${routingAction}" data-id="${esc(ring.id)}" title="${esc(routingTitle)}${routingBlocked?' Controls are unavailable until live worker state returns.':''}"${routingBlocked?' disabled':''}>${esc(routingLabel)}</button>`:'';
   return `<article class="ring-card" data-state="${esc(state)}" data-mode="${esc(mode)}">
 <div class="ring-card-head"><div><p class="ring-eyebrow">${esc(ring.shape??'unknown shape')} · ${fmtWhole(ring.nodes?.length??0)} nodes</p><h3>${esc(ring.label??ring.id)}</h3><p class="ring-head">head ${esc(ring.head??'unknown')}</p></div><div class="ring-badges"><span class="ring-state" data-state="${esc(state)}">${esc(ringStateLabel(state))}</span>${thermalCount?`<span class="ring-thermal" title="ACPI/CPU thermal warning; the gateway health badge is separate.">${fmtWhole(thermalCount)} hot</span>`:''}</div></div>
 <div class="ring-rates">${ringRateMarkup('decode','DECODE',rates.decode_tps,idle?'live · idle':rates.decode_scope,rates.connected)}${ringRateMarkup('prefill','PREFILL',rates.prefill_tps,rates.prefill_scope,rates.connected)}</div>
 ${ringSlotBands(ring,slotHistory,now)}
 <p class="ring-verdict">${esc(verdict)}</p>
 <div class="ring-inline"><span>${active} active</span><span>${queued} queued</span><span>${cacheText} cache</span><span>${sessions} sessions</span>${ring.worker?.drained===true?'<span class="ring-drained">drained</span>':''}</div>
-<div class="ring-actions"><button type="button" class="button ring-media-action" data-ring-media="${esc(ring.id)}" data-ring-media-label="${esc(ring.label??ring.id)}">Use for media</button></div>
+<div class="ring-actions">${routingButton}<button type="button" class="button ring-media-action" data-ring-media="${esc(ring.id)}" data-ring-media-label="${esc(ring.label??ring.id)}">Use for media</button></div>
 <details class="ring-details"><summary>Ring details</summary>
 <dl class="ring-facts"><dt>Work · 1h</dt><dd>${esc(workShare)} · ${esc(workText)}</dd><dt>KV gate</dt><dd>${esc(kvText)}</dd><dt>Long chat</dt><dd>${esc(longText)}</dd><dt>Watchdog</dt><dd>${esc(watchdogLabel)} · ${esc(watchdog.mode_aware?'mode-aware':'recipe-only')}</dd><dt>Engine sample</dt><dd>${esc(rates.connected?'connected':'not connected')}${rates.error?` · ${esc(rates.error)}`:''}</dd></dl>
 <p class="ring-recipe-line">${esc(recipeBits.join(' · ')||'recipe identity unavailable')}</p>
@@ -1524,6 +1534,7 @@ let directReserveEnabled=false;
 function workerMessage(text, error = false) {
   $('worker-message').textContent = text; $('worker-message').classList.toggle('error',error);
   $('routing-message').textContent=text;$('routing-message').classList.toggle('error',error);
+  const rings=$('rings-message');if(rings){rings.textContent=text;rings.classList.toggle('error',error);}
 }
 function workerRows(workers) {
   return workers.map(w=>{
@@ -1765,6 +1776,7 @@ function wireWorkerControls() {
   };
   $('worker-rows').addEventListener('click',handleWorkerClick);
   $('devices').addEventListener('click',handleWorkerClick);
+  $('rings-grid').addEventListener('click',handleWorkerClick);
   $('help-toggle')?.addEventListener('click',()=>{try{$('help-dialog').showModal();}catch{/* already open */}});
   $('help-close')?.addEventListener('click',()=>$('help-dialog').close());
   $('archive-toggle')?.addEventListener('click',()=>{

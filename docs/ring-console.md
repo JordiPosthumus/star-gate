@@ -1,8 +1,8 @@
 # Ring console
 
-The dashboard's **Rings** tab is a read-only view of logical rings. A ring is one
-serving unit with a head and a fixed number of nodes; it is not one gateway
-worker per node. The same card renders a three-node `tp3-triangle` or a
+The dashboard's **Rings** tab is a view of logical rings. A ring is one serving
+unit with a head and a fixed number of nodes; it is not one gateway worker per
+node. The same card renders a three-node `tp3-triangle` or a
 four-node `tp4-ring`.
 
 ## What it reads
@@ -221,11 +221,16 @@ values:
 - prefix retention, which the gateway does not expose.
 
 A mismatch is evidence to review, not an automatic change. The console has no
-apply button yet.
+ring-mode apply button. When local worker management is enabled, each card also
+has the same **Pause ring** / **Readmit ring** control as the Servers view. That
+control changes gateway routing only: Pause stops new admission, and Readmit runs
+the gateway readiness check before resuming. It does not start, stop or restart
+the model server or the watchdog.
 
 ## Readmission evidence
 
-The console does not readmit a ring. A future executor must require all of:
+The **Readmit ring** button only asks the gateway to resume routing; it does not
+start a stopped engine. The gateway's resume path must verify all of:
 
 - the gateway reports the ring **not drained** after an explicit resume;
 - `/health` returns 200, `/v1/models` returns 200, and a two-token completion
@@ -243,8 +248,8 @@ health alone is not consent.
 ## Current limits
 
 - No live container image, fan or cooling-device state.
-- No per-ring control surface yet. The Rings page is read-only; media/dev/paused
-  modes are labels, not switches.
+- Pause/readmit is gateway routing control, not a ring-mode switch. Media/dev/
+  paused modes remain labels until a ring-mode executor exists.
 - The watchdog's existing script has a fixed ring list and is recipe-only. A new
   four-node ring needs its own watchdog entry and a shape-appropriate
   site-invariants profile; the console itself is shape-agnostic.

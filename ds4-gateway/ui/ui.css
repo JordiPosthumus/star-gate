@@ -427,9 +427,10 @@ button.machine:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .media-legacy{margin:18px 0;border-top:1px solid var(--line);padding-top:10px}
 .media-legacy>summary{cursor:pointer;color:var(--text);font-size:12px}
 
-.ring-actions{margin-top:10px}
-.ring-media-action{padding:7px 10px;font-size:11px}
-.ring-media-action:hover{border-color:var(--accent);color:var(--accent)}
+.ring-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.ring-media-action,.ring-routing-action{padding:7px 10px;font-size:11px}
+.ring-media-action:hover,.ring-routing-action:hover{border-color:var(--accent);color:var(--accent)}
+.ring-routing-action[data-action=resume]{border-color:#526643;color:var(--accent)}
 
 /* Ring media chooser: one ring, one engine, one plan. */
 .ring-media-dialog{width:min(720px,94vw);max-width:min(720px,94vw)}
