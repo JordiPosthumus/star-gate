@@ -149,8 +149,9 @@ Two bundle fields change what the client ends up running, and both are
   `Unknown default thinking level`, rather than handed to a client that could not
   map it.
 - DS4.1F1017's prompt encoder accepts an integer `1–100` or `low`/`high`/`max`
-  (`50`/`75`/`100`). Pi's `xhigh` alias maps to `high` (`75`); `max` remains
-  `100`. Do not map `xhigh` to `max` unless you intend to request `100`.
+  (`50`/`75`/`100`). It has no native `xhigh` level, so the synced map sets
+  `xhigh` to `null`; Pi offers `low`, `high` and `max`. Do not reintroduce
+  `xhigh` unless the model advertises it.
 - `defaults.model.defaultProvider` / `defaultModel` default to the synced
   provider and the pool label; override only to point at something else.
 

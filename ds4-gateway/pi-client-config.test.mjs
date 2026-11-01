@@ -164,7 +164,7 @@ test('the provider object carries every field Pi needs to load a model', () => {
   for (const field of ['id', 'name', 'reasoning', 'input', 'contextWindow', 'maxTokens', 'thinkingLevelMap', 'samplingParams', 'cost']) {
     assert.ok(field in model, `model must carry ${field}`);
   }
-  assert.equal(model.thinkingLevelMap.xhigh, 'high');
+  assert.equal(model.thinkingLevelMap.xhigh, null);
   assert.equal(model.thinkingLevelMap.max, 'max');
   assert.equal(model.thinkingLevelMap.medium, null);
   assert.equal(model.contextWindow, 400000);
