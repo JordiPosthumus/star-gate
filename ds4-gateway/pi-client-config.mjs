@@ -22,8 +22,7 @@ export const PI_CLIENT_DEFAULT_THINKING = 'high';
 export function piClientSupportedThinkingLevels(model) {
   const map = model?.thinkingLevelMap;
   return PI_CLIENT_THINKING_LEVELS.filter(level => {
-    if (!map || typeof map !== 'object') return true;
-    const mapped = map[level];
+    const mapped = map && typeof map === 'object' ? map[level] : undefined;
     if (mapped === null) return false;
     return level === 'xhigh' || level === 'max' ? mapped !== undefined : true;
   });

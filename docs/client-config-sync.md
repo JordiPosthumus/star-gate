@@ -126,9 +126,11 @@ address that answered and reports the substitution.
 
 ## Pinning a client to the pool
 
-Two bundle fields change what the client ends up running, and both are
-**off unless configured**. They are set per-install in `config.local.json`, under
-`pi_client` (which shallow-merges over `ds4-gateway/pi-client-defaults.json`):
+Two bundle fields change what the client ends up running. `purgeProviders` is
+**off unless configured**; the committed template already enables `defaults`
+with `defaultThinkingLevel: high`. Both are set per-install in
+`config.local.json`, under `pi_client` (which shallow-merges over
+`ds4-gateway/pi-client-defaults.json`):
 
 ```json
 "pi_client": {

@@ -242,6 +242,8 @@ test('a thinking level Pi cannot map is refused rather than served', () => {
   assert.throws(() => build({template: mergePiClientTemplate(template(), {defaults: {model: {defaultThinkingLevel: 'xhigh'}}})}),
     /Unknown default thinking level/);
   assert.deepEqual(piClientSupportedThinkingLevels(template().model), ['low', 'high', 'max']);
+  assert.deepEqual(piClientSupportedThinkingLevels({}), ['off', 'minimal', 'low', 'medium', 'high']);
+  assert.deepEqual(piClientSupportedThinkingLevels({thinkingLevelMap: {xhigh: 'high', max: 'max'}}), ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 });
 
 test('a null thinking level is honoured as "no default", not as a missing value', () => {
