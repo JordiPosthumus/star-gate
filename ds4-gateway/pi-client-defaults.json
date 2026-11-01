@@ -19,6 +19,11 @@
     "samplingParams": { "temperature": 1.0, "top_p": 0.95, "min_p": 0.0, "top_k": 20 },
     "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
   },
+  "defaults": {
+    "model": {
+      "defaultThinkingLevel": "high"
+    }
+  },
   "compat": {
     "supportsStore": false,
     "supportsDeveloperRole": false,

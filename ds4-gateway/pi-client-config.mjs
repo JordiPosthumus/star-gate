@@ -17,6 +17,18 @@ export const PI_CLIENT_NOTES = 'Home-LAN client profile. Model id is the stable 
 export const PI_CLIENT_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 export const PI_CLIENT_DEFAULT_THINKING = 'high';
 
+// Mirror Pi's supported-level rule for a model map: null hides a level, and
+// xhigh/max must be explicitly present before Pi will offer them.
+export function piClientSupportedThinkingLevels(model) {
+  const map = model?.thinkingLevelMap;
+  return PI_CLIENT_THINKING_LEVELS.filter(level => {
+    if (!map || typeof map !== 'object') return true;
+    const mapped = map[level];
+    if (mapped === null) return false;
+    return level === 'xhigh' || level === 'max' ? mapped !== undefined : true;
+  });
+}
+
 const BASE_URL = /^https?:\/\/[^\s/?#]+(?::\d+)?\/v1$/;
 const isNonEmptyString = value => typeof value === 'string' && value.length > 0;
 const positiveInt = value => Number.isSafeInteger(value) && value > 0;
@@ -96,8 +108,9 @@ export function buildPiClientBundle({baseUrl, fallbackBaseUrls = [], poolModel, 
     ? defaultsModel.defaultThinkingLevel
     : Object.hasOwn(source, 'defaultThinkingLevel') ? source.defaultThinkingLevel
     : PI_CLIENT_DEFAULT_THINKING;
+  const supportedThinking = piClientSupportedThinkingLevels(source);
   const thinkingLevel = requestedThinking === null || requestedThinking === undefined ? null
-    : PI_CLIENT_THINKING_LEVELS.includes(requestedThinking) ? requestedThinking
+    : supportedThinking.includes(requestedThinking) ? requestedThinking
     : (() => { throw new Error(`Unknown default thinking level: ${requestedThinking}`); })();
   const defaultProvider = isNonEmptyString(template.defaults?.model?.defaultProvider)
     ? template.defaults.model.defaultProvider : template.provider;

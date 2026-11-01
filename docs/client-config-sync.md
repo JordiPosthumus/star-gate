@@ -142,12 +142,14 @@ Two bundle fields change what the client ends up running, and both are
   removes just those. It is roster-independent on purpose: a hardcoded list of
   every other provider would rot as the fleet changes and silently miss one. The
   removals happen after the backup, so they are recoverable.
-- `defaults.model.defaultThinkingLevel` — `off | minimal | low | medium | high |
-  xhigh | max`, defaulting to `high` when the key is absent. Set it to `null` to
-  serve no default level at all, in which case the script **removes** the key and
-  the client keeps its own setting. Any other value is refused at build time with
-  `Unknown default thinking level`, rather than handed to a client that could not
-  map it.
+- `defaults.model.defaultThinkingLevel` — for the served DS4.1F1017 pool:
+  `low | high | max`, defaulting to `high` when the key is absent. The
+  builder validates against the model's `thinkingLevelMap`, so a hidden level
+  such as `xhigh` is refused. Set it to `null` to serve no default level at all,
+  in which case the script **removes** the key and the client keeps its own
+  setting. Any other value is refused at build time with
+  `Unknown default thinking level`, rather than handed to a client that could
+  not map it.
 - DS4.1F1017's prompt encoder accepts an integer `1–100` or `low`/`high`/`max`
   (`50`/`75`/`100`). It has no native `xhigh` level, so the synced map sets
   `xhigh` to `null`; Pi offers `low`, `high` and `max`. Do not reintroduce

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildPiClientBundle, piClientProviderObject, piClientRevision,
-  mergePiClientTemplate, renderPiClientScript,
+  mergePiClientTemplate, piClientSupportedThinkingLevels, renderPiClientScript,
   PI_CLIENT_KEY, PI_CLIENT_SCHEMA, PI_CLIENT_PROVIDER, PI_CLIENT_API,
 } from './pi-client-config.mjs';
 import committedDefaults from './pi-client-defaults.json' with {type: 'json'};
@@ -238,6 +238,10 @@ test('a thinking level Pi cannot map is refused rather than served', () => {
   // thinking setting at startup.
   assert.throws(() => build({template: mergePiClientTemplate(template(), {defaults: {model: {defaultThinkingLevel: 'turbo'}}})}),
     /Unknown default thinking level/);
+  // DS4.1F1017 has no native xhigh, and the model map hides it.
+  assert.throws(() => build({template: mergePiClientTemplate(template(), {defaults: {model: {defaultThinkingLevel: 'xhigh'}}})}),
+    /Unknown default thinking level/);
+  assert.deepEqual(piClientSupportedThinkingLevels(template().model), ['low', 'high', 'max']);
 });
 
 test('a null thinking level is honoured as "no default", not as a missing value', () => {
