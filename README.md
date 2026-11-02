@@ -44,17 +44,6 @@ Read [Star Gate and spark-ds41f](docs/spark-ds41f.md) for the ownership
 boundary, credits, benefits and the development discipline both repositories
 share.
 
-## SideCar (Pi extension)
-
-[SideCar](pi-sidecar/README.md) is an optional Pi package that uses an idle Star
-Gate ring as a read-only background reviewer. Enable it per session with
-`/sidecar whenfree` or `/sidecar on`; bare `/sidecar` opens its settings menu. It
-inspects the current goal, diff and repository state, then drops a short advisory
-note without editing files or starting a turn. It never runs on a paused or media
-ring. `whenfree` never queues; `on` uses normal admission and may queue behind
-active work. It can be pinned to a specific ring with a Star Gate model route
-when using its own provider. See [docs/sidecar.md](docs/sidecar.md).
-
 ## What it does
 
 - **One endpoint for many servers.** Clients talk to `http://127.0.0.1:30000/v1`;
@@ -197,7 +186,6 @@ controls are off unless you set `ui_worker_management: true`.
 | Hardware telemetry (RAM/GPU/power/temp) | Opt-in | DGX Spark SSH/NVIDIA adapter or local JSONL |
 | Ring media assignment | **Plan-only** | Rings UI and `/api/media` catalog; no ring media executor yet |
 | LAN sharing + Pi client sync | Opt-in | Advertises a fixed home-LAN key `none` |
-| SideCar (Pi extension) | Opt-in | Read-only spare-ring reviewer; `whenfree` never queues, `on` uses normal admission |
 
 ## Configuration and private files
 
@@ -254,7 +242,6 @@ Start here:
 - [Ring console](docs/ring-console.md) — the Rings home view: recipe identity, measured last-hour telemetry, mode/watchdog coverage, ACPI thermal evidence and checked gateway pause/readmit controls.
 - [Ring watchdog policy](docs/ring-watchdog-policy.md) — deterministic recipe/media/dev/paused restart rules and the last-recipe guard.
 - [Ring modes](docs/ring-modes.md) — the plan-only recipe/media/dev/paused transition contract and its guards.
-- [SideCar](docs/sidecar.md) — the opt-in Pi extension that uses a spare ring as a read-only reviewer.
 - [Roadmap](docs/roadmap.md) — direction, not promises.
 
 Platform notes: [Docker recovery](docs/docker-recovery.md),

@@ -72,7 +72,6 @@ npm run check            # syntax check all .mjs and shell scripts
 npm test                 # main suite (local fixtures)
 npm run continuity:test  # client continuity / Door behavior
 npm run data:test        # telemetry and evidence math
-npm run sidecar:test     # Pi SideCar capacity, guard, review and helper fixtures
 npm run recovery:test    # Node + Python recovery adapters
 npm run privacy-check    # tracked files and working copies
 npm run privacy:test
@@ -102,7 +101,6 @@ ds4-gateway/          gateway, door, dashboard, ~150 modules and their tests
   recovery*.mjs/.py   opt-in service recovery adapters
   media-*.mjs/.py     experimental H3/ACE-Step job support
   spark-*.mjs/.py     DGX Spark enrollment, discovery, services
-pi-sidecar/           opt-in Pi package: read-only spare-ring reviewer, sandbox and tests
 scripts/              setup, doctor, check, privacy, hooks, icons, telemetry
 examples/             generic config, demo dashboard, Spark build recipes
 docs/                 current user documentation (indexed at the end of README.md)
