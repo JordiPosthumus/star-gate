@@ -2113,7 +2113,9 @@ async function clockCapAction(form,reset){
       const failed=results.filter(row=>!['applied','reset'].includes(row.state));
       const text=value.ok===true
         ?(cap===null?`Cleared on all ${changed.length} machines; driver acknowledged each reset.`:`Applied ${fmtWhole(cap)} MHz on all ${changed.length} machines; driver echo confirmed on each.`)
-        :`Partial: ${changed.length} of ${results.length} machines changed. ${failed.map(row=>`${machineLabel(row.worker)}: ${String(row.reason??row.error??row.state).replaceAll('_',' ')}`).join(' · ')}. Review each machine before retrying.`;
+        :value.state==='failed'
+          ?`Not applied on any of ${results.length} machines. ${failed.map(row=>`${machineLabel(row.worker)}: ${String(row.reason??row.error??row.state).replaceAll('_',' ')}`).join(' · ')}.`
+          :`Partial: ${changed.length} of ${results.length} machines changed. ${failed.map(row=>`${machineLabel(row.worker)}: ${String(row.reason??row.error??row.state).replaceAll('_',' ')}`).join(' · ')}. Review each machine before retrying.`;
       result.textContent=text;workerMessage(text,value.ok!==true);
     }else{
       const receipt=value.receipt??{};

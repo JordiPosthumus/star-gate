@@ -144,6 +144,13 @@ test('a ring cap reports a partial result instead of pretending the whole ring c
   assert.equal(byWorker.spark3.state,'applied');
 });
 
+test('a ring cap that changes nothing is failed, not partial',async()=>{
+  const control=new ClockControl({config:config({workers:{spark1:{ssh:'Spark1-lan'},spark2:{ssh:'Spark2-lan'}}}),now:()=>100000,execute:async()=>({code:1,stdout:'',stderr:'sudo: a password is required\n'})});
+  const result=await control.setGroup(['spark1','spark2'],1900);
+  assert.equal(result.state,'failed');
+  assert.ok(result.results.every(row=>row.state==='failed'&&row.reason==='sudo_required'));
+});
+
 test('a ring reset clears an externally applied cap even when Star Gate has no record',async()=>{
   const control=new ClockControl({config:config({workers:{spark1:{ssh:'Spark1-lan'},spark2:{ssh:'Spark2-lan'}}}),now:()=>100000,execute:async()=>({code:0,stdout:'',stderr:''})});
   assert.equal(control.snapshot().machines.every(row=>row.applied_cap_mhz===null),true);

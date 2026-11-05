@@ -202,8 +202,9 @@ export class ClockControl {
     const results=settled.map((outcome,index)=>outcome.status==='fulfilled'
       ? {worker:workers[index],...outcome.value}
       : {worker:workers[index],state:'failed',reason:'not_applied',error:String(outcome.reason?.message??outcome.reason)});
-    const complete=results.every(row=>row.state===(cap===null?'reset':'applied'));
-    return {state:complete?(cap===null?'reset':'applied'):'partial',action:cap===null?'reset':'set',requested_cap_mhz:cap,results};
+    const changed=results.filter(row=>row.state===(cap===null?'reset':'applied')).length;
+    const complete=changed===results.length;
+    return {state:complete?(cap===null?'reset':'applied'):changed?'partial':'failed',action:cap===null?'reset':'set',requested_cap_mhz:cap,results};
   }
 
   // Informational only: compare the telemetry's measured clock with the record.
