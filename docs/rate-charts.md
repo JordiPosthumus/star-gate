@@ -6,6 +6,13 @@ zero to the highest recorded DS4 chunk speed, without headroom, percentile cuts
 or a rolling-window ceiling. Numbers are displayed as whole t/s; tooltips retain
 the exact ceiling. No measurements yet uses a 0–1 placeholder, not a measured peak.
 
+The Servers card's decode headline is now the rolling six-hour completed-request
+mean: generation tokens divided by summed per-request decode seconds. That is a
+per-request speed and is not inflated by concurrency; `instant` is the one-poll
+aggregate throughput shown beside it. The full trace still plots the instant
+rate, so a spiky chart does not contradict the stable headline. `solo` appears
+only when completion intervals were bracketed by at most one running request.
+
 The dashboard seeds two high-water marks from **all retained** daily metrics files,
 incrementally reading at most 1 MiB per poll. New live measurements also update
 the marks. A small private `runtime/dashboard/rate-peaks.json` persists only each

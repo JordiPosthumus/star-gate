@@ -5,15 +5,24 @@ feeds the compact per-server **RAM / GPU / POWER** strips and, when every curren
 server has sufficiently dense whole-device measurements, the fleet pulse's
 estimated kWh and tokens/kWh.
 
-The feature is off until it is explicitly configured in the ignored private
-`config.local.json`. It grants no routing, restart, recovery, shell or model-
-setting power. Activating or changing it needs only a dashboard reload; the
-gateway core and DS4 servers do not need a restart.
+The telemetry adapter is off until it is explicitly configured in the ignored
+private `config.local.json`. Observation itself grants no routing, restart,
+recovery, shell or model-setting power. A separate, explicitly enrolled
+[GPU clock ceiling](#gpu-clock-ceiling-opt-in) can run one fixed command; it is
+never enabled by hardware telemetry. Activating or changing observation needs
+only a dashboard reload; the gateway core and DS4 servers do not need a restart.
 
 ## Operational measurements
 
 Hardware collection feeds the dashboard, measured energy and performance
 evidence. The former model-feature snapshot bridge has been removed.
+
+The Servers machine cards show the hottest zone as the large reading, the
+current SM/GPU clock, measured power with its scope, GPU temperature and
+accelerator activity, plus a 15-minute clock sparkline. The Rings temperature
+cards add the same clock and power tiles to the 24-hour GPU/CPU trend, so a
+frequency change or a thermal trend is visible without opening another view.
+Every value keeps its scope; GPU-only power is explicitly not energy.
 
 ## DGX Spark / NVIDIA Linux
 
@@ -150,13 +159,124 @@ trip at 104.8 °C; no lower passive or hot trip is exposed. That is the only har
 threshold we can prove, and it is not a labelled CPU package limit. The adapter
 never changes fan control, scheduling or the watchdog.
 
+## GPU clock ceiling (opt-in)
+
+DGX Spark / GB10 accepts `nvidia-smi -lgc 0,<MHz>` as a **ceiling**, not a
+fixed clock; DVFS still scales below it. This is observed working on GB10 but is
+not documented by NVIDIA for DGX Spark, and the part exposes no power-limit
+control (`-pl` fields report N/A). Treat it as an unsupported-but-available
+mechanism.
+
+The control is off unless both the dashboard's operator controls and the
+private `clock_control` block are enabled. Enrolling a machine is explicit; no
+worker or ring is enrolled automatically:
+
+```json
+"clock_control": {
+  "enabled": true,
+  "min_mhz": 300,
+  "max_mhz": 2400,
+  "cooldown_seconds": 60,
+  "workers": {
+    "spark1": { "ssh": "Spark1-lan", "max_mhz": 2400 },
+    "spark2": { "ssh": "Spark2-lan", "max_mhz": 2400 }
+  }
+}
+```
+
+`min_mhz`, `max_mhz`, `cooldown_seconds` and `timeout_ms` are validated
+integers. `workers` is the allowlist: the machine id shown in the hardware
+panel, a host-key-verified SSH alias, and an optional per-machine maximum. No
+command text, shell fragment or SSH option can come from configuration.
+
+### Privilege
+
+`-lgc` and `-rgc` require root. Install a narrowly scoped sudoers rule for the
+dashboard user, or a fixed wrapper that validates the numeric argument and
+execs `nvidia-smi`. Example rule:
+
+```sudoers
+# /etc/sudoers.d/dsg-gpu-clock   (root:root 0440)
+dsg ALL=(root) NOPASSWD: /usr/bin/nvidia-smi -lgc *, /usr/bin/nvidia-smi -rgc *
+```
+
+Star Gate validates the integer against the enrolled range before it builds the
+fixed argv. A wrapper is preferred because sudoers cannot range-check. A policy
+that returns `sudo: a password is required` is reported as `sudo_required`; it
+is not retried in a loop.
+
+### What the UI does
+
+The Rings tab has a **GPU clock ceiling** panel with one control per ring. It
+applies one cap to every enrolled machine in that ring: number, `Set ring`,
+`Reset ring`, and the last DSG record for each member. The machine cards show the
+per-machine record read-only; they do not carry a separate input.
+
+Set runs `sudo -n /usr/bin/nvidia-smi -lgc 0,<cap> -i 0` on each member; Reset
+runs `sudo -n /usr/bin/nvidia-smi -rgc -i 0`. Both are confirmed before they run.
+The whole ring is preflighted first: the action is refused before any command if
+a member is unenrolled, outside its enrolled range, inside the per-machine
+cooldown, or already changing. The commands then run concurrently, so the ring
+does not sit for seconds with three different ceilings. A transport failure
+still produces a partial result, reported machine by machine; Star Gate does not
+roll a partial change back automatically.
+
+Reset is available even when Star Gate has no applied record, so it can clear a
+cap set outside Star Gate. Success requires exit zero **and** the driver echo
+containing `gpuClkMax <cap>`. Exit zero without that echo is `unconfirmed`,
+never `applied`. A failed action keeps the previous record and surfaces a reason:
+`sudo_required`, `permission_denied`, `driver_rejected`, `timeout` or `failed`.
+Each terminal receipt is saved under `runtime/genie/clock-actions/` (mode
+`0600`) with worker id, action, requested/applied MHz, times and reason. No
+command output beyond the parsed echo is stored.
+
+### Limits you must not paper over
+
+- **No readback exists.** NVML exposes no getter for the locked range. The
+  displayed `applied` cap is Star Gate's own echo-confirmed record. A reboot, a
+  driver reload, a `nvidia-persistenced` restart or another writer clears or
+  changes it without any signal Star Gate can read.
+- **Effective clock is the only enforcement evidence.** GB10 commonly lands
+  slightly below the cap (for example 2,200 → 2,184 MHz). Compare the measured
+  SM clock under sustained load; do not require equality, and do not call a
+  cap "throttling" (`-lgc` sets no throttle-reason bit).
+- **Host-global, last writer wins.** Two dashboards or an external cap tool can
+  disagree. Treat one writer per host as the rule.
+- **A ring action does not drain or pause.** Running inference stays where it is,
+  and a partial failure can leave the ring at mixed ceilings until the operator
+  retries or resets. On a TP ring, treat a cap change as an explicit maintenance
+  action, not a background tweak.
+- **Never auto-apply.** A cap changes thermal posture and latency; it is only
+  an explicit operator action. There is no control loop, no automatic
+  re-application and no retry storm.
+- **Reset is `-rgc`.** If a machine is wedged at an abnormally low clock with
+  no throttle reason, `-rgc` may not recover it; the documented community
+  remedy is an AC power drain, not a reboot. Star Gate does not reboot a host
+  as rollback.
+- **No restart is needed on a live vLLM server**, and CUDA graphs describe
+  launches rather than clocks. Avoid applying during the first seconds of a
+  server start while graphs are still being captured.
+- **Power is not wall power.** `GPU` and `compute module` readings remain
+  narrower than system draw; the token/energy plan in
+  [`clock-efficiency.md`](clock-efficiency.md) uses the same scopes.
+
+Community measurements place the useful knee around 1,800–2,200 MHz for
+decode-heavy work: single-stream decode changes little while prefill and energy
+change materially. Use that as a prior to test, never as a spec. See
+[`clock-efficiency.md`](clock-efficiency.md) for the measurement and algorithm
+plan.
+
 ## Temperature history
 
-The Rings homepage shows every ring node with its current GPU and CPU/board
-temperatures and a 24-hour trend. Clicking a node opens the read-only history
-dialog with 1-hour, 6-hour and 24-hour windows. The Servers page keeps its
-machine cards and the same dialog. The source is the same thermal observer; no
-new SSH command, inference call or control path is added.
+The Rings homepage reuses the compact machine cards from the Servers tab: hot
+GPU and CPU/board readings, current clock, power and activity. It no longer
+draws a separate dense 24-hour chart. Clicking a card opens the read-only history
+dialog with 1-hour, 6-hour and 24-hour windows. Both tabs render the same
+summary and share that dialog. The source is the same thermal observer; no new
+SSH command, inference call or control path is added.
+
+Cards are ordered and grouped by ring, with a ring-coloured edge and label.
+Machines not mapped into a ring stay neutral.
 
 - One point per machine per minute, keeping the hottest reading from each sensor
   in that minute. The UI labels it **one-minute peak**; it is not an average.

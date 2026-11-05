@@ -190,3 +190,32 @@ test('rolling rates recover persisted cumulative samples without double-counting
     assert.equal(r.mean_tps,100);assert.equal(r.active_seconds,10);assert.equal(r.samples,2);assert.equal(r.trend,'insufficient');
   }
 });
+
+test('decode solo aggregation uses only intervals bracketed by at most one running request',()=>{
+  const speed=new FleetSpeed(),intervals=[
+    {node:'ring-a',kind:'decode',start:now-3000,end:now-2000,seconds:1,tokens:60,rate:60,basis:'completed_request',source:'vllm',concurrency:1},
+    {node:'ring-a',kind:'decode',start:now-2000,end:now-1000,seconds:2,tokens:200,rate:100,basis:'completed_request',source:'vllm',concurrency:2},
+    // No request gauge: the interval counts toward the aggregate but cannot
+    // pretend to be a single-stream measurement.
+    {node:'ring-a',kind:'decode',start:now-1000,end:now,seconds:4,tokens:160,rate:40,basis:'completed_request',source:'vllm'},
+  ];
+  speed.intervals.push(...intervals);
+  const decode=speed.phase('decode',HOUR,now,['ring-a']);
+  assert.equal(decode.samples,3);
+  assert.equal(decode.mean_tps,420/7);
+  assert.equal(decode.solo_tps,60);
+  assert.equal(decode.solo_samples,1);
+  assert.equal(decode.solo_active_seconds,1);
+  assert.equal(decode.median_tps,60);
+  assert.equal(decode.p90_tps,100);
+  const prefill=speed.phase('prefill',HOUR,now,['ring-a']);
+  assert.equal(prefill.mean_tps,null);assert.equal(prefill.solo_tps,null);assert.equal(prefill.median_tps,null);
+});
+
+test('endpoint samples carry the request-gauge bracket and stay unclaimed without one',()=>{
+  const completed=n=>({connected:true,source:'vllm',at:now,running:1,completed_decode:{tokens:100,seconds:2},completed_prefill:{tokens:1000,seconds:1},decode_seconds:n*2,decode_count:n,decode_tokens:n*100,prefill_seconds:n,prefill_count:n,prefill_tokens:n*1000,generated:n*100});
+  assert.equal(endpointFleetSamples('spark',completed(2),{...completed(1),running:1}).find(row=>row.phase==='decode').concurrency,1);
+  assert.equal(endpointFleetSamples('spark',completed(2),{...completed(1),running:2}).find(row=>row.phase==='decode').concurrency,2);
+  const {running,...unknown}=completed(2);
+  assert.equal(endpointFleetSamples('spark',unknown,{...completed(1),running:1}).find(row=>row.phase==='decode').concurrency,undefined);
+});

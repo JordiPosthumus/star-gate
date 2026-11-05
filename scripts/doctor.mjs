@@ -7,6 +7,7 @@ import {workerConfigs} from '../ds4-gateway/worker-config.mjs';
 import {recoveryConfig} from '../ds4-gateway/recovery-transport.mjs';
 import {cacheInventoryDirectories} from '../ds4-gateway/cache-inventory.mjs';
 import {hardwareTelemetryConfig} from '../ds4-gateway/hardware-telemetry.mjs';
+import {clockControlConfig} from '../ds4-gateway/clock-control.mjs';
 try {
   if(process.argv.length>2)throw new Error('Usage: npm run doctor (select config with DWARF_GATE_CONFIG)');
   const version=process.versions.node.split('.').map(Number);
@@ -20,6 +21,7 @@ try {
   const configuredNodes=workerConfigs(c.nodes);let nodes=configuredNodes;recoveryConfig(c.recovery);
   const cacheDirectories=cacheInventoryDirectories(c.cache_directories);
   const hardware=hardwareTelemetryConfig(c.hardware_telemetry);
+  const clock=clockControlConfig(c.clock_control);
   const warnings=[];
   const genie={configured:false,mode:'removed',detail:'Gateway-only mode'};
   const registry={present:false,configured_workers:configuredNodes.length,durable_workers:null,configured_workers_missing:0,recovery_bindings_differ:0};
@@ -62,5 +64,9 @@ try {
     if(source.adapter==='nvidia-linux'&&!node?.ssh)warnings.push('An NVIDIA Linux hardware adapter has no enrolled SSH transport; its metrics will remain unavailable.');
     if(source.adapter==='jsonl-file')try{const stat=fs.lstatSync(source.path);if(!stat.isFile()||stat.isSymbolicLink())throw new Error();fs.accessSync(source.path,fs.constants.R_OK);}catch{warnings.push('A configured hardware telemetry file is missing, unreadable or not a regular file; its metrics will remain unavailable.');}
   }
-  console.log(JSON.stringify({ok:true,read_only:true,config:filename,workers:nodes.length,worker_registry:registry,genie,gateway_port:c.port,gateway_core_port:core,continuity_door:continuityEnabled(c),dashboard_port:ui,context_length:c.context_length,warnings},null,2));
+  if(clock.enabled){
+    if(c.ui_worker_management!==true||!c.control_socket)warnings.push('GPU clock control is enrolled but operator controls are disabled; the dashboard cannot expose it.');
+    for(const machine of clock.workers.keys())if(!hardware.workers.has(machine))warnings.push('GPU clock control names a machine without a hardware telemetry adapter; its measured clock will stay unknown.');
+  }
+  console.log(JSON.stringify({ok:true,read_only:true,config:filename,workers:nodes.length,worker_registry:registry,genie,gateway_port:c.port,gateway_core_port:core,continuity_door:continuityEnabled(c),dashboard_port:ui,context_length:c.context_length,clock_control:clock.enabled?{machines:clock.workers.size,min_mhz:clock.min_mhz,max_mhz:clock.max_mhz}:false,warnings},null,2));
 }catch(error){console.error(error.message);process.exitCode=1;}

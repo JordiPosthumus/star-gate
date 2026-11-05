@@ -184,17 +184,24 @@ function machineHeat(temp, clock, ceiling, macVerdict, critical) {
   return { key: 'unknown', label: 'limit unknown', reason: `${fmtWhole(temp)} °C, but the kernel critical trip is not reported. No heat verdict is inferred.` };
 }
 function renderHardwareFleet(s, now) {
-  const container = $('hardware-fleet'), status = $('hardware-fleet-status');
-  if (!container) return;
+  const targets=[['hardware-fleet','hardware-fleet-status'],['rings-hardware','rings-hardware-status']]
+    .map(([id,statusId])=>[$(id),$(statusId)]).filter(([container])=>container);
+  const ringByMachine=new Map();
+  for(const [index,ring] of (s.ring_console?.rings??[]).entries()){
+    for(const node of ring.nodes??[]){
+      if(typeof node.hardware!=='string'||ringByMachine.has(node.hardware))continue;
+      ringByMachine.set(node.hardware,{index,id:ring.id,label:ring.label??ring.id});
+    }
+  }
+  if(!targets.length)return;
   const rows = (s.hardware_machines ?? []).filter(m => m.hardware && m.hardware.configured !== false);
   const ceiling = Number.isFinite(s.hardware_clock_ceiling_mhz) ? s.hardware_clock_ceiling_mhz : null;
   if (!rows.length) {
-    // No telemetry configured: the whole section goes away rather than nagging
-    // about hardware_telemetry entries the owner deliberately does not run.
-    container.closest('section')?.setAttribute('hidden', '');
+    // No telemetry configured: both summary sections go away rather than
+    // nagging about hardware_telemetry entries the owner deliberately does not run.
+    for(const [container] of targets)container.closest('section')?.setAttribute('hidden', '');
     return;
   }
-  container.closest('section')?.removeAttribute('hidden');
   const cards = rows.map(m => {
     const h = m.hardware, cur = h.current ?? {};
     const temps = h.temperature_current?.temperatures ?? [];
@@ -209,9 +216,10 @@ function renderHardwareFleet(s, now) {
     // numeric band; the verdict travels with the newest thermal sample.
     const macVerdict = h.adapter === 'macos-local' ? h.temperature_current?.thermal_state : undefined;
     const heat = stale ? { key: 'unknown', label: 'stale', reason: `The newest sample is ${age(at, now)}; not used for a heat judgement.` } : machineHeat(temp, clock, ceiling, macVerdict, critical);
-    return { id: m.id, label: machineLabel(m.id), temp, gpuTemp: gpu?.celsius ?? null, sensor: hot?.sensor ?? null, critical, clock, heat, throttle: h.temperature_current?.thermal_throttling, at };
+    const cap=(s.clock_caps?.machines??[]).find(row=>row.id===m.id)??null;
+    return { id: m.id, label: machineLabel(m.id), ring: ringByMachine.get(m.id) ?? null, temp, gpuTemp: gpu?.celsius ?? null, sensor: hot?.sensor ?? null, critical, clock, power: Number.isFinite(cur.power_watts) ? cur.power_watts : null, powerScope: cur.power_scope ?? null, activity: Number.isFinite(cur.accelerator_activity_pct) ? cur.accelerator_activity_pct : null, clockSeries: h.series, cap, capEnabled: s.clock_caps?.enabled === true && s.worker_management === true, heat, throttle: h.temperature_current?.thermal_throttling, at };
   });
-  cards.sort((a, b) => (Number.isFinite(b.temp) ? b.temp : -1) - (Number.isFinite(a.temp) ? a.temp : -1));
+  cards.sort((a,b)=>(a.ring?.index??99)-(b.ring?.index??99)||(Number.isFinite(b.temp)?b.temp:-1)-(Number.isFinite(a.temp)?a.temp:-1));
   // Mini thermometer: tube fill rises from 30 °C to a full column at the
   // sensor's kernel critical trip (or 105 °C when none is exposed). Colour comes
   // from the card's heat verdict — for the Sparks only the 5 °C margin to that
@@ -225,9 +233,80 @@ function renderHardwareFleet(s, now) {
   };
   const attention = cards.filter(c => c.heat.key === 'warn' || c.heat.key === 'critical');
   const hottest = cards.find(c => Number.isFinite(c.temp));
-  container.dataset.level = cards.some(c => c.heat.key === 'critical') ? 'critical' : attention.length ? 'warn' : 'ok';
-  status.textContent = `${cards.length} machine${cards.length === 1 ? '' : 's'} reporting · hottest ${hottest ? `${hottest.label} at ${fmtWhole(hottest.temp)} °C` : 'unknown'}${ceiling ? ` · declared ceiling ${fmtWhole(ceiling)} MHz` : ''} · ${attention.length ? `${attention.length} needing attention` : 'none within 5 °C of the critical trip'}.`;
-  container.innerHTML = cards.map(c => { const t = thermo(c.temp, c.heat.key, c.critical); return `<div class="machine-item" role="listitem"><button type="button" class="machine ${esc(c.heat.key)}" data-machine-history="${esc(c.id)}" data-machine-label="${esc(c.label)}" aria-label="Open temperature history for ${esc(c.label)}" title="${esc(`${c.label}: ${c.heat.reason}${Number.isFinite(c.gpuTemp) && c.sensor && c.sensor !== 'nvidia_gpu' ? ` GPU ${fmtWhole(c.gpuTemp)} °C.` : ''}${c.throttle === true ? ' · thermal throttling flagged' : ''} · Click for 1, 6 or 24-hour temperature history.`)}"><span class="machine-name">${esc(c.label)}</span><div class="machine-values"><svg class="machine-thermo" viewBox="0 0 12 44" data-band="${t.band}" role="img" aria-label="temperature ${Number.isFinite(c.temp) ? `${fmtWhole(c.temp)} degrees, ${t.band}` : 'no verdict'}">${t.glyph}</svg><div class="machine-readings"><strong>${Number.isFinite(c.temp) ? `${fmtWhole(c.temp)}<span>°C</span>` : '—'}</strong><span class="machine-clock">${Number.isFinite(c.clock) ? `${fmtWhole(c.clock)}<span>MHz</span>` : '—'}</span></div></div>${c.throttle === true ? '<small class="machine-throttle">throttling flagged</small>' : ''}</button></div>`; }).join('');
+  const level=cards.some(c => c.heat.key === 'critical') ? 'critical' : attention.length ? 'warn' : 'ok';
+  const statusText=`${cards.length} machine${cards.length === 1 ? '' : 's'} reporting · hottest ${hottest ? `${hottest.label} at ${fmtWhole(hottest.temp)} °C` : 'unknown'}${ceiling ? ` · declared ceiling ${fmtWhole(ceiling)} MHz` : ''} · ${attention.length ? `${attention.length} needing attention` : 'none within 5 °C of the critical trip'}.`;
+  const html = cards.map(c => {
+    const t=thermo(c.temp,c.heat.key,c.critical);
+    const facts=[
+      Number.isFinite(c.power)?`<span title="Measured ${esc(c.powerScope??'power')} power. GPU-rail or module power is not wall power.">PWR <b>${fmt(c.power)} W</b></span>`:'',
+      Number.isFinite(c.gpuTemp)?`<span title="GPU temperature; the large reading is the hottest ACPI/CPU/board zone.">GPU <b>${fmtWhole(c.gpuTemp)}°</b></span>`:'',
+      Number.isFinite(c.activity)?`<span title="Share of the sample window with GPU kernels executing.">ACT <b>${fmtWhole(c.activity)}%</b></span>`:'',
+    ].filter(Boolean).join('');
+    const clockRows=(c.clockSeries??[]).filter(row=>Number.isFinite(row.time)&&Number.isFinite(row.clock_mhz));
+    const clockTrend=clockRows.length>1?`<span class="machine-clock-chart" title="Measured SM clock, last 15 minutes${Number.isFinite(ceiling)?`; declared ceiling ${fmtWhole(ceiling)} MHz`:''}.">${hardwareMiniChart(clockRows,row=>row.clock_mhz,Number.isFinite(ceiling)?ceiling:null,'SM clock',{now})}</span>`:'';
+    const capState=c.cap?.state==='applied'?`DSG record: ${fmtWhole(c.cap.applied_cap_mhz)} MHz cap`
+      :c.cap&&['failed','unconfirmed'].includes(c.cap.state)?`${c.cap.state}${c.cap.last_error?` · ${String(c.cap.last_error).replaceAll('_',' ')}`:''}`
+      :'no DSG cap record';
+    const capNote=c.capEnabled&&c.cap?`<small class="machine-cap-state" data-state="${esc(c.cap.state)}" title="The ring-level control is in the GPU clock ceiling panel. Applied is Star Gate's echo-confirmed record, not a driver readback.">${esc(capState)}</small>`:'';
+    return `<div class="machine-item" role="listitem"><button type="button" class="machine ${esc(c.heat.key)}"${c.ring?` data-ring="${c.ring.index}"`:''} data-machine-history="${esc(c.id)}" data-machine-label="${esc(c.label)}" aria-label="Open temperature history for ${esc(c.label)}${c.ring?` (${esc(c.ring.label)})`:''}" title="${esc(`${c.label}${c.ring?` · ${c.ring.label}`:''}: ${c.heat.reason}${Number.isFinite(c.gpuTemp)&&c.sensor&&c.sensor!=='nvidia_gpu'?` GPU ${fmtWhole(c.gpuTemp)} °C.`:''}${Number.isFinite(c.power)?` ${fmt(c.power)} W ${c.powerScope??'power'}.`:''}${c.throttle===true?' · thermal throttling flagged':''} · Click for 1, 6 or 24-hour temperature history.`)}"><span class="machine-head"><span class="machine-name">${esc(c.label)}</span>${c.ring?`<span class="machine-ring" title="Member of ${esc(c.ring.label)}">${esc(c.ring.label)}</span>`:''}</span><div class="machine-values"><svg class="machine-thermo" viewBox="0 0 12 44" data-band="${t.band}" role="img" aria-label="temperature ${Number.isFinite(c.temp)?`${fmtWhole(c.temp)} degrees, ${t.band}`:'no verdict'}">${t.glyph}</svg><div class="machine-readings"><strong>${Number.isFinite(c.temp)?`${fmtWhole(c.temp)}<span>°C</span>`:'—'}</strong><span class="machine-clock">${Number.isFinite(c.clock)?`${fmtWhole(c.clock)}<span>MHz</span>`:'—'}</span></div></div><div class="machine-facts">${facts}</div>${clockTrend}${c.throttle===true?'<small class="machine-throttle">throttling flagged</small>':''}</button>${capNote}</div>`;
+  }).join('');
+  for(const [container,status] of targets){
+    container.closest('section')?.removeAttribute('hidden');
+    container.dataset.level=level;
+    if(status)status.textContent=statusText;
+    container.innerHTML=html;
+  }
+}
+let lastClockPanelSignature=null;
+function clockCapSummary(rows){
+  if(!rows.length)return 'no machines enrolled';
+  const applied=rows.filter(row=>Number.isFinite(row.cap?.applied_cap_mhz));
+  if(!applied.length){
+    const failed=rows.filter(row=>['failed','unconfirmed'].includes(row.cap?.state));
+    return failed.length?`${failed.length} of ${rows.length} last attempt failed`:'no DSG cap record';
+  }
+  const values=[...new Set(applied.map(row=>row.cap.applied_cap_mhz))];
+  if(applied.length===rows.length&&values.length===1)return `${fmtWhole(values[0])} MHz on all ${rows.length}`;
+  return rows.map(row=>`${machineLabel(row.id)} ${Number.isFinite(row.cap?.applied_cap_mhz)?fmtWhole(row.cap.applied_cap_mhz)+' MHz':'no record'}`).join(' · ');
+}
+// A ring is the whole unit the owner caps: three TP nodes must not spend time at
+// different ceilings. This panel is deliberately outside the machine-card and
+// ring-card re-render loops so a poll cannot replace the input while it is
+// being typed into, and it never changes a cap on its own.
+function renderClockControls(s){
+  const section=$('clock-controls'),container=$('clock-ring-controls'),status=$('clock-controls-status');
+  if(!section||!container||!status)return;
+  const caps=s.clock_caps,rings=s.ring_console?.rings??[];
+  if(!caps?.enabled||!workerControlsVisible){section.hidden=true;lastClockPanelSignature=null;return;}
+  const rows=rings.map(ring=>{
+    const ids=[...new Set((ring.nodes??[]).map(node=>node?.hardware).filter(id=>typeof id==='string'&&id))];
+    return {id:ring.id,label:ring.label??ring.id,mode:ring.mode??'unknown',ids,
+      rows:ids.map(id=>({id,cap:(caps.machines??[]).find(row=>row.id===id)??null}))};
+  }).filter(row=>row.ids.length);
+  if(!rows.length){section.hidden=true;lastClockPanelSignature=null;return;}
+  section.hidden=false;
+  const ready=workerControlsReady&&!workerUiStale;
+  const signature=JSON.stringify({ready,min:caps.min_mhz,max:caps.max_mhz,rows});
+  if(signature===lastClockPanelSignature)return;
+  const active=document.activeElement;
+  if(active&&typeof container.contains==='function'&&container.contains(active)&&/^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName))return;
+  lastClockPanelSignature=signature;
+  status.textContent=ready?`Applies one ceiling to every enrolled machine in a ring; ${fmtWhole((caps.machines??[]).length)} machines enrolled.`:'Operator controls are unavailable until live worker state returns.';
+  container.innerHTML=rows.map(ring=>{
+    const enrolled=ring.rows.filter(row=>row.cap);
+    const missing=ring.rows.filter(row=>!row.cap).map(row=>machineLabel(row.id));
+    const max=Math.min(...enrolled.map(row=>row.cap.cap_max_mhz).filter(Number.isFinite));
+    const applied=enrolled.map(row=>row.cap.applied_cap_mhz).filter(Number.isFinite);
+    const common=applied.length===enrolled.length&&enrolled.length>0&&new Set(applied).size===1?applied[0]:null;
+    const disabled=!ready||missing.length>0||!enrolled.length;
+    const note=missing.length?`Not enrolled for clock control: ${missing.join(', ')}.`:`DSG record: ${clockCapSummary(enrolled)}.`;
+    return `<form class="clock-ring-form" data-clock-ring="${esc(ring.id)}" data-ring-label="${esc(ring.label)}" data-machine-count="${ring.ids.length}">
+<div class="clock-ring-head"><strong>${esc(ring.label)}</strong><span>${fmtWhole(ring.ids.length)} machines · ${esc(ring.mode)}</span></div>
+<label>CAP <input name="cap_mhz" type="number" inputmode="numeric" step="50" min="${caps.min_mhz}" max="${Number.isFinite(max)?max:caps.max_mhz}" value="${Number.isFinite(common)?common:''}" placeholder="${Number.isFinite(max)?max:caps.max_mhz}" aria-label="GPU clock cap for ${esc(ring.label)} in megahertz"${disabled?' disabled':''}></label><span>MHz</span>
+<button type="submit" class="button"${disabled?' disabled':''}>Set ring</button><button type="button" class="button" data-clock-ring-reset${!ready||!enrolled.length?' disabled':''}>Reset ring</button>
+<small class="clock-ring-note">${esc(note)}</small><small class="clock-ring-result" role="status"></small>
+</form>`;
+  }).join('');
 }
 function telemetryStatus(d) {
   if (d.telemetry_configured === false) return 'Engine timings not configured';
@@ -260,6 +339,37 @@ function renderFleetSpeed(a){
   energyButton.dataset.lightTitle=`Fleet history · ${fleetSpeedWindow}`;
   energyButton.dataset.lightDetail=energy?`${detail}\n\nDecode: ${window?.decode?.observed_workers??0}/${total} servers. Prefill: ${window?.prefill?.observed_workers??0}/${total} servers.\n* kWh is the measured subtotal when coverage is incomplete.\n\nPeriod ${new Date(energy.window_start).toLocaleString()} to ${new Date(energy.window_end).toLocaleString()}. Measured subtotal ${(energy.measured_kwh??0).toFixed(4)} kWh; fleet estimate ${Number.isFinite(estimated)?estimated.toFixed(4)+' kWh':'unavailable'}. Adjacent power readings are integrated trapezoidally; gaps over 60 seconds are excluded. Each worker needs at least 80% coverage and one measurement scope for extrapolation. System and compute-module measurements have different boundaries; this is not utility-meter energy. GPU-only readings are excluded.\n\n${(energy.workers??[]).map(row=>`${row.worker}: ${row.measured_kwh.toFixed(4)} kWh measured, ${fmt(row.coverage_pct)}% coverage; ${row.scopes.join(', ')||'no eligible scope'}${row.sensors.length?' ('+row.sensors.join(', ')+')':''}; ${row.status.replaceAll('_',' ')}.`).join('\n')}`:state;
   $('fleet-speed-summary').title=detail;$('fleet-speed-summary').setAttribute?.('aria-label',ready?`Fleet historical speed over ${fleetSpeedWindow}. Decode ${fmtWhole(window?.decode?.mean_tps)} tokens per second. Prefill ${fmtWhole(window?.prefill?.mean_tps)} tokens per second. ${Number.isFinite(estimated)?`Estimated energy ${fmt(estimated)} kilowatt hours.`:Number.isFinite(energy?.measured_kwh)&&energy.measured_kwh>0?`Measured energy subtotal ${energy.measured_kwh.toFixed(3)} kilowatt hours. Fleet estimate unavailable.`:'Energy unavailable.'}`:state);
+}
+const compactTokens=n=>!Number.isFinite(n)?'—':n>=1e12?`${(n/1e12).toFixed(2)}T`:n>=1e9?`${(n/1e9).toFixed(2)}B`:n>=1e6?`${(n/1e6).toFixed(1)}M`:n>=1e3?`${(n/1e3).toFixed(1)}k`:fmtWhole(n);
+function tokenLedgerChart(days){
+  const rows=(days??[]).filter(day=>Number.isFinite(day?.total)).slice(-30);
+  if(!rows.length)return '';
+  const max=Math.max(1,...rows.map(day=>day.total)),width=300,height=48,baseline=44,gap=1;
+  const slot=width/rows.length,bars=rows.map((day,index)=>{
+    const barWidth=Math.max(1,slot-gap),total=day.total/max*(baseline-6),generated=day.total>0?day.generated/day.total*total:0,prompt=total-generated,x=(index*slot+(slot-barWidth)/2).toFixed(1);
+    const title=`${day.date}: ${fmtWhole(day.total)} tokens (${fmtWhole(day.generated)} generated, ${fmtWhole(day.prompt)} prompt computed), ${fmtWhole(day.records)} completed rows`;
+    return `<g><title>${esc(title)}</title>${prompt>0?`<rect class="token-bar-prompt" x="${x}" y="${(baseline-total).toFixed(1)}" width="${barWidth.toFixed(1)}" height="${prompt.toFixed(1)}"/>`:''}<rect class="token-bar-generated" x="${x}" y="${(baseline-generated).toFixed(1)}" width="${barWidth.toFixed(1)}" height="${generated.toFixed(1)}"/></g>`;
+  }).join('');
+  return `<svg class="token-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="Daily token work, last ${rows.length} days; green generated, orange prompt computed"><line class="token-chart-baseline" x1="0" y1="${baseline}" x2="${width}" y2="${baseline}"/>${bars}</svg>`;
+}
+function renderTokenLedger(value,now){
+  const container=$('token-ledger'),status=$('token-ledger-status');
+  if(!container)return;
+  const state=value?.schema===1?value.status:null;
+  if(!state||state==='waiting'||state==='unavailable'){
+    container.innerHTML='<p class="token-empty">No retained engine token rows are available yet. Direct and gateway-only work may not be counted here.</p>';
+    if(status)status.textContent=state==='unavailable'?'Token history unavailable.':'Waiting for engine token rows…';
+    return;
+  }
+  const catching=state==='catching_up',total=value.total_tokens;
+  if(status)status.textContent=`${catching?'Catching up · ':''}${value.since??'no history'} to ${value.through??'—'} · ${fmtWhole(value.files_indexed)} metric file${value.files_indexed===1?'':'s'}${value.sampled_tokens?` · ${compactTokens(value.sampled_tokens)} estimated from sampled rates`:''}${value.record_error?` · ${String(value.record_error).replaceAll('_',' ')}`:''}`;
+  if(!Number.isFinite(total)||total===0){
+    container.innerHTML='<p class="token-empty">Engine rows are readable, but no completed token work has been recorded yet.</p>';
+    return;
+  }
+  const today=value.today,spanDays=value.since&&value.through?Math.round((Date.parse(`${value.through}T00:00:00Z`)-Date.parse(`${value.since}T00:00:00Z`))/86400000)+1:null;
+  const metric=(label,amount,note)=>`<div class="token-metric"><span>${label}</span><strong>${compactTokens(amount)}</strong><small>${esc(note)}</small></div>`;
+  container.innerHTML=`<div class="token-headline" title="${esc(value.note??'')}"><span class="label">TOTAL OBSERVED${catching?' · PARTIAL':''}</span><strong>${compactTokens(total)}</strong><small>${fmtWhole(value.records)} completed engine rows${spanDays?` · ${fmtWhole(spanDays)} day${spanDays===1?'':'s'}`:''}</small></div><div class="token-metrics">${metric('GENERATED',value.generated_tokens,`${fmtWhole(value.generated_tokens)} decode tokens`)}${metric('PROMPT COMPUTED',value.prompt_tokens,'cached tokens excluded')}${metric('TODAY',today?.total??0,today?`${fmtWhole(today.records)} completed rows`:'no row yet')}</div><div class="token-trend">${tokenLedgerChart(value.days)}<span class="token-legend"><i class="generated"></i>generated <i class="prompt"></i>prompt computed · last 30 days</span></div>`;
 }
 async function loadRequestHistory() {
   if(requestHistoryLoading)return;requestHistoryLoading=true;
@@ -951,10 +1061,17 @@ function device(d, w, now, stale, index = 1, scales={}, controls=false, presenta
       const liveRate=live?endpoint['live_'+kind+'_tps']:null;
       const hasLive=Number.isFinite(liveRate)&&endpoint.running>0&&(endpoint.phase==='mixed'||endpoint.phase===kind||(kind==='decode'&&endpoint.phase==='thinking'));
       const rate=kind==='prefill'?endpoint.prefill_tps:hasLive?liveRate:endpoint[kind+'_tps'];
-      const showLive=hasLive&&kind!=='prefill';
-      const label=!live?'Historical · '+age(endpoint.at,now):showLive?'Live':kind==='prefill'&&endpoint.source==='omlx'?'Average · incl. overhead':'Session average';
-      const chunk=kind==='prefill'&&hasLive?`<span class="metric-live-chunk">${fmtWhole(liveRate)} live</span>`:'';
-      return `<div class="metric-block ${live?'':'metric-stale'}"><span class="label">${title}</span><div class="rate ${kind}">${fmtWhole(rate)}<em>t/s</em></div><div class="metric-scope"><span>${label}</span>${chunk}</div>${chart(endpoint.series,kind,now)}<div class="chart-caption">15m · 20s avg · ${kind==='prefill'?(endpoint.source==='omlx'?'chunk speed':'completed-request prefill speed'):'live rates'}</div></div>`;
+      // Decode is judged on completed requests over a window. A single poll
+      // interval mixes concurrency, prefill gaps and scrape timing, so it stays
+      // a secondary "instant" value instead of the headline.
+      const history=kind==='decode'?d.rolling_rates?.decode:null,historyRate=Number.isFinite(history?.mean_tps)?history.mean_tps:null;
+      const solo=Number.isFinite(history?.solo_tps)?history.solo_tps:null;
+      const headline=historyRate!==null?historyRate:rate;
+      const label=historyRate!==null?`6h req mean · ${fmtWhole(history.samples)} requests`
+        :!live?'Historical · '+age(endpoint.at,now):hasLive&&kind!=='prefill'?'Instant':kind==='prefill'&&endpoint.source==='omlx'?'Average · incl. overhead':'Session average';
+      const chunk=`${historyRate!==null?`<span class="metric-live-chunk">${solo!==null?`solo ${fmtWhole(solo)}`:'no solo evidence'}</span>`:''}${kind==='prefill'&&hasLive?`<span class="metric-live-chunk">${fmtWhole(liveRate)} live</span>`:historyRate!==null&&hasLive?`<span class="metric-live-chunk">${fmtWhole(liveRate)} instant</span>`:''}`;
+      const detail=historyRate!==null?`Completed-request decode over the rolling 6h: generation tokens divided by summed per-request decode seconds, a per-request speed. ${fmtWhole(history.samples)} completed requests, ${Math.round(history.active_seconds/60)} minutes of summed request decode time${solo!==null?`, solo ${fmt(solo)} t/s from ${history.solo_samples} intervals bracketed by at most one running request`:''}. Trend ${history.trend}.`:'';
+      return `<div class="metric-block ${live?'':'metric-stale'}"><span class="label">${title}</span><div class="rate ${kind}">${fmtWhole(headline)}<em>t/s</em></div><div class="metric-scope" title="${esc(detail)}"><span>${label}</span>${chunk}</div>${chart(endpoint.series,kind,now)}<div class="chart-caption">15m · 20s avg · ${kind==='prefill'?(endpoint.source==='omlx'?'chunk speed':'completed-request prefill speed'):'instant poll rate, includes concurrency'}</div></div>`;
     }
 
     const noSamples=endpoint?!Number.isFinite(endpoint[kind+'_tps'])&&!(endpoint.series??[]).some(s=>s.kind===kind):!Number.isFinite(d[kind]?.tps)&&!(d.series??[]).some(s=>s.kind===kind);
@@ -990,9 +1107,13 @@ function device(d, w, now, stale, index = 1, scales={}, controls=false, presenta
     if(e){
       const live=!stale&&e.connected&&Number.isFinite(e.at)&&now-e.at>=0&&now-e.at<15000;
       const dLive=live?e.live_decode_tps:null,dHas=Number.isFinite(dLive)&&e.running>0&&(e.phase==='mixed'||e.phase==='decode'||e.phase==='thinking');
-      const decode=dHas?dLive:e.decode_tps,prefill=e.prefill_tps;
+      const rolling=d.rolling_rates?.decode,stable=Number.isFinite(rolling?.mean_tps)?rolling.mean_tps:null;
+      const decode=stable??(dHas?dLive:e.decode_tps),prefill=e.prefill_tps;
       const parts=[];
-      if(Number.isFinite(decode)&&decode>0)parts.push(`<span class="rate-inline decode" title="Generation speed${dHas?' (live)':' (session average)'}; includes thinking tokens">↓${fmtWhole(decode)} t/s</span>`);
+      if(Number.isFinite(decode)&&decode>0){
+        const title=stable!==null?`6h completed-request decode mean, a per-request speed. ${fmtWhole(rolling.samples)} completed requests${Number.isFinite(rolling.solo_tps)?`; solo ${fmt(rolling.solo_tps)} t/s from ${rolling.solo_samples} single-stream intervals`:''}${dHas?`; instant fleet ${fmtWhole(dLive)} t/s`:''}. Includes thinking tokens.`:`Generation speed (${dHas?'live':'session average'}); includes thinking tokens`;
+        parts.push(`<span class="rate-inline decode" title="${esc(title)}">↓${fmtWhole(decode)} t/s</span>`);
+      }
       if(Number.isFinite(prefill)&&prefill>0)parts.push(`<span class="rate-inline prefill" title="Prompt-processing speed (${e.source==='omlx'?'engine-session average incl. overhead':'completed-request prefill'})">↑${fmtWhole(prefill)} t/s</span>`);
       return parts.join(' ');
     }
@@ -1178,69 +1299,6 @@ function ringModeLabel(mode){
 function ringImageRoleLabel(role){
   return ({baseline:'baseline',candidate:'candidate',unknown:'role unknown'})[role]??'role unknown';
 }
-let ringThermalTrends=null,ringThermalAt=0,ringThermalError=null,ringThermalLoading=false,lastRingThermalSpec=null;
-function ringThermalTrendChart(gpu,cpu,{from,to,bucketMs=15*60*1000,label='temperature'}={}){
-  const width=320,height=56,left=4,right=4,top=6,bottom=6,minY=40,maxY=110;
-  const x=time=>left+Math.max(0,Math.min(1,(time-from)/Math.max(1,to-from)))*(width-left-right);
-  const y=value=>top+(1-Math.max(0,Math.min(1,(value-minY)/(maxY-minY))))*(height-top-bottom);
-  const rowsFor=scope=>(scope?.points??[]).filter(([time,value])=>Number.isFinite(time)&&Number.isFinite(value)&&time>=from&&time<=to).sort((a,b)=>a[0]-b[0]);
-  const line=(scope,cls)=>{
-    const groups=[];
-    for(const row of rowsFor(scope)){const current=groups.at(-1);if(!current||row[0]-current.at(-1)[0]>Math.max(2*bucketMs,45*60000))groups.push([row]);else current.push(row);}
-    return groups.map(group=>group.length===1?`<circle class="ring-thermal-point ${cls}" cx="${x(group[0][0]).toFixed(1)}" cy="${y(group[0][1]).toFixed(1)}" r="1.8"/>`:`<polyline class="ring-thermal-line ${cls}" points="${group.map(([time,value])=>`${x(time).toFixed(1)},${y(value).toFixed(1)}`).join(' ')}"/>`).join('');
-  };
-  const critical=[gpu?.critical_celsius,cpu?.critical_celsius].filter(Number.isFinite).sort((a,b)=>b-a)[0];
-  const criticalLine=Number.isFinite(critical)&&critical>=minY&&critical<=maxY?`<line class="ring-thermal-critical" x1="${left}" y1="${y(critical).toFixed(1)}" x2="${width-right}" y2="${y(critical).toFixed(1)}"/>`:'';
-  const grid=[60,80,100].map(value=>`<line class="ring-thermal-grid" x1="${left}" y1="${y(value).toFixed(1)}" x2="${width-right}" y2="${y(value).toFixed(1)}"/>`).join('');
-  if(!rowsFor(gpu).length&&!rowsFor(cpu).length)return '<span class="ring-thermal-empty">24h trend unavailable</span>';
-  return `<svg class="ring-thermal-trend" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${esc(label)} 24-hour trend, 40 to 110 degrees Celsius, gaps not interpolated"><title>${esc(label)} · 24 hours · 40–110 °C</title>${grid}${criticalLine}${line(gpu,'gpu')}${line(cpu,'cpu')}</svg>`;
-}
-function ringThermalNodeMarkup(node,trend,now){
-  const gpu=Number.isFinite(node.gpu_temperature_c)?node.gpu_temperature_c:Number.isFinite(node.temperature_c)?node.temperature_c:null;
-  const board=Number.isFinite(node.acpi_temperature_c)?node.acpi_temperature_c:Number.isFinite(node.cpu_temperature_c)?node.cpu_temperature_c:null;
-  const boardIsCpu=Number.isFinite(node.cpu_temperature_c),boardLabel=boardIsCpu?'CPU':'CPU/board';
-  const gpuTrend=trend?.scopes?.find(scope=>scope.scope==='gpu')??null;
-  const boardTrend=trend?.scopes?.find(scope=>scope.scope===(boardIsCpu?'cpu':'board'))??null;
-  const currentGpu=Number.isFinite(gpu)?gpu:gpuTrend?.latest??null;
-  const currentBoard=Number.isFinite(board)?board:boardTrend?.latest??null;
-  const critical=Number.isFinite(node.thermal_critical_c)?node.thermal_critical_c:(gpuTrend?.critical_celsius??boardTrend?.critical_celsius??null);
-  const peak=[gpuTrend?.max_celsius,boardTrend?.max_celsius].filter(Number.isFinite).sort((a,b)=>b-a)[0]??null;
-  const recordedPoints=[...(gpuTrend?.points??[]),...(boardTrend?.points??[])].filter(([time,value])=>Number.isFinite(time)&&Number.isFinite(value));
-  const recorded=recordedPoints.length?Math.max(...recordedPoints.map(([time])=>time))-Math.min(...recordedPoints.map(([time])=>time)):null;
-  const margin=Number.isFinite(node.thermal_margin_c)?node.thermal_margin_c:Number.isFinite(critical)&&Number.isFinite(currentBoard)?critical-currentBoard:null;
-  const stale=node.hardware_state&&node.hardware_state!=='connected';
-  const chart=ringThermalTrendChart(gpuTrend,boardTrend,{from:now-24*60*60*1000,to:now,bucketMs:900000,label:`${node.name} GPU and ${boardLabel}`});
-  const machine=typeof node.hardware==='string'?node.hardware:null;
-  const attrs=machine?`data-machine-history="${esc(machine)}" data-machine-label="${esc(node.name??machine)}"`:'disabled aria-disabled="true"';
-  const value=number=>Number.isFinite(number)?`${fmtWhole(number)}<em>°C</em>`:'—';
-  const headBits=[node.role,node.ssh?`ssh ${node.ssh}`:null,stale?'stale':null].filter(Boolean);
-  const aria=`${node.name??'node'}: GPU ${Number.isFinite(currentGpu)?`${fmt(currentGpu)} degrees`:'unknown'}, ${boardLabel} ${Number.isFinite(currentBoard)?`${fmt(currentBoard)} degrees`:'unknown'}. ${trend?'24-hour trend shown':'24-hour trend unavailable'}. Click for 1, 6 or 24-hour temperature history.`;
-  return `<button type="button" class="ring-thermal-node${node.thermal_warning===true?' warn':''}${stale?' stale':''}" ${attrs} aria-label="${esc(aria)}"><span class="ring-thermal-head"><strong>${esc(node.name??'Unknown node')}</strong><span>${esc(headBits.join(' · '))}</span></span><span class="ring-thermal-values"><span class="ring-thermal-value"><span>GPU</span><strong>${value(currentGpu)}</strong><small>${Number.isFinite(gpuTrend?.max_celsius)?`24h peak ${fmtWhole(gpuTrend.max_celsius)}°`:'no trend'}</small></span><span class="ring-thermal-value"><span>${boardLabel}</span><strong>${value(currentBoard)}</strong><small>${Number.isFinite(margin)?`${fmt(margin)}° margin`:Number.isFinite(critical)?`critical ${fmt(critical)}°`:'limit unknown'}</small></span></span>${chart}${trend?'<span class="ring-thermal-axis"><span>24h ago</span><span>now</span></span>':''}<span class="ring-thermal-foot"><span>${trend?`24h window · ${Number.isFinite(recorded)?`${fmt(recorded/3600000)}h recorded`:'no samples'}${trend.status==='stale'?' · stale':''}`:'24h trend unavailable'}</span><span>${Number.isFinite(critical)?`critical ${fmt(critical)}°`:''}${Number.isFinite(peak)?` · peak ${fmtWhole(peak)}°`:''}</span></span></button>`;
-}
-async function loadRingThermalTrends(){
-  if(ringThermalLoading||typeof fetch!=='function')return;
-  ringThermalLoading=true;
-  try{
-    const response=await fetch('/api/hardware/temperatures?hours=24',{headers:{accept:'application/json'},cache:'no-store'});
-    const body=await response.json().catch(()=>({}));
-    if(!response.ok)throw new Error(body.error||`History request failed (${response.status})`);
-    if(body?.schema!==1)throw new Error('Unexpected temperature history response');
-    ringThermalTrends=body;ringThermalError=null;
-  }catch{ringThermalError='24-hour history unavailable';}
-  finally{ringThermalLoading=false;ringThermalAt=Date.now();if(lastRingThermalSpec)renderRingThermals(lastRingThermalSpec.rings,lastRingThermalSpec.now);}
-}
-function renderRingThermals(rings,now){
-  const container=$('rings-thermals'),status=$('rings-thermals-status');
-  if(!container)return;
-  const list=Array.isArray(rings)?rings:[],nodes=list.flatMap(ring=>Array.isArray(ring.nodes)?ring.nodes:[]);
-  if(!nodes.length){container.innerHTML='<p class="ring-thermal-empty">No ring node temperature data is available.</p>';if(status)status.textContent='No ring node temperature data.';return;}
-  container.innerHTML=list.map(ring=>{
-    const cards=(ring.nodes??[]).map(node=>ringThermalNodeMarkup(node,ringThermalTrends?.nodes?.find(row=>row.id===node.hardware),now)).join('');
-    return `<section class="ring-thermal-group" aria-label="${esc(ring.label??ring.id)} temperatures"><h3>${esc(ring.label??ring.id)}</h3><div class="ring-thermal-cards">${cards||'<p class="ring-thermal-empty">No node mapping.</p>'}</div></section>`;
-  }).join('');
-  if(status)status.textContent=ringThermalError?'Current temperatures shown; 24-hour history unavailable.':!ringThermalTrends?'Current temperatures shown; reading 24-hour history…':`${nodes.length} nodes · GPU and CPU/board · 24h · click for detail`;
-  if(nodes.some(node=>typeof node.hardware==='string')&&(!ringThermalTrends||Date.now()-ringThermalAt>60000))void loadRingThermalTrends();
-}
 function ringNodeMarkup(node){
   const bits=[];
   if(node.role)bits.push(node.role);
@@ -1303,10 +1361,18 @@ function ringSlotBands(ring,slotHistory,now){
   const direct=Number.isFinite(engineRunning)&&Number.isFinite(ring.telemetry?.active)&&engineRunning>ring.telemetry.active;
   return `<div class="ring-slots">${head}<div class="slot-bands">${slots.map((slot,index)=>slotBandMarkup(slot,index,at,windowMs,fresh,ring.id)).join('')}</div><div class="slot-axis"><span>−15m</span><span>−10m</span><span>−5m</span><span>now</span></div>${direct?'<p class="slot-direct">Engine work exceeds gateway slots; direct clients are not in these bands.</p>':''}</div>`;
 }
-function ringRateMarkup(kind,label,value,scope,connected){
-  const available=Number.isFinite(value);
-  const scopeText=!available?'not measured':scope==='live'||scope==='live · idle'?scope:scope==='session average'?(connected?'session avg':'session avg · stale'):'measured';
-  return `<div class="ring-rate ${kind}"><span class="label">${label}</span><strong>${available?`${fmt(value)} <span>t/s</span>`:'—'}</strong><small>${esc(scopeText)}</small></div>`;
+const historyWindow=ms=>Number.isFinite(ms)&&ms>0?`${Math.round(ms/3600000)}h`:'—';
+function ringRateMarkup(kind,label,rates){
+  const history=rates?.[`${kind}_history`],session=rates?.[`${kind}_tps`],live=rates?.[`${kind}_live_tps`];
+  const headline=Number.isFinite(history?.mean_tps)?history.mean_tps:Number.isFinite(session)?session:live;
+  const basis=Number.isFinite(history?.mean_tps)?`${historyWindow(history.window_ms)} req mean`
+    :Number.isFinite(session)?(rates.connected?'session avg':'session avg · stale')
+    :'instant';
+  const scope=Number.isFinite(history?.mean_tps)?`over the last ${historyWindow(history.window_ms)}`:`from ${Number.isFinite(session)?'the engine session average':'one poll interval'}`;
+  const title=kind==='decode'
+    ?`Generation tokens divided by summed per-request decode seconds ${scope}. A per-request speed, not aggregate throughput; cache hits and idle gaps do not enter it.${history?.partial_history?' History is partial.':''}`
+    :`New prompt tokens divided by summed per-request prefill seconds ${scope}. Completed requests only.${history?.partial_history?' History is partial.':''}`;
+  return `<div class="ring-rate ${kind}" title="${esc(title)}"><span class="label">${label}</span><strong>${Number.isFinite(headline)?`${fmt(headline)} <span>t/s</span>`:'—'}</strong><small>${esc(basis)}</small></div>`;
 }
 function ringCardMarkup(ring,slotHistory,now){
   const worker=ring.worker??{},health=ring.health??{},watchdog=ring.watchdog??{},telemetry=ring.telemetry??{},rates=ring.rates??{};
@@ -1320,13 +1386,12 @@ function ringCardMarkup(ring,slotHistory,now){
   const workShare=Number.isFinite(telemetry.work_share)?`${Math.round(telemetry.work_share*100)}% of measured work`:'no measured work';
   const kvText=Number.isFinite(telemetry.headroom_tokens)?`${fmtWhole(telemetry.headroom_tokens)} headroom`:'no live sample';
   const longText=Number.isFinite(telemetry.long_chat_slots)?`${fmtWhole(telemetry.long_chat_slots)} slots · ${fmtWhole(telemetry.long_chat_in_flight)} in flight`:'no live sample';
-  const idle=rates.connected===true&&rates.phase==='idle'&&rates.decode_tps===0;
   const watchdogLabel=ringWatchdogLabel(watchdog.protection??'unknown');
   const idleNow=worker.present===true&&worker.is_healthy===true&&worker.drained!==true&&telemetry.active===0&&telemetry.queued===0;
   const verdict=!worker.present?'Not registered with the gateway.'
     :!worker.is_healthy?'Endpoint unavailable.'
     :worker.drained?'Routing paused.'
-    :idleNow?'Idle · ready for new work; established conversations keep their affinity home.'
+    :idleNow?'Idle · ready for new work.'
     :'Serving normally.';
   const alignment=(ring.alignment??[]).map(row=>`<tr data-state="${esc(row.state??'unknown')}"><th scope="row">${esc(row.label)}</th><td>${esc(row.live??'unknown')}</td><td>${esc(row.recipe??'—')}</td><td>${esc(row.note??'')}</td></tr>`).join('');
   const alerts=(ring.alerts??[]).map(alert=>`<li data-level="${esc(alert.level??'info')}">${esc(alert.text)}</li>`).join('');
@@ -1346,7 +1411,7 @@ function ringCardMarkup(ring,slotHistory,now){
   const routingButton=canRoute?`<button type="button" class="button ring-routing-action" data-action="${routingAction}" data-id="${esc(ring.id)}" title="${esc(routingTitle)}${routingBlocked?' Controls are unavailable until live worker state returns.':''}"${routingBlocked?' disabled':''}>${esc(routingLabel)}</button>`:'';
   return `<article class="ring-card" data-state="${esc(state)}" data-mode="${esc(mode)}">
 <div class="ring-card-head"><div><p class="ring-eyebrow">${esc(ring.shape??'unknown shape')} · ${fmtWhole(ring.nodes?.length??0)} nodes</p><h3>${esc(ring.label??ring.id)}</h3><p class="ring-head">head ${esc(ring.head??'unknown')}</p></div><div class="ring-badges"><span class="ring-state" data-state="${esc(state)}">${esc(ringStateLabel(state))}</span>${thermalCount?`<span class="ring-thermal" title="ACPI/CPU thermal warning; the gateway health badge is separate.">${fmtWhole(thermalCount)} hot</span>`:''}</div></div>
-<div class="ring-rates">${ringRateMarkup('decode','DECODE',rates.decode_tps,idle?'live · idle':rates.decode_scope,rates.connected)}${ringRateMarkup('prefill','PREFILL',rates.prefill_tps,rates.prefill_scope,rates.connected)}</div>
+<div class="ring-rates">${ringRateMarkup('decode','DECODE',rates)}${ringRateMarkup('prefill','PREFILL',rates)}</div>
 ${ringSlotBands(ring,slotHistory,now)}
 <p class="ring-verdict">${esc(verdict)}</p>
 <div class="ring-inline"><span>${active} active</span><span>${queued} queued</span><span>${cacheText} cache</span><span>${sessions} sessions</span>${ring.worker?.drained===true?'<span class="ring-drained">drained</span>':''}</div>
@@ -1363,7 +1428,10 @@ ${alerts?`<ul class="ring-alerts">${alerts}</ul>`:''}
 }
 function renderRings(s,now){
   const value=s.ring_console,status=$('rings-status'),attention=$('rings-attention'),grid=$('rings-grid'),details=$('rings-details');
-  if(!value?.available){status.textContent=value?.error??'Ring console unavailable.';attention.hidden=true;attention.innerHTML='';grid.innerHTML='';if(details)details.innerHTML='';lastRingThermalSpec=null;const thermal=$('rings-thermals');if(thermal)thermal.innerHTML='';const thermalStatus=$('rings-thermals-status');if(thermalStatus)thermalStatus.textContent='Ring temperature data unavailable.';return;}
+  if(!value?.available){
+    status.textContent=value?.error??'Ring console unavailable.';attention.hidden=true;attention.innerHTML='';grid.innerHTML='';if(details)details.innerHTML='';
+    return;
+  }
   const counts=value.counts??{},recipe=value.recipe??{},watchdog=value.watchdog??{},rings=value.rings??[];
   const displayName=recipe.display_name??recipe.model??'Unknown model';
   const title=$('rings-title'),subtitle=$('rings-subtitle');
@@ -1391,8 +1459,6 @@ function renderRings(s,now){
 </div><h3>All checks</h3><ul class="ring-notes">${notes||'<li>No checks recorded.</li>'}</ul>`;
   const slotHistory=s.slot_history??value.slot_history;
   grid.innerHTML=rings.map(ring=>ringCardMarkup(ring,slotHistory,now)).join('')||'<p class="muted">No rings configured.</p>';
-  lastRingThermalSpec={rings,now};
-  renderRingThermals(rings,now);
 }
 function render(s) {
   renderServerRecords(s.server_records);
@@ -1424,11 +1490,13 @@ function render(s) {
   renderArchiveToggle(archivedWorkers.length);
   renderRoutingMath(s,now);
   renderRings(s,now);
+  renderClockControls(s);
   $('capacity-note').title=stale?'Live gateway status is unavailable.':!g?.total?'No model servers are registered. Open Settings to add your first endpoint.':schedulingExplanation(g,visibleWorkers,cap).trim();
   if(s.fleet_power?.control&&workerControlsReady&&!fleetPowerPolling){fleetPowerPolling=true;void fetch('/api/workers/power',{headers:{}}).then(r=>r.ok?r.json():null).then(p=>{fleetPower=p&&p.enabled!==undefined?p:null;renderDevices(lastDevicesSpec.devices,lastDevicesSpec.workers,lastDevicesSpec.now,lastDevicesSpec.stale,lastDevicesSpec.scales,lastDevicesSpec.controls);}).catch(()=>{}).finally(()=>{fleetPowerPolling=false;});}
   lastDevicesSpec={devices:s.devices.map(d=>({...d,cache_continuity:s.cache_continuity,performance_history:s.performance_lights})),workers:visibleWorkers,now,stale,scales,controls:workerControlsVisible};
   renderDevices(lastDevicesSpec.devices,lastDevicesSpec.workers,now,stale,scales,workerControlsVisible);
   renderCatalogue(s,now);
+  renderTokenLedger(s.token_ledger,now);
   renderHardwareFleet(s,now);
   const ds=g?.dataset;
   $('cache-evidence-status').textContent=cacheEvidenceText(s,stale);
@@ -2015,7 +2083,55 @@ ringMediaDialog.addEventListener('click',event=>{
 });
 document.body.append(ringMediaDialog);
 
+async function clockCapAction(form,reset){
+  const ring=form.dataset.clockRing,worker=form.dataset.worker,ringLabel=form.dataset.ringLabel||ring;
+  const machineCount=Number(form.dataset.machineCount);
+  const result=form.querySelector('.clock-ring-result, .machine-cap-result'),input=form.elements.cap_mhz,buttons=[...form.querySelectorAll('button')];
+  result.classList.remove('error');
+  if(!csrfToken||!workerControlsReady||workerUiStale){result.classList.add('error');result.textContent='Operator controls are unavailable; wait for live worker state.';return;}
+  let cap=null;
+  if(!reset){
+    cap=Number(input.value);const min=Number(input.min),max=Number(input.max);
+    if(!Number.isSafeInteger(cap)||cap<min||cap>max){result.classList.add('error');result.textContent=`Enter a whole ${fmtWhole(min)}–${fmtWhole(max)} MHz cap.`;input.focus();return;}
+    if(ring){
+      if(!window.confirm(`Set the GPU clock ceiling on all ${machineCount} machines in ${ringLabel} to ${cap} MHz?\n\nThis is host-global, applies to the whole ring at once, is lost on reboot or driver reload, and NVIDIA exposes no readback. No drain or pause is performed; running work stays where it is. Star Gate records its own echo-confirmed intent per machine.`))return;
+    }else if(!window.confirm(`Set the GPU clock ceiling on ${worker} to ${cap} MHz?\n\nThis is host-global, applies immediately, is lost on reboot or driver reload, and NVIDIA exposes no readback. Star Gate records its own echo-confirmed intent.`))return;
+  }else if(ring){
+    if(!window.confirm(`Clear the GPU clock ceiling on all ${machineCount} machines in ${ringLabel}?\n\nThis runs -rgc and also clears a cap set outside Star Gate. A wedged low-clock state may need a physical power drain, not a reboot.`))return;
+  }else if(!window.confirm(`Clear the GPU clock ceiling on ${worker}?\n\nThis runs -rgc and also clears a cap set outside Star Gate. A wedged low-clock state may need a physical power drain, not a reboot.`))return;
+  buttons.forEach(button=>{button.disabled=true;});
+  result.textContent='Applying…';
+  try{
+    const payload=ring?{ring,cap_mhz:cap}:{worker,cap_mhz:cap};
+    const response=await fetch('/api/hardware/clock-cap',{method:'POST',headers:{'content-type':'application/json','x-dsg-csrf':csrfToken},body:JSON.stringify(payload),signal:AbortSignal.timeout(25000)});
+    const value=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(value.error||'Clock change failed');
+    result.classList.toggle('error',value.ok!==true);
+    if(ring){
+      const results=Array.isArray(value.results)?value.results:[];
+      const changed=results.filter(row=>['applied','reset'].includes(row.state));
+      const failed=results.filter(row=>!['applied','reset'].includes(row.state));
+      const text=value.ok===true
+        ?(cap===null?`Cleared on all ${changed.length} machines; driver acknowledged each reset.`:`Applied ${fmtWhole(cap)} MHz on all ${changed.length} machines; driver echo confirmed on each.`)
+        :`Partial: ${changed.length} of ${results.length} machines changed. ${failed.map(row=>`${machineLabel(row.worker)}: ${String(row.reason??row.error??row.state).replaceAll('_',' ')}`).join(' · ')}. Review each machine before retrying.`;
+      result.textContent=text;workerMessage(text,value.ok!==true);
+    }else{
+      const receipt=value.receipt??{};
+      result.textContent=receipt.state==='applied'?`Applied ${fmtWhole(receipt.applied_cap_mhz)} MHz; driver echo confirmed.`
+        :receipt.state==='reset'?'Cap cleared; driver acknowledged the reset.'
+        :`Not applied (${receipt.state??'unknown'}${receipt.reason?` · ${String(receipt.reason).replaceAll('_',' ')}`:''}).`;
+    }
+    lastClockPanelSignature=null;
+  }catch(error){result.classList.add('error');result.textContent=error.message;workerMessage(error.message,true);}
+  finally{buttons.forEach(button=>{button.disabled=false;});}
+}
+document.addEventListener('submit',event=>{
+  const form=event.target.closest?.('form.clock-ring-form, form.machine-cap');if(!form)return;
+  event.preventDefault();void clockCapAction(form,false);
+});
+
 document.addEventListener('click',event=>{
+  const resetClock=event.target.closest?.('[data-clock-ring-reset], [data-clock-reset]');if(resetClock&&!resetClock.disabled){const form=resetClock.closest('form.clock-ring-form, form.machine-cap');if(form){event.preventDefault();void clockCapAction(form,true);return;}}
   const powerButton=event.target.closest?.('[data-power-action]');if(powerButton&&!powerButton.disabled){void powerAction(powerButton.dataset.powerWorker,powerButton.dataset.powerAction);return;}
   const ringMediaButton=event.target.closest?.('[data-ring-media]');if(ringMediaButton){void openRingMedia(ringMediaButton);return;}
   const machineButton=event.target.closest?.('[data-machine-history]');if(machineButton){void openMachineHistory(machineButton);return;}

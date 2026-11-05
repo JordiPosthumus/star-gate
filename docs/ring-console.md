@@ -111,13 +111,20 @@ can be recorded under `media`:
 
 ## Recipe-aware telemetry
 
-Each card puts the engine's **decode** and **prefill** rates first. A live value
-is the current sample; a session average is the last completed-request average,
-and is labelled stale when the endpoint sample is disconnected. Below the rates,
-one row per gateway admission slot shows prefill, decode, idle and unknown over
-the last fifteen minutes. The card then shows a compact line for active, queued,
-cache and assigned sessions. Last-hour totals, work share, KV headroom,
-long-chat occupancy, watchdog and alignment are behind **Ring details**.
+Each card puts the engine's **decode** and **prefill** rates first. Decode is the
+completed-request mean over the last six hours: generation tokens divided by the
+engine's summed per-request decode seconds. It is a per-request speed, not
+aggregate throughput; a long request weighs more than a short one. Prefill uses
+the same six-hour completed-request basis when the engine reports it, and falls
+back to the engine's session average. The card shows only the number and its
+basis; the hover title carries the method. There is no cross-ring comparison
+strip.
+
+Below the rates, one row per gateway admission slot shows prefill, decode, idle
+and unknown over the last fifteen minutes. The card then shows a compact line
+for active, queued, cache
+and assigned sessions. Last-hour totals, work share, KV headroom, long-chat
+occupancy, watchdog and alignment are behind **Ring details**.
 
 These are observed values, not a prediction. A ring with no measured work says
 **unknown** rather than implying zero load. A paused ring is not called stale;
@@ -151,22 +158,24 @@ has active slots, the card says so instead of silently treating the extra work
 as idle. An older gateway that does not publish `slot_activity` shows **slot
 history is waiting** rather than a fabricated timeline.
 
-### Temperature trends
+### Machine summary
 
-The Rings homepage shows every ring node without opening **Ring details**. Each
-node card carries the current **GPU** and **CPU/board** temperatures and a
-24-hour trend with both sensors on the same time axis. Clicking a card opens the
-existing 1, 6 and 24-hour history dialog with the kernel critical-trip line.
+The Rings homepage reuses the compact **spark hardware** summary from the
+Servers tab instead of drawing a second set of 24-hour trend charts. Each
+machine card carries the hottest **GPU** and **CPU/board** reading, the current
+SM/GPU clock against the declared ceiling, measured power with its scope, GPU
+activity, and a 15-minute clock sparkline. A clock cap record appears when the
+optional clock control is enrolled. Clicking a card opens the existing 1, 6 and
+24-hour history dialog with the kernel critical-trip line.
 GPU and CPU/board are separate sensors: the Spark CPU/board reading is a generic
 kernel ACPI zone, not a labelled CPU package. The card shows the margin to the
 reported critical trip; without one it says **limit unknown** rather than
 inventing a normal range.
 
-The homepage fetches the bulk read-only
-`GET /api/hardware/temperatures?hours=24` summary, which keeps one hottest value
-per scope per fifteen-minute bucket. Current values remain visible if that
-history request fails, and the section says the trend is unavailable. Gaps are
-not interpolated.
+The much denser per-node 24-hour temperature chart was removed from this tab
+because it duplicated the history dialog and made the summary harder to scan.
+The read-only `GET /api/hardware/temperatures` bulk route remains available for
+external checks; the history dialog uses the per-machine temperature route.
 
 ## Watchdog boundary
 

@@ -37,6 +37,8 @@ import {createOperationService} from './operation-service.mjs';
 import { safeQuarantine } from './generation-health.mjs';
 import { RequestHistoryReader } from './request-history.mjs';
 import {FleetSpeedReader,endpointFleetSamples} from './fleet-speed.mjs';
+import {TokenLedger} from './token-ledger.mjs';
+import {ClockControl,clockControlConfig,sshCommandRunner} from './clock-control.mjs';
 import {PerformanceReader,performanceProfile,performanceActive} from './performance-lights.mjs';
 import {RatePeaks} from './rate-peaks.mjs';
 import {HardwareTelemetry, physicalMachineIds} from './hardware-telemetry.mjs';
@@ -128,7 +130,7 @@ export function proxyMediaFile(config,req,res,route){
       res.on('close',()=>upstream.destroy());upstream.end();
     }
 
-export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 'ui'), management = null, requestHistory = null, currentJobs = null, testing = null, lanSharing = null, mediaTools = null, powerTools = null, soul = null, brain = null, memory = null, temperatureHistory = null, ringMediaPlan = null} = {}) {
+export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 'ui'), management = null, requestHistory = null, currentJobs = null, testing = null, lanSharing = null, mediaTools = null, powerTools = null, soul = null, brain = null, memory = null, temperatureHistory = null, ringMediaPlan = null, clockControl = null, clockRing = null} = {}) {
   const csrf = randomBytes(32).toString('base64url');
   // Freeze one complete release in memory: edits on disk cannot expose half an
   // update to a live browser. Only the dashboard needs a reload to promote it.
@@ -275,6 +277,34 @@ export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 
       void (management?.catalogue?.()??Promise.resolve({unavailable:true,entries:[],warnings:[]})).then(value => reply(200,value)).catch(e => reply(503,{error:e.message}));
       return;
     }
+    if (clockControl && management && req.method === 'POST' && req.url === '/api/hardware/clock-cap') {
+      const token = Buffer.from(req.headers['x-dsg-csrf'] || ''), expected = Buffer.from(csrf);
+      if (req.headers.origin !== `http://${req.headers.host}` || token.length !== expected.length || !timingSafeEqual(token,expected)) return reply(403,{error:'Same-origin operator session required; refresh and retry'});
+      if (req.headers['content-type'] !== 'application/json') return reply(415,{error:'JSON required'});
+      let body = '', ended = false;
+      const timer = setTimeout(() => { ended=true; reply(408,{error:'Incomplete clock-control request'}); req.destroy(); },5000);
+      req.on('data', chunk => { if (ended) return; body += chunk; if (Buffer.byteLength(body)>2048) { ended=true;clearTimeout(timer);reply(413,{error:'Clock-control request too large'}); } });
+      req.on('error',()=>{ended=true;clearTimeout(timer);});
+      req.on('aborted',()=>{ended=true;clearTimeout(timer);});
+      req.on('end',()=>{
+        clearTimeout(timer); if(ended)return; ended=true;
+        let input; try { input=JSON.parse(body); } catch { return reply(400,{error:'Invalid JSON'}); }
+        const validId=value=>typeof value==='string'&&/^[a-zA-Z0-9][\w-]{0,63}$/.test(value);
+        const shaped=input&&typeof input==='object'&&!Array.isArray(input)&&Object.keys(input).every(key=>['worker','ring','cap_mhz'].includes(key))&&Object.hasOwn(input,'cap_mhz')&&(input.cap_mhz===null||Number.isSafeInteger(input.cap_mhz));
+        const hasWorker=shaped&&typeof input.worker==='string',hasRing=shaped&&typeof input.ring==='string';
+        if(!shaped||hasWorker===hasRing||(hasWorker?!validId(input.worker):!validId(input.ring)))
+          return reply(400,{error:'Specify one enrolled worker or ring, and cap_mhz as a whole number or null to reset'});
+        const cap=input.cap_mhz===null?null:input.cap_mhz;
+        if(hasWorker){
+          void clockControl.set(input.worker,cap).then(receipt=>reply(200,{ok:receipt.state==='applied'||receipt.state==='reset',receipt,clock_caps:clockControl.snapshot()})).catch(e=>reply(400,{error:e.message}));
+          return;
+        }
+        const ring=clockRing?.(input.ring);
+        if(!ring||!Array.isArray(ring.machines)||!ring.machines.length)return reply(400,{error:'Ring is not configured or has no physical machines'});
+        void clockControl.setGroup(ring.machines,cap).then(value=>reply(200,{ok:value.state==='applied'||value.state==='reset',ring:{id:ring.id,label:ring.label,machines:ring.machines},...value,clock_caps:clockControl.snapshot()})).catch(e=>reply(400,{error:e.message}));
+      });
+      return;
+    }
     const actions = { '/api/media/video/jobs':'media-video-submit', '/api/media/setup':'media-setup', '/api/media/inspect':'media-inspect', '/api/media/eligibility':'media-eligibility', '/api/current-jobs/priority':'job-priority', '/api/workers/concurrency':'concurrency','/api/workers/kv-gate':'kv-gate','/api/workers/execution-capacity':'execution-capacity', '/api/workers/add':'add', '/api/workers/endpoint':'endpoint', '/api/workers/test':'test', '/api/workers/remove':'remove', '/api/workers/archive':'archive', '/api/workers/drain':'drain', '/api/workers/resume':'resume','/api/workers/lock':'lock','/api/workers/unlock':'unlock','/api/workers/fallbacks':'fallbacks', '/api/workers/context':'context','/api/workers/conversation-turns':'conversation-turns','/api/workers/queue-timeout':'queue-timeout','/api/workers/routing-margin':'routing-margin','/api/workers/protection':'protection','/api/workers/direct-reserve':'direct-reserve','/api/workers/relocate':'relocate', '/api/workers/recover':'recover', '/api/workers/genie-capability':'genie-capability','/api/workers/genie-thinking':'genie-thinking','/api/workers/recovery-policy':'recovery-policy','/api/workers/recovery-handback-policy':'recovery-handback-policy','/api/workers/recovery-recheck':'recovery-recheck','/api/workers/power':'power' };
     if (management && req.method === 'POST' && Object.hasOwn(actions,req.url)) {
       const token = Buffer.from(req.headers['x-dsg-csrf'] || ''), expected = Buffer.from(csrf);
@@ -378,6 +408,7 @@ export async function runDashboard(configPath, port) {
   const temperatureHistory=new TemperatureHistory(path.join(runtime,'temperature-history.json'));
   const slotHistory=new SlotHistory();
   const fleetSpeed=new FleetSpeedReader(runtime);
+  const tokenLedger=new TokenLedger(runtime);
   const performanceHistory=new PerformanceReader(runtime,config.performance_lights??{});
   const ratePeaks=new RatePeaks(runtime);
   let cacheInventoryKey=null,cacheInventoryError=null;
@@ -391,6 +422,22 @@ export async function runDashboard(configPath, port) {
     catch { writeError = 'Telemetry file could not be written; live monitoring continues'; }
   };
   const hardware=new HardwareTelemetry(config.hardware_telemetry,row=>{appendMetric(row);temperatureHistory.observe(row);});
+  // Clock caps are an explicit per-machine enrollment; otherwise this stays
+  // absent and the UI renders no control. A cap is host-global and has no
+  // NVIDIA readback, so the controller's own echo-confirmed receipt is the
+  // only evidence of intent.
+  const clockSettings=clockControlConfig(config.clock_control);
+  const clockControl=clockSettings.enabled?new ClockControl({config:clockSettings,execute:sshCommandRunner(),directory:path.join(path.dirname(config.state_file),'genie','clock-actions')}):null;
+  // A ring action resolves its physical machine ids from the same private
+  // metadata the Rings page renders. Enrollment, bounds and cooldown are
+  // checked by ClockControl.setGroup before any command runs; an unmapped ring
+  // is refused here rather than capped partially.
+  const clockRing=ringId=>{
+    const ring=(ringMetadata.rings??[]).find(row=>row?.id===ringId);
+    if(!ring)return null;
+    const machines=[...new Set((ring.nodes??[]).map(node=>node?.hardware).filter(id=>typeof id==='string'&&id))];
+    return {id:ring.id,label:ring.label??ring.id,machines};
+  };
   // Physical machines observed as independent read-only sensors. These are shown
   // on the home page as a machine temperature/clock panel; they are never added to
   // the gateway worker roster and never influence routing or readiness.
@@ -509,7 +556,7 @@ export async function runDashboard(configPath, port) {
   }
   async function poll() {
     if (polling) return;
-    polling = true; readEvents();requestHistory.poll();fleetSpeed.poll();performanceHistory.poll();ratePeaks.poll();
+    polling = true; readEvents();requestHistory.poll();fleetSpeed.poll();tokenLedger.poll();performanceHistory.poll();ratePeaks.poll();
     if(continuityEnabled(config))try{
       const response=await fetch(`http://127.0.0.1:${config.port}/continuity/status`,{headers:{authorization:`Bearer ${config.api_key}`},signal:AbortSignal.timeout(3000)});
       if(!response.ok)throw new Error();continuityDoor=continuityDoorForDisplay(await response.json());continuityDoorError=continuityDoor?null:'Unsupported continuity door';
@@ -565,9 +612,11 @@ export async function runDashboard(configPath, port) {
     const hardwareMachines=physicalMachines.map(id=>({id,hardware:hardware.snapshot(id)}));
     const ringWatchdog=ringMetadata.available?readWatchdogState({metadata:ringMetadata,runtimeDir:path.dirname(config.state_file),now}):null;
     const ringDevices=[...devices.values()].map(d=>({id:d.id,endpoint_metrics:endpointTelemetry.snapshot(d.id)}));
-    const ringConsole=ringConsoleForDisplay({metadata:ringMetadata,gateway,hardwareMachines,devices:ringDevices,watchdog:ringWatchdog,now});
+    const ringConsole=ringConsoleForDisplay({metadata:ringMetadata,gateway,hardwareMachines,devices:ringDevices,watchdog:ringWatchdog,now,speed:id=>fleetSpeed.workerRates(id,now),clockCeiling:hardware.config.clock_ceiling_mhz});
     return cachedSnapshot=({server_records:serverRecords.snapshot(gateway?.workers?.map(w=>w.id)??[]),service:'dwarf-star-gate-dashboard', version: 1, time: now, started, read_only: !managementEnabled, worker_management:managementEnabled, gateway, gateway_at: gatewayAt, gateway_error: gatewayError, telemetry_error: writeError,monitoring_history:monitoringHistory.snapshot(),temperature_history:temperatureHistory.meta(),slot_history:slotHistory.snapshot(now),
     ring_console:ringConsole,
+    clock_caps:clockControl?.snapshot()??null,
+    token_ledger:tokenLedger.snapshot(now),
     continuity_door:continuityDoor,continuity_door_error:continuityDoorError,rate_peaks:ratePeaks.snapshot(),cache_continuity:requestHistory.cacheSnapshot(),generation_alerts:requestHistory.generationEvidence.snapshot(),
     performance_lights:performanceHistory.snapshot(Date.now(),[...devices.values()].map(d=>({...d.snapshot(),connected:d.connected&&!gatewayError,active:performanceActive(d,gateway?.workers?.find(w=>w.id===d.id))}))),
     fleet_power:powerTools?{enabled:isCapabilityEnabled('fleet_power'),control:true}:null,
@@ -613,7 +662,7 @@ export async function runDashboard(configPath, port) {
   }:null, lanSharing:managementEnabled&&continuityEnabled(config)?{
     read:async()=>lanSharingDetails(await doorControl(doorSocket(config),'/lan-sharing'),config.port),
     set:async enabled=>lanSharingDetails(await doorControl(doorSocket(config),'/set-lan-sharing',{enabled}),config.port),
-  }:null, powerTools, soul:createSoulStore(hermesHome(config)), brain:createBrainStore(hermesHome(config)), memory:createMemoryView(hermesHome(config))});
+  }:null, powerTools, clockControl, clockRing, soul:createSoulStore(hermesHome(config)), brain:createBrainStore(hermesHome(config)), memory:createMemoryView(hermesHome(config))});
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   operations?.bind(server.address().port);
   await poll(); endpointTelemetry.poll(); const interval = setInterval(poll, 2000), endpointTimer=setInterval(()=>endpointTelemetry.poll(),2000), historyTimer=setInterval(()=>{monitoringHistory.save(activity,endpointTelemetry);temperatureHistory.save();},10000);

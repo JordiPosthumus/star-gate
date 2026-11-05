@@ -837,7 +837,7 @@ test('dashboard uses accessible persistent views instead of one overwhelming ver
   assert.match(html,/id="view-analytics"[^>]*hidden>[\s\S]*id="dataset-status"[\s\S]*class="cache-cost-panel"/);
   assert.match(html,/id="view-activity"[^>]*hidden>[\s\S]*id="continuity-rejections"[\s\S]*id="requests"/);
   assert.match(html,/id="view-settings"[^>]*hidden>[\s\S]*id="worker-management"[\s\S]*id="worker-form"/);
-  assert.match(js,/function activateWorkspaceTab/);assert.match(js,/ArrowRight/);assert.match(js,/history\?\.replaceState/);assert.match(js,/activateWorkspaceTab\('settings',\{updateHash:true\}\)/);assert.match(js,/workspaceNames=\['rings','media','activity','analytics','fleet','settings'\]/);assert.doesNotMatch(html,/data-workspace-tab="brain"|data-workspace-tab="memory"|data-workspace-tab="soul"/);assert.match(html,/id="rings-title"/);assert.match(html,/id="rings-thermals"/);assert.match(html,/id="rings-thermals-title"/);assert.match(html,/Temperatures · 24h/);
+  assert.match(js,/function activateWorkspaceTab/);assert.match(js,/ArrowRight/);assert.match(js,/history\?\.replaceState/);assert.match(js,/activateWorkspaceTab\('settings',\{updateHash:true\}\)/);assert.match(js,/workspaceNames=\['rings','media','activity','analytics','fleet','settings'\]/);assert.doesNotMatch(html,/data-workspace-tab="brain"|data-workspace-tab="memory"|data-workspace-tab="soul"/);assert.match(html,/id="rings-title"/);assert.match(html,/id="view-rings"[^>]*>[\s\S]*id="token-ledger"[\s\S]*id="rings-grid"/);assert.match(html,/id="rings-hardware"/);assert.match(html,/id="rings-hardware-status"/);assert.doesNotMatch(html,/rings-thermals|Temperatures · 24h/);
   assert.match(css,/\.workspace-tabs\{/);assert.match(css,/\.workspace-view\[hidden\]\{display:none\}/);assert.match(css,/\.workspace-tabs button\[aria-selected="true"\]/);
 });
 test('an idle live ring is labelled idle, not failed',()=>{
@@ -846,8 +846,7 @@ test('an idle live ring is labelled idle, not failed',()=>{
   vm.runInContext(source,context);
   const ring={id:'ring2',label:'Ring 2',shape:'tp3-triangle',head:'spark1',nodes:[],mode:'recipe',production:true,health:{state:'healthy',label:'Healthy',reason:''},worker:{present:true,is_healthy:true,drained:false},telemetry:{serving:true,active:0,queued:0,assigned_sessions:210,cache_hit:0.9},rates:{decode_tps:0,decode_scope:'live',prefill_tps:0,prefill_scope:'live',connected:true,phase:'idle'},recipe:{},media:{configured:false},watchdog:{},cache:{},transplant:{},alignment:[],alerts:[]};
   const html=vm.runInContext(`ringCardMarkup(${JSON.stringify(ring)})`,context);
-  assert.match(html,/live · idle/);
-  assert.match(html,/Idle · ready for new work/);
+  assert.match(html,/session avg/);assert.match(html,/Idle · ready for new work\./);assert.doesNotMatch(html,/affinity/i);
   assert.doesNotMatch(html,/Unavailable|Down/);
 });
 test('ring console UI renders 3- and 4-node rings, paused state and ACPI thermal evidence',()=>{
@@ -890,22 +889,26 @@ test('ring cards expose pause and readmit controls without claiming to start an 
   assert.match(html,/id="rings-message"[^>]*role="status"/);
 });
 
-test('homepage temperature cards show GPU and CPU/board with a 24-hour trend and open history',()=>{
+test('the Servers and Rings tabs share the compact hardware summary and open history',()=>{
   const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
-  const context=vm.createContext({});vm.runInContext(source,context);
+  const nodes=new Map();
+  const element=id=>{if(!nodes.has(id))nodes.set(id,{id,innerHTML:'',textContent:'',hidden:false,dataset:{},closest:()=>({setAttribute(){},removeAttribute(){}})});return nodes.get(id);};
+  const context=vm.createContext({document:{getElementById:element}});vm.runInContext(source,context);
   const now=1_000_000;
-  const node={name:'spark1',role:'head',hardware:'spark1',hardware_state:'connected',gpu_temperature_c:67,acpi_temperature_c:84,thermal_critical_c:104.8,thermal_margin_c:20.8,thermal_warning:false};
-  const trend={id:'spark1',status:'ready',last_sample_at:now,scopes:[
-    {scope:'gpu',latest:67,min_celsius:60,max_celsius:72,critical_celsius:104.8,points:[[now-6*3600000,61],[now-5*3600000-50*60000,63],[now-3*3600000,67],[now-2*3600000-50*60000,66],[now-60000,66]]},
-    {scope:'board',latest:84,min_celsius:75,max_celsius:86,critical_celsius:104.8,points:[[now-6*3600000,76],[now-5*3600000-50*60000,78],[now-3*3600000,84],[now-2*3600000-50*60000,83],[now-60000,83]]},
-  ]};
-  const html=vm.runInContext(`ringThermalNodeMarkup(${JSON.stringify(node)},${JSON.stringify(trend)},${now})`,context);
-  assert.match(html,/GPU/);assert.match(html,/CPU\/board/);assert.match(html,/67/);assert.match(html,/84/);assert.match(html,/20.8° margin/);
-  assert.match(html,/ring-thermal-line gpu/);assert.match(html,/ring-thermal-line cpu/);assert.match(html,/ring-thermal-critical/);
-  assert.match(html,/data-machine-history="spark1"/);assert.match(html,/24h peak/);assert.match(html,/24h window/);assert.match(html,/h recorded/);
-  assert.doesNotMatch(html,/undefined|NaN|\[object Object\]/);
-  const noTrend=vm.runInContext(`ringThermalNodeMarkup(${JSON.stringify({...node,hardware_state:'stale'})},null,${now})`,context);
-  assert.match(noTrend,/24h trend unavailable/);assert.match(noTrend,/stale/);
+  const hardware={configured:true,state:'connected',adapter:'nvidia-linux',last_sample_at:now,temperature_at:now,
+    current:{clock_mhz:2190,clock_scope:'sm',power_watts:26.4,power_scope:'gpu_only',accelerator_activity_pct:96,accelerator_scope:'gpu_kernel_time'},
+    temperature_current:{temperatures:[{sensor:'nvidia_gpu',scope:'gpu',celsius:66},{sensor:'acpitz0',scope:'board',celsius:84,critical_celsius:104.8}]},
+    series:[{time:now-20000,clock_mhz:2170},{time:now-10000,clock_mhz:2185},{time:now,clock_mhz:2190}]};
+  const state={hardware_clock_ceiling_mhz:2200,worker_management:true,clock_caps:null,hardware_machines:[{id:'spark1',hardware}],ring_console:{rings:[{id:'ring1',label:'Ring 1',nodes:[{hardware:'spark1'}]}]}};
+  vm.runInContext(`renderHardwareFleet(${JSON.stringify(state)},${now})`,context);
+  const servers=element('hardware-fleet').innerHTML,rings=element('rings-hardware').innerHTML;
+  assert.equal(rings,servers,'both tabs render the same summary');
+  assert.match(servers,/SPARK 1|Spark 1/);assert.match(servers,/84/);assert.match(servers,/2,190/);assert.match(servers,/PWR <b>26\.4 W<\/b>/);
+  assert.match(servers,/data-ring="0"/);assert.match(servers,/class="machine-ring"[^>]*>Ring 1</);assert.match(servers,/aria-label="Open temperature history for Spark 1 \(Ring 1\)"/);
+  assert.match(servers,/data-machine-history="spark1"/);assert.match(servers,/machine-clock-chart/);
+  assert.match(element('hardware-fleet-status').textContent,/hottest Spark 1 at 84 °C/);
+  assert.match(element('rings-hardware-status').textContent,/declared ceiling 2,200 MHz/);
+  assert.doesNotMatch(servers+rings,/ring-thermal|undefined|NaN|\[object Object\]/);
 });
 
 test('media is presented as a ring decision and the legacy host list is secondary',async t=>{
@@ -1424,4 +1427,79 @@ test('margin form and passive explanation module are served without implying pol
  const html=await(await fetch(url+'/')).text();assert.match(html,/Minimum saving before switching \(seconds\)/);
  assert.match(html,/Saving this value does not activate time-based routing/);
  const response=await fetch(url+'/routing-observation.js');assert.equal(response.status,200);assert.match(await response.text(),/Observation only/);
+});
+
+test('token ledger renders observed totals, partial coverage and a daily split',()=>{
+  const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
+  const nodes=new Map();
+  const context=vm.createContext({document:{getElementById:id=>{if(!nodes.has(id))nodes.set(id,{id,innerHTML:'',textContent:'',hidden:false});return nodes.get(id);}}});
+  vm.runInContext(source,context);
+  const value={schema:1,status:'catching_up',total_tokens:1_500_000_000,generated_tokens:900_000_000,prompt_tokens:600_000_000,records:50000,
+    today:{date:'2026-11-03',total:12_000_000,generated:7_000_000,prompt:5_000_000,records:400},
+    days:[{date:'2026-11-02',total:10_000_000,generated:6_000_000,prompt:4_000_000,records:300},{date:'2026-11-03',total:12_000_000,generated:7_000_000,prompt:5_000_000,records:400}],
+    since:'2026-11-02',through:'2026-11-03',files_indexed:2,sampled_tokens:1000,note:'Engine-reported totals.'};
+  vm.runInContext(`renderTokenLedger(${JSON.stringify(value)},1)`,context);
+  const html=nodes.get('token-ledger').innerHTML,status=nodes.get('token-ledger-status').textContent;
+  assert.match(html,/1\.50B/);assert.match(html,/900\.0M/);assert.match(html,/600\.0M/);
+  assert.match(html,/PARTIAL/);assert.match(html,/cached tokens excluded/);
+  assert.equal((html.match(/class="token-bar-generated"/g)??[]).length,2);
+  assert.match(status,/Catching up/);assert.match(status,/1\.0k estimated from sampled rates/);
+  const empty={...value,status:'waiting',total_tokens:0};
+  vm.runInContext(`renderTokenLedger(${JSON.stringify(empty)},1)`,context);
+  assert.match(nodes.get('token-ledger').innerHTML,/No retained engine token rows/);
+});
+
+test('a ring clock cap is one origin-checked action for every enrolled machine',async t=>{
+  const ring={id:'ring1',label:'Ring 1',machines:['spark1','spark2','spark3']};
+  const calls=[];
+  const clockControl={
+    set:async()=>{throw new Error('the ring route must not call set() directly');},
+    setGroup:async(workers,cap)=>{calls.push({workers,cap});return {state:'applied',requested_cap_mhz:cap,results:workers.map(worker=>({worker,state:'applied',applied_cap_mhz:cap}))};},
+    snapshot:()=>({enabled:true,min_mhz:300,max_mhz:2400,machines:[]})
+  };
+  const server=createDashboard(()=>({version:1,read_only:false,devices:[]}),{management:{read:async()=>({workers:[]})},clockControl,clockRing:id=>id===ring.id?ring:null});
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const url=`http://127.0.0.1:${server.address().port}`;
+  const csrf=(await (await fetch(url+'/api/workers')).json()).csrf_token;
+  const post=(body,origin=url)=>fetch(url+'/api/hardware/clock-cap',{method:'POST',headers:{'content-type':'application/json','x-dsg-csrf':csrf,origin},body:JSON.stringify(body)});
+  const response=await post({ring:'ring1',cap_mhz:2000});
+  assert.equal(response.status,200);
+  const value=await response.json();
+  assert.equal(value.ok,true);assert.equal(value.ring.id,'ring1');assert.equal(value.state,'applied');
+  assert.deepEqual(calls,[{workers:ring.machines,cap:2000}]);
+  assert.equal((await post({ring:'ring1',cap_mhz:2000},'http://evil.example')).status,403,'a cross-origin operator request is refused');
+  assert.equal((await post({ring:'missing',cap_mhz:2000})).status,400);
+  assert.equal((await post({cap_mhz:2000})).status,400,'the target is required');
+  assert.equal((await post({ring:'ring1',worker:'spark1',cap_mhz:2000})).status,400,'worker and ring are alternatives');
+  assert.equal(calls.length,1,'invalid requests never reach the controller');
+});
+
+test('the ring clock panel renders one control per ring and shows a disabled partial enrollment',()=>{
+  const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
+  const nodes=new Map();
+  const element=id=>{if(!nodes.has(id))nodes.set(id,{id,innerHTML:'',textContent:'',hidden:false,dataset:{},contains:()=>false});return nodes.get(id);};
+  const context=vm.createContext({document:{getElementById:element,activeElement:null}});
+  vm.runInContext(source,context);
+  vm.runInContext('workerControlsVisible=true;workerControlsReady=true;workerUiStale=false;',context);
+  const cap=(id,applied)=>({id,cap_min_mhz:300,cap_max_mhz:2400,applied_cap_mhz:applied,state:Number.isFinite(applied)?'applied':'never_applied'});
+  const state={clock_caps:{enabled:true,min_mhz:300,max_mhz:2400,machines:[cap('spark1',2200),cap('spark2',2200),cap('spark3',2000),cap('spark4',2200),cap('spark5',2200),cap('spark6',2200)]},ring_console:{rings:[
+    {id:'ring1',label:'Ring 1',mode:'recipe',nodes:[{hardware:'spark4'},{hardware:'spark5'},{hardware:'spark6'}]},
+    {id:'ring2',label:'Ring 2',mode:'recipe',nodes:[{hardware:'spark1'},{hardware:'spark2'},{hardware:'spark3'}]}]}};
+  vm.runInContext(`renderClockControls(${JSON.stringify(state)})`,context);
+  const html=element('clock-ring-controls').innerHTML;
+  assert.equal(element('clock-controls').hidden,false);
+  assert.equal((html.match(/data-clock-ring=/g)??[]).length,2,'one control per ring, not per machine');
+  assert.match(html,/Set ring/);assert.match(html,/Reset ring/);
+  assert.match(html,/2,200 MHz on all 3/);
+  assert.match(html,/Spark 1 2,200 MHz.*Spark 2 2,200 MHz.*Spark 3 2,000 MHz/);
+  assert.doesNotMatch(html,/machine-cap\b/,'the old per-machine form is gone');
+  const partial={...state,clock_caps:{...state.clock_caps,machines:state.clock_caps.machines.slice(0,3)}};
+  vm.runInContext(`renderClockControls(${JSON.stringify(partial)})`,context);
+  const partialHtml=element('clock-ring-controls').innerHTML;
+  assert.match(partialHtml,/Not enrolled for clock control: Spark 4, Spark 5, Spark 6/);
+  assert.match(partialHtml,/data-clock-ring="ring1"[\s\S]*?<input[^>]*disabled/,'a partially enrolled ring cannot be capped');
+  const off={...state,clock_caps:{...state.clock_caps,enabled:false}};
+  vm.runInContext(`renderClockControls(${JSON.stringify(off)})`,context);
+  assert.equal(element('clock-controls').hidden,true);
 });

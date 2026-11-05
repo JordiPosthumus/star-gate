@@ -238,8 +238,10 @@ Start here:
 - [Client continuity](docs/client-continuity.md) — waiting, errors, no replay.
 - [Agent API](docs/agent-api.md) and [Agent Watch](docs/agent-watch.md).
 - [Worker recovery](docs/worker-recovery.md) — opt-in, guarded.
-- [Hardware telemetry](docs/hardware-telemetry.md) — opt-in adapters and the click-through 24-hour temperature history.
-- [Ring console](docs/ring-console.md) — the Rings home view: recipe identity, measured last-hour telemetry, mode/watchdog coverage, ACPI thermal evidence and checked gateway pause/readmit controls.
+- [Hardware telemetry](docs/hardware-telemetry.md) — opt-in adapters, clock/power/activity cards, click-through temperature history and the opt-in GPU clock ceiling.
+- [Clock efficiency plan](docs/clock-efficiency.md) — how to measure tokens per joule, sweep a cap safely and constrain a future optimizer.
+- [Token ledger](docs/token-ledger.md) — observed generated and computed prompt tokens, coverage and exclusions.
+- [Ring console](docs/ring-console.md) — the Rings home view: per-ring decode and prefill rates, recipe identity, measured last-hour telemetry, mode/watchdog coverage, ring-coloured machine thermal evidence and checked gateway pause/readmit controls.
 - [Ring watchdog policy](docs/ring-watchdog-policy.md) — deterministic recipe/media/dev/paused restart rules and the last-recipe guard.
 - [Ring modes](docs/ring-modes.md) — the plan-only recipe/media/dev/paused transition contract and its guards.
 - [Roadmap](docs/roadmap.md) — direction, not promises.

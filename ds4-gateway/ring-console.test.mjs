@@ -192,8 +192,9 @@ test('ring console keeps production, maintenance and unknown states separate and
   assert.equal(console.recipe.image_cap, 'off');
   assert.equal(console.rings[0].mode, 'recipe');
   assert.equal(console.rings[0].telemetry.cache_hit, 0.88);
-  assert.equal(console.rings[0].rates.decode_tps, 133.1);
-  assert.equal(console.rings[0].rates.decode_scope, 'live');
+  assert.equal(console.rings[0].rates.decode_tps, 34.7);
+  assert.equal(console.rings[0].rates.decode_scope, 'session average');
+  assert.equal(console.rings[0].rates.decode_live_tps, 133.1);
   assert.equal(console.rings[0].rates.prefill_tps, 4292.2);
   assert.equal(console.rings[0].rates.prefill_scope, 'session average');
   assert.equal(console.rings[0].rates.connected, true);
@@ -310,4 +311,21 @@ test('derives decode tokens when the gateway omits completion tokens', () => {
   assert.equal(telemetry.decode_evidence, 'derived');
   assert.equal(telemetry.prefill_share, 0.5);
   assert.equal(telemetry.decode_share, 0.5);
+});
+
+test('ring console exposes measured decode history without a comparison verdict', () => {
+  const gateway = {workers: [
+    {id: 'ring1', is_healthy: true, drained: false, load: 1, queued: 0, assigned_sessions: 1, context_length: 1048576, max_concurrent_requests: 8},
+    {id: 'ring2', is_healthy: true, drained: false, load: 2, queued: 0, assigned_sessions: 1, context_length: 1048576, max_concurrent_requests: 8},
+  ]};
+  const history = (mean, solo, soloSamples, samples) => ({decode: {window_ms: 21600000, mean_tps: mean, median_tps: mean, solo_tps: solo, solo_samples: soloSamples, samples, active_seconds: 900, trend: 'steady', status: 'ready'}});
+  const value = ringConsoleForDisplay({metadata, gateway, hardwareMachines: [], watchdog: null, now: 1000, speed: id => history(id === 'ring1' ? 100 : 140, id === 'ring1' ? 62 : 55, id === 'ring1' ? 12 : 9, 30)});
+  assert.equal(value.rings[0].rates.decode_history.solo_tps, 62);
+  assert.equal(value.rings[0].rates.decode_history.mean_tps, 100);
+  assert.equal(value.rings[1].rates.decode_history.mean_tps, 140);
+  assert.equal('decode_compare' in value, false, 'the dashboard no longer renders a cross-ring verdict');
+
+  const single = ringConsoleForDisplay({metadata, gateway, hardwareMachines: [], watchdog: null, now: 1000, speed: id => id === 'ring1' ? history(100, 60, 4, 12) : null});
+  assert.equal(single.rings[0].rates.decode_history.mean_tps, 100);
+  assert.equal(single.rings[1].rates.decode_history, null);
 });

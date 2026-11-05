@@ -340,15 +340,21 @@ function hardwareForDisplay(raw) {
     thermal_warning: warning,
     thermal_note: note,
     clock_mhz: number(current.clock_mhz),
+    clock_scope: text(current.clock_scope, 24),
     power_watts: number(current.power_watts),
+    power_scope: text(current.power_scope, 24),
     memory_used_bytes: integer(current.memory_used_bytes),
     memory_total_bytes: integer(current.memory_total_bytes),
+    memory_scope: text(current.memory_scope, 24),
     accelerator_activity_pct: number(current.accelerator_activity_pct),
+    accelerator_scope: text(current.accelerator_scope, 24),
     last_sample_at: timestamp(raw.last_sample_at) ?? number(current.time),
+    temperature_at: timestamp(raw.temperature_at),
+    thermal_throttling: typeof raw.temperature_current?.thermal_throttling === 'boolean' ? raw.temperature_current.thermal_throttling : null,
   };
 }
 
-function nodeForDisplay(node, hardware) {
+function nodeForDisplay(node, hardware, clockCeiling = null) {
   return {
     name: node.name,
     recipe_name: node.recipe_name,
@@ -356,6 +362,7 @@ function nodeForDisplay(node, hardware) {
     role: node.role,
     hardware: node.hardware,
     ...hardwareForDisplay(hardware),
+    ...(Number.isSafeInteger(clockCeiling) && clockCeiling > 0 ? {clock_ceiling_mhz: clockCeiling} : {}),
   };
 }
 
@@ -451,27 +458,43 @@ function telemetryFor(ring, worker, cache, workShare, gatewayReady, production) 
   };
 }
 
-function ratesFor(raw) {
-  if (!isObject(raw)) {
-    return {decode_tps: null, prefill_tps: null, decode_scope: 'unknown', prefill_scope: 'unknown', phase: null, connected: false, observed_at: null, error: 'No engine rate sample.'};
-  }
-  const liveDecode = number(raw.live_decode_tps);
-  const livePrefill = number(raw.live_prefill_tps);
-  const decode = liveDecode ?? number(raw.decode_tps);
-  const prefill = livePrefill ?? number(raw.prefill_tps);
+const TRENDS=new Set(['up','down','steady','insufficient']);
+function rateHistoryFor(raw){
+  if(!isObject(raw))return null;
+  const mean=number(raw.mean_tps),solo=number(raw.solo_tps);
+  if(mean===null&&solo===null)return null;
+  // Only measured values cross the display boundary. Counts explain how much
+  // evidence stands behind the number; they are never filled in as zero.
   return {
-    decode_tps: decode,
-    prefill_tps: prefill,
-    decode_scope: liveDecode !== null ? 'live' : decode !== null ? 'session average' : 'unknown',
-    prefill_scope: livePrefill !== null ? 'live' : prefill !== null ? 'session average' : 'unknown',
-    phase: text(raw.phase, 32),
-    connected: raw.connected === true,
-    observed_at: Number.isFinite(raw.at) ? new Date(raw.at).toISOString() : null,
-    error: text(raw.error, 120),
+    window_ms:integer(raw.window_ms),mean_tps:mean,median_tps:number(raw.median_tps),p90_tps:number(raw.p90_tps),
+    solo_tps:solo,solo_samples:integer(raw.solo_samples)??0,solo_active_seconds:number(raw.solo_active_seconds)??0,
+    samples:integer(raw.samples)??0,active_seconds:number(raw.active_seconds)??0,
+    recent_mean_tps:number(raw.recent_mean_tps),recent_solo_tps:number(raw.recent_solo_tps),
+    previous_mean_tps:number(raw.previous_mean_tps),change_pct:number(raw.change_pct),
+    trend:TRENDS.has(raw.trend)?raw.trend:'insufficient',partial_history:raw.partial_history===true,status:text(raw.status,16)??'unknown',
   };
 }
-
-export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watchdog, devices, now = Date.now()}) {
+// Engine session averages describe the whole engine process; live values are
+// one poll interval of throughput. Neither is a windowed decode measurement, so
+// both are kept beside the completed-request history instead of replacing it.
+function ratesFor(raw,history) {
+  const measured=isObject(raw)?{decode:number(raw.decode_tps),prefill:number(raw.prefill_tps),liveDecode:number(raw.live_decode_tps),livePrefill:number(raw.live_prefill_tps)}:{decode:null,prefill:null,liveDecode:null,livePrefill:null};
+  return {
+    decode_tps: measured.decode,
+    prefill_tps: measured.prefill,
+    decode_live_tps: measured.liveDecode,
+    prefill_live_tps: measured.livePrefill,
+    decode_scope: measured.decode!==null?'session average':'unknown',
+    prefill_scope: measured.prefill!==null?'session average':'unknown',
+    decode_history: rateHistoryFor(history?.decode),
+    prefill_history: rateHistoryFor(history?.prefill),
+    phase: isObject(raw)?text(raw.phase, 32):null,
+    connected: isObject(raw)&&raw.connected === true,
+    observed_at: isObject(raw)&&Number.isFinite(raw.at) ? new Date(raw.at).toISOString() : null,
+    error: isObject(raw)?text(raw.error, 120):'No engine rate sample.',
+  };
+}
+export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watchdog, devices, speed = null, clockCeiling = null, now = Date.now()}) {
   if (!metadata?.available) {
     return {available: false, read_only: true, generated_at: now, error: metadata?.error ?? 'Ring metadata is unavailable.'};
   }
@@ -553,7 +576,7 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
         'The engine setting is not exposed by the gateway; no live comparison is claimed.',
       ),
     ];
-    const nodes = ring.nodes.map(node => nodeForDisplay(node, hardware.get(node.hardware)));
+    const nodes = ring.nodes.map(node => nodeForDisplay(node, hardware.get(node.hardware), clockCeiling));
     const alerts = [];
     if (!worker.drained && !production) alerts.push({level: 'warn', text: `${ring.label} is not serving production traffic.`});
     if (worker.assigned_sessions !== null && worker.assigned_sessions > 0 && !production) alerts.push({level: 'warn', text: `${formatTokens(worker.assigned_sessions)} conversation-affinity assignments are recorded for ${ring.label} while it is not serving production.`});
@@ -583,7 +606,7 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
       health,
       production,
       telemetry,
-      rates: ratesFor(deviceRates.get(ring.id)),
+      rates: ratesFor(deviceRates.get(ring.id), typeof speed === 'function' ? speed(ring.id) : null),
       watchdog: {
         ...ringWatchdog,
         supported_modes: supportedModes,

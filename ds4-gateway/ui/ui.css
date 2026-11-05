@@ -36,7 +36,31 @@
 .machine-thermo[data-band=critical] .thermo-fill,.machine-thermo[data-band=critical] .thermo-bulb{fill:#ff7b72}
 .machine-thermo[data-band=unknown] .thermo-fill,.machine-thermo[data-band=unknown] .thermo-bulb{fill:#87909c}
 .hardware-fleet-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px}
+.token-ledger-section{margin-top:16px}
+.token-ledger{display:grid;grid-template-columns:minmax(170px,auto) minmax(0,1fr);gap:10px 16px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:11px 13px;background:var(--panel)}
+.token-empty{margin:0;color:var(--muted);font-size:11px}
+.token-headline{display:grid;gap:1px;min-width:0}
+.token-headline .label{font-size:9px;letter-spacing:.8px;color:var(--muted)}
+.token-headline strong{font-size:34px;line-height:1.05;font-weight:500;letter-spacing:-1.4px;color:var(--accent);font-variant-numeric:tabular-nums}
+.token-headline small{font-size:9px;color:var(--muted)}
+.token-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;min-width:0}
+.token-metric{display:grid;gap:1px;min-width:0}
+.token-metric span{font-size:8.5px;letter-spacing:.6px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.token-metric strong{font-size:19px;font-weight:500;letter-spacing:-.5px;font-variant-numeric:tabular-nums;color:var(--text)}
+.token-metric small{font-size:8.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.token-trend{grid-column:1/-1;display:grid;gap:2px;min-width:0}
+.token-chart{display:block;width:100%;height:44px}
+.token-chart-baseline{stroke:var(--line);stroke-width:.6}
+.token-bar-generated{fill:#9fd4b6}.token-bar-prompt{fill:#e0b36a}
+.token-legend{display:flex;align-items:center;gap:4px;font-size:8.5px;color:var(--muted)}
+.token-legend i{display:inline-block;width:7px;height:7px;border-radius:1px}
+.token-legend i.generated{background:#9fd4b6}.token-legend i.prompt{background:#e0b36a;margin-left:6px}
+@media(max-width:620px){.token-ledger{grid-template-columns:1fr}.token-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .machine{border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:10px 12px;min-width:0}
+.machine[data-ring]{--ring:#9ca69e;box-shadow:inset 3px 0 0 var(--ring);padding-left:13px}
+.machine[data-ring="0"]{--ring:#9fd4b6}.machine[data-ring="1"]{--ring:#e0b36a}.machine[data-ring="2"]{--ring:#8aa4bf}.machine[data-ring="3"]{--ring:#d6a1b8}.machine[data-ring="4"]{--ring:#b7a1d6}.machine[data-ring="5"]{--ring:#c9c27a}
+.machine-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.machine-ring{flex:0 0 auto;font-size:8px;letter-spacing:.4px;text-transform:uppercase;color:var(--ring);border:1px solid var(--line);border-radius:4px;padding:1px 4px;line-height:1.3}
 .machine .machine-name{display:block;font-size:10px;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
 .machine .machine-values{display:flex;align-items:baseline;gap:10px;margin:4px 0 2px;font-variant-numeric:tabular-nums}
 .machine .machine-values strong{font-size:23px;font-weight:500;color:var(--accent);letter-spacing:-1px}
@@ -47,6 +71,26 @@
 .machine.critical{border-color:#8a4740;background:#2b1e1c}.machine.critical .machine-values strong{color:var(--error)}
 .machine.unknown{opacity:.65}
 .machine-empty{font-size:12px;color:var(--muted);margin:0}
+.machine .machine-facts{display:flex;gap:4px 10px;flex-wrap:wrap;margin-top:5px;font-size:9px;color:var(--muted);letter-spacing:.3px}
+.machine .machine-facts b{color:var(--text);font-weight:500;font-variant-numeric:tabular-nums}
+.machine-clock-chart{display:block;height:18px;margin-top:5px}
+.machine-clock-chart .hardware-mini-chart{display:block;width:100%;height:18px}
+.machine-item .machine-cap-state{display:block;margin-top:5px;font-size:9px;color:var(--muted)}
+.machine-item .machine-cap-state[data-state=failed],.machine-item .machine-cap-state[data-state=unconfirmed]{color:var(--orange)}
+.clock-controls{margin:18px 0}
+.clock-ring-controls{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}
+.clock-ring-form{display:flex;align-items:center;gap:7px;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:var(--panel);min-width:0}
+.clock-ring-head{flex-basis:100%;display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.clock-ring-head strong{font-size:14px;font-weight:500}
+.clock-ring-head span{font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.6px}
+.clock-ring-form label{display:flex;align-items:center;gap:5px;font-size:10px;letter-spacing:.4px;color:var(--muted)}
+.clock-ring-form input{width:82px;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:3px 6px;font:inherit;font-size:11px;font-variant-numeric:tabular-nums}
+.clock-ring-form .button{padding:3px 9px;font-size:10px;min-height:0}
+.clock-ring-form input:disabled,.clock-ring-form .button:disabled{opacity:.45}
+.clock-ring-note{flex-basis:100%;font-size:10px;color:var(--muted)}
+.clock-ring-result{flex-basis:100%;min-height:1.1em;font-size:10px;color:var(--accent)}
+.clock-ring-result.error{color:var(--error)}
+.clock-controls-note{font-size:10px;color:var(--muted);margin:6px 0 0}
 
 .hardware-evidence-plots>div{margin:12px 0}.hardware-evidence-plots .hardware-mini-chart{display:block;width:100%;height:65px}.hardware-evidence-plots small{color:var(--muted)}
 
@@ -329,40 +373,12 @@ dialog#help-dialog p{font-size:12px;line-height:1.55;color:var(--muted,#9a9a9a);
 .ring-node span{font-size:9px;color:var(--muted);white-space:nowrap}
 .ring-node[data-state=connected]{border-color:#42624e}.ring-node[data-state=stale],.ring-node[data-state=warn]{border-color:#d6a01a;background:#26211a}.ring-node[data-state=warn] span{color:#f0c778}.ring-node[data-state=unknown]{opacity:.75}
 
-/* Homepage temperature evidence. Current values stay visible even when the
-   24-hour history request fails; the trend is a separate, labelled layer. */
-.rings-thermals{margin:24px 0 0}
-.rings-thermals .section-heading{margin:0 0 10px}
-.rings-thermals-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:14px}
-.ring-thermal-group{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:12px}
-.ring-thermal-group h3{font-size:13px;font-weight:600;margin:0 0 8px;color:var(--text)}
-.ring-thermal-cards{display:grid;gap:7px}
-.ring-thermal-node{display:grid;gap:6px;width:100%;text-align:left;border:1px solid var(--line);border-radius:8px;background:#151a17;color:inherit;font:inherit;padding:9px 10px;cursor:pointer}
-.ring-thermal-node:hover,.ring-thermal-node:focus-visible{border-color:var(--accent);outline:none}
-.ring-thermal-node.warn{border-color:#d6a01a;background:#26211a}
-.ring-thermal-node.stale{opacity:.72}
-.ring-thermal-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
-.ring-thermal-head strong{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ring-thermal-head span{font-size:9px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ring-thermal-values{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.ring-thermal-value{display:grid;grid-template-columns:auto auto;align-items:baseline;gap:0 6px;min-width:0}
-.ring-thermal-value>span{grid-column:1/-1;font-size:9px;letter-spacing:.5px;text-transform:uppercase;color:var(--muted)}
-.ring-thermal-value:first-child>span{color:#e0b36a}.ring-thermal-value:nth-child(2)>span{color:#8aa4bf}
-.ring-thermal-value strong{font-size:23px;line-height:1.05;font-weight:500;letter-spacing:-.8px;font-variant-numeric:tabular-nums;color:var(--text)}
-.ring-thermal-value strong em{font-style:normal;font-size:11px;color:var(--muted);letter-spacing:0;margin-left:2px}
-.ring-thermal-value small{font-size:9px;color:var(--muted);white-space:nowrap}
-.ring-thermal-trend{display:block;width:100%;height:56px;margin-top:1px;overflow:visible}
-.ring-thermal-grid{stroke:var(--line);stroke-width:.7}
-.ring-thermal-line{fill:none;stroke-width:1.7;vector-effect:non-scaling-stroke}
-.ring-thermal-line.gpu{stroke:#e0b36a}
-.ring-thermal-line.cpu{stroke:#8aa4bf}
-.ring-thermal-point.gpu{fill:#e0b36a}.ring-thermal-point.cpu{fill:#8aa4bf}
-.ring-thermal-critical{stroke:var(--error);stroke-width:1;stroke-dasharray:4 4;vector-effect:non-scaling-stroke;opacity:.7}
-.ring-thermal-axis{display:flex;justify-content:space-between;margin-top:-3px;font-size:8px;color:var(--muted)}
-.ring-thermal-foot{display:flex;justify-content:space-between;gap:8px;font-size:9px;color:var(--muted)}
-.ring-thermal-empty{display:block;padding:14px 0 10px;font-size:10px;color:var(--muted)}
-.rings-thermals-note{margin:8px 0 0;font-size:10px;color:var(--muted)}
-@media(max-width:620px){.rings-thermals-grid{grid-template-columns:1fr}.ring-thermal-values{gap:6px}}
+/* The Rings tab reuses the Servers summary cards instead of a second, denser
+   24-hour chart. History stays available through the machine dialog. */
+.rings-hardware{margin:24px 0 0}
+.rings-hardware .section-heading{margin:0 0 10px}
+.rings-hardware-note{margin:8px 0 0;font-size:10px;color:var(--muted)}
+@media(max-width:620px){.rings-hardware .hardware-fleet-grid{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}}
 .ring-alerts{list-style:none;display:grid;gap:4px;margin:11px 0 0;padding:0}
 .ring-alerts li{font-size:10.5px;line-height:1.5;color:var(--muted);border-left:3px solid var(--line);padding-left:8px}
 .ring-alerts li[data-level=warn]{color:#f0c778;border-left-color:#d6a01a}

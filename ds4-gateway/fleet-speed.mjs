@@ -22,6 +22,12 @@ const niceCeiling=value=>{
 // to its completion window: cumulative request time is not a wall-clock span.
 export function endpointFleetSamples(node,value,previous){
   if(!ID.test(node??'')||!value?.connected||!Number.isFinite(value.at))return [];
+  // A completion interval is solo only when the engine gauge was at 0–1
+  // requests at both scrapes that bracket it. Concurrent work that starts and
+  // finishes inside one scrape is not visible, so this is labeled evidence,
+  // never proof of a one-stream run.
+  const concurrency=Number.isSafeInteger(previous?.running)&&Number.isSafeInteger(value.running)
+    ?Math.max(previous.running,value.running):null;
   const rows=[];
   for(const phase of ['decode','prefill']){
     let measurement=['vllm','tensorfold'].includes(value.source)?value['completed_'+phase]:null;
@@ -35,7 +41,7 @@ export function endpointFleetSamples(node,value,previous){
       }
     }
     if(!measurement||!Number.isFinite(measurement.tokens)||measurement.tokens<0||!(measurement.seconds>0)||!Number.isFinite(measurement.seconds))continue;
-    const row={kind:'endpoint_phase',node,time:value.at,source:value.source,phase,basis,start,tokens:measurement.tokens,seconds:measurement.seconds};
+    const row={kind:'endpoint_phase',node,time:value.at,source:value.source,phase,basis,start,tokens:measurement.tokens,seconds:measurement.seconds,...(concurrency!==null?{concurrency}:{})};
     rows.push({...row,sample_id:createHash('sha256').update(JSON.stringify(row)).digest('hex')});
   }
   return rows;
@@ -85,9 +91,9 @@ export class FleetSpeed {
     if(this.seen.size>400000)this.seen.delete(this.seen.values().next().value);
     if(row.kind==='endpoint_phase'){
       const completed=['vllm','tensorfold'].includes(row.source)&&row.basis==='completed_request',sampled=row.source==='omlx'&&row.basis==='sampled_rate';
-      const rate=row.tokens/row.seconds;
+      const rate=row.tokens/row.seconds,concurrency=Number.isSafeInteger(row.concurrency)&&row.concurrency>=0&&row.concurrency<=512?row.concurrency:null;
       if(!(completed||sampled)||!['decode','prefill'].includes(row.phase)||!Number.isFinite(row.tokens)||row.tokens<0||seconds(row.seconds)===null||row.seconds<=0||!Number.isFinite(rate)||rate>100000||!Number.isFinite(row.start)||row.start<=0||row.start>row.time||(completed&&row.start!==row.time)||(sampled&&(row.time-row.start>30000||Math.abs(row.seconds-(row.time-row.start)/1000)>.001))){this.rejected++;return;}
-      this.intervals.push({node:row.node,kind:row.phase,start:row.start,end:row.time,seconds:row.seconds,tokens:row.tokens,rate,basis:row.basis,source:row.source});
+      this.intervals.push({node:row.node,kind:row.phase,start:row.start,end:row.time,seconds:row.seconds,tokens:row.tokens,rate,basis:row.basis,source:row.source,...(concurrency!==null?{concurrency}:{})});
       if(this.intervals.length>this.maxIntervals){this.intervals.splice(0,this.intervals.length-this.maxIntervals);this.evicted++;}
       return;
     }
@@ -125,21 +131,38 @@ export class FleetSpeed {
     this.add(row.node,'decode',row.time,{tokens,seconds:elapsed,at:row.time});
   }
   phase(kind,windowMs,now,workers){
-    const from=now-windowMs,allowed=new Set(workers),byWorker=new Map(),sources=new Set();let tokens=0,active=0,samples=0,completed=false,sampled=false;
+    const from=now-windowMs,allowed=new Set(workers),byWorker=new Map(),sources=new Set(),rates=[];
+    let tokens=0,active=0,samples=0,completed=false,sampled=false,soloTokens=0,soloActive=0,soloSamples=0;
     for(const row of this.intervals){
       if(row.kind!==kind||row.end<=from||(row.basis==='completed_request'?row.end>now:row.start>=now)||(allowed.size&&!allowed.has(row.node)))continue;
       sources.add(row.source??'engine_log');
+      // A bracket is the engine's own request gauge at both scrapes around the
+      // interval. Only 0–1 is evidence of one stream; anything else, or an
+      // engine that publishes no gauge, stays out of the solo aggregate.
+      const solo=Number.isSafeInteger(row.concurrency)&&row.concurrency<=1;
       if(row.basis==='completed_request'){
-        tokens+=row.tokens;active+=row.seconds;samples++;completed=true;byWorker.set(row.node,(byWorker.get(row.node)??0)+row.seconds);continue;
+        tokens+=row.tokens;active+=row.seconds;samples++;rates.push(row.rate);completed=true;
+        if(solo){soloTokens+=row.tokens;soloActive+=row.seconds;soloSamples++;}
+        byWorker.set(row.node,(byWorker.get(row.node)??0)+row.seconds);continue;
       }
       sampled ||= row.basis==='sampled_rate';
       const start=Math.max(row.start,from),end=Math.min(row.end,now),duration=(end-start)/1000;
       if(!(duration>0))continue;
-      const share=duration/row.seconds;tokens+=row.tokens*share;active+=duration;samples++;
+      const share=duration/row.seconds,contribution=row.tokens*share;
+      tokens+=contribution;active+=duration;samples++;rates.push(row.rate);
+      if(solo){soloTokens+=contribution;soloActive+=duration;soloSamples++;}
       byWorker.set(row.node,(byWorker.get(row.node)??0)+duration);
     }
     const workerCount=workers.length,lowerBound=workerCount?100*[...byWorker.values()].reduce((sum,value)=>sum+Math.min(value,windowMs/1000),0)/(workerCount*windowMs/1000):null;
-    return {mean_tps:active>0?tokens/active:null,tokens_observed:active>0&&!sampled?tokens:null,active_seconds:active,samples,observed_workers:byWorker.size,workers:[...byWorker.keys()].sort(),worker_count:workerCount,sources:[...sources].sort(),includes_sampled_rates:sampled,includes_completed_requests:completed,
+    // Interval percentiles describe the spread of measured decoding, not a
+    // confidence bound on the mean. They are unweighted: a fast short request
+    // and a slow long one count once each.
+    rates.sort((a,b)=>a-b);
+    const percentile=p=>rates.length?rates[Math.max(0,Math.ceil(rates.length*p)-1)]:null;
+    return {mean_tps:active>0?tokens/active:null,tokens_observed:active>0&&!sampled?tokens:null,active_seconds:active,samples,
+      median_tps:percentile(.5),p90_tps:percentile(.9),
+      solo_tps:soloActive>0?soloTokens/soloActive:null,solo_samples:soloSamples,solo_active_seconds:soloActive,
+      observed_workers:byWorker.size,workers:[...byWorker.keys()].sort(),worker_count:workerCount,sources:[...sources].sort(),includes_sampled_rates:sampled,includes_completed_requests:completed,
       activity_lower_bound_pct:completed||sampled||lowerBound===null?null:Math.min(100,lowerBound)};
   }
   energySummary(windowMs,now,workers){
@@ -236,7 +259,13 @@ export class FleetSpeedReader {
         oldest=oldest===null?Math.max(now-windowMs,row.start):Math.min(oldest,Math.max(now-windowMs,row.start));
       return [kind,{window_ms:windowMs,mean_tps:ready?total.mean_tps:null,samples:ready?total.samples:0,
         active_seconds:ready?total.active_seconds:0,history_span_ms:ready&&oldest!==null?now-oldest:0,
-        recent_mean_tps:ready?recent.mean_tps:null,previous_mean_tps:ready?previous.mean_tps:null,
+        median_tps:ready?total.median_tps:null,p90_tps:ready?total.p90_tps:null,
+        // Solo evidence is only meaningful when the engine published its
+        // request gauge; an engine without one stays null instead of borrowing
+        // the aggregate number.
+        solo_tps:ready?total.solo_tps:null,solo_samples:ready?total.solo_samples:0,solo_active_seconds:ready?total.solo_active_seconds:0,
+        recent_mean_tps:ready?recent.mean_tps:null,recent_solo_tps:ready?recent.solo_tps:null,recent_solo_samples:ready?recent.solo_samples:0,
+        previous_mean_tps:ready?previous.mean_tps:null,
         change_pct:change,trend:change===null?'insufficient':change>=5?'up':change<=-5?'down':'steady',
         status:this.status,partial_history:partial}];
     }));

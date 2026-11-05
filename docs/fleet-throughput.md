@@ -20,9 +20,16 @@ observed, duration-weighted mean, not combined fleet throughput or a benchmark.
   measured token totals. Prefill uses reported chunk speed; decode uses the
   reported active-request average. Their scopes differ from vLLM engine timings.
 
-Aggregate speed is total token/time contributions divided by contributing
-seconds. oMLX samples weight reported rates by observed sample duration. It is
-an operational summary of different workloads and measurement scopes, not a
+Speed is total token/time contributions divided by contributing seconds. For
+completed vLLM requests that is a **duration-weighted per-request rate**, not
+combined fleet throughput: the decode histogram sums each request's decode
+seconds, so five concurrent 30 t/s streams still average 30 t/s, not 150. A
+long request weighs more than a short one. `solo` is the subset whose completion
+interval was bracketed by at most one running request; it is the cleanest
+single-stream comparison and stays absent for old rows that have no request
+gauge. A one-poll `instant` rate is aggregate throughput and does include
+concurrency. oMLX samples weight reported rates by observed sample duration. It
+is an operational summary of different workloads and measurement scopes, not a
 comparison under identical conditions. Missing history contributes neither
 zero speed nor idle time. A measured zero-token prefill displays **0**, while
 missing measurements display **—**. Empty gauges have no colored zero-dot.
