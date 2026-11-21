@@ -395,8 +395,8 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const timeRouting=config.routing_time_enabled===true;
   // Bounded clocks for work the gateway owns. These are intentionally shorter
   // than the old 100-hour request timer: a stuck stream must release its slot.
-  const firstByteTimeoutMs=config.first_byte_timeout_ms??900000;
-  const streamIdleTimeoutMs=config.stream_idle_timeout_ms??1800000;
+  const firstByteTimeoutMs=config.first_byte_timeout_ms??300000;
+  const streamIdleTimeoutMs=config.stream_idle_timeout_ms??180000;
   const bodyReadTimeoutMs=config.body_read_timeout_ms??300000;
   const shutdownDrainMs=config.shutdown_drain_ms??300000;
   const maxInferenceBodyBytes=config.max_inference_body_bytes??32*1024*1024;
@@ -1706,6 +1706,22 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       if(jsonUsage)jsonUsage.accept(chunk);
       if(isSSE||up.statusCode>=400)faults?.accept(chunk);
       if(isSSE&&!responseEncoded)observer.accept(chunk);
+      // A failing engine must end the turn now, not at the idle timeout. The
+      // observer records the engine's own error envelope; without this the slot
+      // and the client connection are held until stream_idle_timeout (30 min by
+      // default) and, because headers are already sent, no error status is pos-
+      // sible. Emit a terminal event instead so the client fails fast and clean.
+      if(isSSE&&!responseEncoded&&observer.failed&&!settled){
+        try{
+          if(!res.writableEnded){
+            res.write('event: error\ndata: {"error":{"type":"engine_error","message":"The engine reported an error"}}\n\n');
+            res.write('data: [DONE]\n\n');
+            res.end();
+          }
+        }catch{}
+        finish('upstream_engine_error','ENGINE_ERROR_EVENT','engine_error');
+        up.destroy();
+      }
       // Never cut a turn the engine already finished: a loop seen after a
       // terminal reason is history, not an in-flight loop.
       if(isSSE&&!responseEncoded&&loopObserver.detected&&!settled&&!observer.done&&!observer.finish_reason)stopReasoningLoop(loopObserver.detected);
