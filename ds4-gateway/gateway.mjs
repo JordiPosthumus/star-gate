@@ -395,8 +395,8 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const timeRouting=config.routing_time_enabled===true;
   // Bounded clocks for work the gateway owns. These are intentionally shorter
   // than the old 100-hour request timer: a stuck stream must release its slot.
-  const firstByteTimeoutMs=config.first_byte_timeout_ms??600000;
-  const streamIdleTimeoutMs=config.stream_idle_timeout_ms??600000;
+  const firstByteTimeoutMs=config.first_byte_timeout_ms??900000;
+  const streamIdleTimeoutMs=config.stream_idle_timeout_ms??1800000;
 
   // An engine that reports an error and then goes quiet used to hold its slot
   // until the idle timer. Give the stream a short grace to end on its own, then
