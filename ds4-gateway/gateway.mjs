@@ -2103,8 +2103,13 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         pumpWaiting();
       }
     };
-    job.cleanup = () => { clearTimeout(job.engineFaultTimer);clearTimeout(job.routingInputTimer);job.routingInputPending=false;clearJobPreview(job);job.queueTimer?.cancel();job.queuedBody?.dispose();req.off('aborted', cancel); res.off('close', cancel); req.off('error', cancel); };
-    req.on('aborted', cancel); req.on('error', cancel); res.on('close', cancel);
+    // A broken client socket surfaces as an 'error' event on the response, and an
+    // unhandled one terminates the process — taking every other in-flight turn
+    // with it. Write-after-end and EPIPE are ordinary here: the client can hang
+    // up at any point. Absorb them and settle the turn through the cancel path.
+    const resFailed=e=>{if(!res.destroyed&&!res.writableEnded)res.destroy();cancel(e);};
+    job.cleanup = () => { clearTimeout(job.engineFaultTimer);clearTimeout(job.routingInputTimer);job.routingInputPending=false;clearJobPreview(job);job.queueTimer?.cancel();job.queuedBody?.dispose();req.off('aborted', cancel); res.off('close', cancel); req.off('error', cancel); res.off('error', resFailed); };
+    req.on('aborted', cancel); req.on('error', cancel); res.on('close', cancel); res.on('error', resFailed);
     job.queueTimer = deadlineTimer(() => {
       detach(job);
       const owner=job.node??job.fixedHome;
