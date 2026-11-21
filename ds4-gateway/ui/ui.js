@@ -207,17 +207,26 @@ function renderHardwareFleet(s, now) {
     const temps = h.temperature_current?.temperatures ?? [];
     const gpu = temps.find(t => t.sensor === 'nvidia_gpu') ?? temps.find(t => t.scope === 'gpu') ?? null;
     const hot = [...temps].filter(t => t.scope === 'board' || t.scope === 'cpu').sort((a, b) => b.celsius - a.celsius)[0] ?? gpu ?? temps[0] ?? null;
-    const temp = hot ? hot.celsius : null;
+    // The GPU die leads: thermal clock reduction keys off it and it is the part
+    // doing the work, so it is the reading that explains performance. The hottest
+    // board/CPU zone is the safety reading — usually warmer, and the only one with
+    // a kernel critical trip — so it stays visible as a fact, and the heat verdict
+    // is taken from whichever sensor is hotter.
+    const gpuTemp = Number.isFinite(gpu?.celsius) ? gpu.celsius : null;
+    const zoneTemp = hot && Number.isFinite(hot.celsius) ? hot.celsius : null;
+    const temp = gpuTemp ?? zoneTemp;
     const critical = hot && Number.isFinite(hot.critical_celsius) ? hot.critical_celsius : null;
+    const judgeTemp = Number.isFinite(gpuTemp) && Number.isFinite(zoneTemp) ? Math.max(gpuTemp, zoneTemp) : (gpuTemp ?? zoneTemp);
     const clock = Number.isFinite(cur.clock_mhz) ? cur.clock_mhz : null;
     const at = Math.max(h.temperature_at ?? 0, h.last_sample_at ?? 0) || null;
     const stale = !at || now - at > MACHINE_STALE_MS;
     // Apple machines are judged by macOS's own thermal verdict, not by a
     // numeric band; the verdict travels with the newest thermal sample.
     const macVerdict = h.adapter === 'macos-local' ? h.temperature_current?.thermal_state : undefined;
-    const heat = stale ? { key: 'unknown', label: 'stale', reason: `The newest sample is ${age(at, now)}; not used for a heat judgement.` } : machineHeat(temp, clock, ceiling, macVerdict, critical);
+    const heat = stale ? { key: 'unknown', label: 'stale', reason: `The newest sample is ${age(at, now)}; not used for a heat judgement.` } : machineHeat(judgeTemp, clock, ceiling, macVerdict, critical);
     const cap=(s.clock_caps?.machines??[]).find(row=>row.id===m.id)??null;
-    return { id: m.id, label: machineLabel(m.id), ring: ringByMachine.get(m.id) ?? null, temp, gpuTemp: gpu?.celsius ?? null, sensor: hot?.sensor ?? null, critical, clock, power: Number.isFinite(cur.power_watts) ? cur.power_watts : null, powerScope: cur.power_scope ?? null, activity: Number.isFinite(cur.accelerator_activity_pct) ? cur.accelerator_activity_pct : null, clockSeries: h.series, cap, capEnabled: s.clock_caps?.enabled === true && s.worker_management === true, heat, throttle: h.temperature_current?.thermal_throttling, at };
+    const sensorLabel = gpuTemp !== null ? 'GPU' : hot && hot.scope === 'board' ? 'ZONE' : null;
+    return { id: m.id, label: machineLabel(m.id), ring: ringByMachine.get(m.id) ?? null, temp, gpuTemp, zoneTemp, sensorLabel, sensor: hot?.sensor ?? null, critical, clock, power: Number.isFinite(cur.power_watts) ? cur.power_watts : null, powerScope: cur.power_scope ?? null, activity: Number.isFinite(cur.accelerator_activity_pct) ? cur.accelerator_activity_pct : null, clockSeries: h.series, cap, capEnabled: s.clock_caps?.enabled === true && s.worker_management === true, heat, throttle: h.temperature_current?.thermal_throttling, at };
   });
   cards.sort((a,b)=>(a.ring?.index??99)-(b.ring?.index??99)||(Number.isFinite(b.temp)?b.temp:-1)-(Number.isFinite(a.temp)?a.temp:-1));
   // Mini thermometer: tube fill rises from 30 °C to a full column at the
@@ -232,14 +241,14 @@ function renderHardwareFleet(s, now) {
     return { band, glyph: `<rect class="thermo-tube" x="3.5" y="1.5" width="5" height="33.5" rx="2.5"/><rect class="thermo-fill" x="4.75" y="${y}" width="2.5" height="${h}" rx="1.25"/><circle class="thermo-bulb" cx="6" cy="39" r="4"/>` };
   };
   const attention = cards.filter(c => c.heat.key === 'warn' || c.heat.key === 'critical');
-  const hottest = cards.find(c => Number.isFinite(c.temp));
+  const hottest = cards.reduce((best, c) => Number.isFinite(c.temp) && (!best || c.temp > best.temp) ? c : best, null);
   const level=cards.some(c => c.heat.key === 'critical') ? 'critical' : attention.length ? 'warn' : 'ok';
-  const statusText=`${cards.length} machine${cards.length === 1 ? '' : 's'} reporting · hottest ${hottest ? `${hottest.label} at ${fmtWhole(hottest.temp)} °C` : 'unknown'}${ceiling ? ` · declared ceiling ${fmtWhole(ceiling)} MHz` : ''} · ${attention.length ? `${attention.length} needing attention` : 'none within 5 °C of the critical trip'}.`;
+  const statusText=`${cards.length} machine${cards.length === 1 ? '' : 's'} reporting · hottest ${hottest ? `${hottest.label} at ${fmtWhole(hottest.temp)} °C${hottest.sensorLabel === 'GPU' ? ' GPU' : ' board zone'}` : 'unknown'}${ceiling ? ` · declared ceiling ${fmtWhole(ceiling)} MHz` : ''} · ${attention.length ? `${attention.length} needing attention` : 'none within 5 °C of the critical trip'}.`;
   const html = cards.map(c => {
     const t=thermo(c.temp,c.heat.key,c.critical);
     const facts=[
       Number.isFinite(c.power)?`<span title="Measured ${esc(c.powerScope??'power')} power. GPU-rail or module power is not wall power.">PWR <b>${fmt(c.power)} W</b></span>`:'',
-      Number.isFinite(c.gpuTemp)?`<span title="GPU temperature; the large reading is the hottest ACPI/CPU/board zone.">GPU <b>${fmtWhole(c.gpuTemp)}°</b></span>`:'',
+      Number.isFinite(c.zoneTemp)&&c.zoneTemp!==c.temp?`<span title="Hottest ACPI/CPU/board zone. It reports a kernel critical trip; the heat verdict uses whichever sensor is hotter.">ZONE <b>${fmtWhole(c.zoneTemp)}°</b></span>`:'',
       Number.isFinite(c.activity)?`<span title="Share of the sample window with GPU kernels executing.">ACT <b>${fmtWhole(c.activity)}%</b></span>`:'',
     ].filter(Boolean).join('');
     const clockRows=(c.clockSeries??[]).filter(row=>Number.isFinite(row.time)&&Number.isFinite(row.clock_mhz));
@@ -248,7 +257,7 @@ function renderHardwareFleet(s, now) {
       :c.cap&&['failed','unconfirmed'].includes(c.cap.state)?`${c.cap.state}${c.cap.last_error?` · ${String(c.cap.last_error).replaceAll('_',' ')}`:''}`
       :'no DSG cap record';
     const capNote=c.capEnabled&&c.cap?`<small class="machine-cap-state" data-state="${esc(c.cap.state)}" title="The ring-level control is in the GPU clock ceiling panel. Applied is Star Gate's echo-confirmed record, not a driver readback.">${esc(capState)}</small>`:'';
-    return `<div class="machine-item" role="listitem"><button type="button" class="machine ${esc(c.heat.key)}"${c.ring?` data-ring="${c.ring.index}"`:''} data-machine-history="${esc(c.id)}" data-machine-label="${esc(c.label)}" aria-label="Open temperature history for ${esc(c.label)}${c.ring?` (${esc(c.ring.label)})`:''}" title="${esc(`${c.label}${c.ring?` · ${c.ring.label}`:''}: ${c.heat.reason}${Number.isFinite(c.gpuTemp)&&c.sensor&&c.sensor!=='nvidia_gpu'?` GPU ${fmtWhole(c.gpuTemp)} °C.`:''}${Number.isFinite(c.power)?` ${fmt(c.power)} W ${c.powerScope??'power'}.`:''}${c.throttle===true?' · thermal throttling flagged':''} · Click for 1, 6 or 24-hour temperature history.`)}"><span class="machine-head"><span class="machine-name">${esc(c.label)}</span>${c.ring?`<span class="machine-ring" title="Member of ${esc(c.ring.label)}">${esc(c.ring.label)}</span>`:''}</span><div class="machine-values"><svg class="machine-thermo" viewBox="0 0 12 44" data-band="${t.band}" role="img" aria-label="temperature ${Number.isFinite(c.temp)?`${fmtWhole(c.temp)} degrees, ${t.band}`:'no verdict'}">${t.glyph}</svg><div class="machine-readings"><strong>${Number.isFinite(c.temp)?`${fmtWhole(c.temp)}<span>°C</span>`:'—'}</strong><span class="machine-clock">${Number.isFinite(c.clock)?`${fmtWhole(c.clock)}<span>MHz</span>`:'—'}</span></div></div><div class="machine-facts">${facts}</div>${clockTrend}${c.throttle===true?'<small class="machine-throttle">throttling flagged</small>':''}</button>${capNote}</div>`;
+    return `<div class="machine-item" role="listitem"><button type="button" class="machine ${esc(c.heat.key)}"${c.ring?` data-ring="${c.ring.index}"`:''} data-machine-history="${esc(c.id)}" data-machine-label="${esc(c.label)}" aria-label="Open temperature history for ${esc(c.label)}${c.ring?` (${esc(c.ring.label)})`:''}" title="${esc(`${c.label}${c.ring?` · ${c.ring.label}`:''}: ${c.heat.reason}${Number.isFinite(c.gpuTemp)?` GPU ${fmtWhole(c.gpuTemp)} °C.`:''}${Number.isFinite(c.zoneTemp)&&c.zoneTemp!==c.temp?` Hottest zone ${fmtWhole(c.zoneTemp)} °C.`:''}${Number.isFinite(c.power)?` ${fmt(c.power)} W ${c.powerScope??'power'}.`:''}${c.throttle===true?' · thermal throttling flagged':''} · Click for 1, 6 or 24-hour temperature history.`)}"><span class="machine-head"><span class="machine-name">${esc(c.label)}</span>${c.ring?`<span class="machine-ring" title="Member of ${esc(c.ring.label)}">${esc(c.ring.label)}</span>`:''}</span><div class="machine-values"><svg class="machine-thermo" viewBox="0 0 12 44" data-band="${t.band}" role="img" aria-label="temperature ${Number.isFinite(c.temp)?`${fmtWhole(c.temp)} degrees, ${t.band}`:'no verdict'}">${t.glyph}</svg><div class="machine-readings"><strong>${Number.isFinite(c.temp)?`${fmtWhole(c.temp)}<span>°C</span>${c.sensorLabel?`<em>${esc(c.sensorLabel)}</em>`:''}`:'—'}</strong><span class="machine-clock">${Number.isFinite(c.clock)?`${fmtWhole(c.clock)}<span>MHz</span>`:'—'}</span></div></div><div class="machine-facts">${facts}</div>${clockTrend}${c.throttle===true?'<small class="machine-throttle">throttling flagged</small>':''}</button>${capNote}</div>`;
   }).join('');
   for(const [container,status] of targets){
     container.closest('section')?.removeAttribute('hidden');
@@ -1067,10 +1076,10 @@ function device(d, w, now, stale, index = 1, scales={}, controls=false, presenta
       const history=kind==='decode'?d.rolling_rates?.decode:null,historyRate=Number.isFinite(history?.mean_tps)?history.mean_tps:null;
       const solo=Number.isFinite(history?.solo_tps)?history.solo_tps:null;
       const headline=historyRate!==null?historyRate:rate;
-      const label=historyRate!==null?`6h req mean · ${fmtWhole(history.samples)} requests`
+      const label=historyRate!==null?`6h phase mean · ${fmtWhole(history.samples)} req`
         :!live?'Historical · '+age(endpoint.at,now):hasLive&&kind!=='prefill'?'Instant':kind==='prefill'&&endpoint.source==='omlx'?'Average · incl. overhead':'Session average';
       const chunk=`${historyRate!==null?`<span class="metric-live-chunk">${solo!==null?`solo ${fmtWhole(solo)}`:'no solo evidence'}</span>`:''}${kind==='prefill'&&hasLive?`<span class="metric-live-chunk">${fmtWhole(liveRate)} live</span>`:historyRate!==null&&hasLive?`<span class="metric-live-chunk">${fmtWhole(liveRate)} instant</span>`:''}`;
-      const detail=historyRate!==null?`Completed-request decode over the rolling 6h: generation tokens divided by summed per-request decode seconds, a per-request speed. ${fmtWhole(history.samples)} completed requests, ${Math.round(history.active_seconds/60)} minutes of summed request decode time${solo!==null?`, solo ${fmt(solo)} t/s from ${history.solo_samples} intervals bracketed by at most one running request`:''}. Trend ${history.trend}.`:'';
+      const detail=historyRate!==null?`Completed-request decode over the rolling 6h: generation tokens divided by summed per-request decode seconds, a duration-weighted ratio of sums, not a mean of per-request speeds. ${fmtWhole(history.samples)} completed requests, ${Math.round(history.active_seconds/60)} minutes of summed request decode time${solo!==null?`, solo ${fmt(solo)} t/s from ${history.solo_samples} intervals bracketed by at most one running request`:''}. Trend ${history.trend}.`:'';
       return `<div class="metric-block ${live?'':'metric-stale'}"><span class="label">${title}</span><div class="rate ${kind}">${fmtWhole(headline)}<em>t/s</em></div><div class="metric-scope" title="${esc(detail)}"><span>${label}</span>${chunk}</div>${chart(endpoint.series,kind,now)}<div class="chart-caption">15m · 20s avg · ${kind==='prefill'?(endpoint.source==='omlx'?'chunk speed':'completed-request prefill speed'):'instant poll rate, includes concurrency'}</div></div>`;
     }
 
@@ -1362,17 +1371,37 @@ function ringSlotBands(ring,slotHistory,now){
   return `<div class="ring-slots">${head}<div class="slot-bands">${slots.map((slot,index)=>slotBandMarkup(slot,index,at,windowMs,fresh,ring.id)).join('')}</div><div class="slot-axis"><span>−15m</span><span>−10m</span><span>−5m</span><span>now</span></div>${direct?'<p class="slot-direct">Engine work exceeds gateway slots; direct clients are not in these bands.</p>':''}</div>`;
 }
 const historyWindow=ms=>Number.isFinite(ms)&&ms>0?`${Math.round(ms/3600000)}h`:'—';
-function ringRateMarkup(kind,label,rates){
+function ringRateMarkup(kind,label,rates,profile){
   const history=rates?.[`${kind}_history`],session=rates?.[`${kind}_tps`],live=rates?.[`${kind}_live_tps`];
   const headline=Number.isFinite(history?.mean_tps)?history.mean_tps:Number.isFinite(session)?session:live;
-  const basis=Number.isFinite(history?.mean_tps)?`${historyWindow(history.window_ms)} req mean`
+  const counts=Number.isFinite(history?.samples)&&history.samples>0?` · ${fmtWhole(history.samples)} req`:'';
+  const basis=Number.isFinite(history?.mean_tps)?`${historyWindow(history.window_ms)} phase mean${counts}`
     :Number.isFinite(session)?(rates.connected?'session avg':'session avg · stale')
     :'instant';
   const scope=Number.isFinite(history?.mean_tps)?`over the last ${historyWindow(history.window_ms)}`:`from ${Number.isFinite(session)?'the engine session average':'one poll interval'}`;
+  const cacheNote=kind==='prefill'&&Number.isFinite(profile?.cache_pct)
+    ?` Separately, the gateway's completed streaming requests reused ${Math.round(profile.cache_pct)}% of their prompt tokens from cache. The numerator counts only newly computed tokens, so higher reuse lowers this number at unchanged hardware speed.`
+    :'';
   const title=kind==='decode'
-    ?`Generation tokens divided by summed per-request decode seconds ${scope}. A per-request speed, not aggregate throughput; cache hits and idle gaps do not enter it.${history?.partial_history?' History is partial.':''}`
-    :`New prompt tokens divided by summed per-request prefill seconds ${scope}. Completed requests only.${history?.partial_history?' History is partial.':''}`;
+    ?`Generation tokens divided by summed per-request decode seconds ${scope}. A duration-weighted ratio of sums, not a mean of per-request speeds and not aggregate throughput; idle gaps do not enter it.${history?.partial_history?' History is partial.':''}`
+    :`Newly computed prompt tokens divided by summed per-request prefill seconds ${scope}. Completed requests only; cached prompt tokens are in neither the numerator nor a separate term.${cacheNote}${history?.partial_history?' History is partial.':''}`;
   return `<div class="ring-rate ${kind}" title="${esc(title)}"><span class="label">${label}</span><strong>${Number.isFinite(headline)?`${fmt(headline)} <span>t/s</span>`:'—'}</strong><small>${esc(basis)}</small></div>`;
+}
+// Completed-request prefill by prompt length. The rate is client-observed
+// (dispatch to first byte), deliberately not the engine's prefill timer.
+function ringPrefillMarkup(profile){
+  if(!profile||!profile.buckets?.length)return '';
+  const rows=profile.buckets.map(bucket=>`<tr><th scope="row">${esc(bucket.label)}</th><td>${fmtWhole(bucket.n)}</td><td>${Number.isFinite(bucket.computed_tps)?fmtWhole(bucket.computed_tps):'—'}</td><td>${Number.isFinite(bucket.cache_pct)?`${Math.round(bucket.cache_pct)}%`:'—'}</td><td>${Number.isFinite(bucket.median_ttft_ms)?`${fmt(bucket.median_ttft_ms/1000)} s`:'—'}</td></tr>`).join('');
+  return `<div class="ring-prefill"><p class="ring-prefill-title">Prefill by prompt length · ${historyWindow(profile.window_ms)}${profile.partial_history?' · partial':''}</p>
+<div class="table-wrap"><table class="catalogue-table ring-prefill-table"><thead><tr><th scope="col">Prompt</th><th scope="col">Req</th><th scope="col">New tok/s</th><th scope="col">Cache</th><th scope="col">TTFT p50</th></tr></thead><tbody>${rows}</tbody></table></div>
+<p class="ring-prefill-note">Newly computed tokens (prompt minus cached prefix) ÷ dispatch-to-first-byte, bucketed by prompt length. Includes engine queueing, cache lookup and transport, so it is a client-observed speed, not the engine's prefill timer. Cache covers the requests that reported a cached-token count. A row near 100% cache has almost no computed tokens, so its rate approaches zero by construction — that is reuse, not a slow engine.</p></div>`;
+}
+// Card-face strip: the same prompt-length evidence, visible without expanding
+// Ring details. Cache share is shown because it explains a low new-token rate.
+function ringPrefillStrip(profile){
+  if(!profile?.buckets?.length)return '';
+  const cells=profile.buckets.map(bucket=>`<span class="ring-prefill-cell"><b>${esc(bucket.label)}</b>${Number.isFinite(bucket.computed_tps)?fmtWhole(bucket.computed_tps):'—'}<small>${Number.isFinite(bucket.cache_pct)?`${Math.round(bucket.cache_pct)}% cache`:'cache unknown'}</small></span>`).join('');
+  return `<div class="ring-prefill-strip" title="Newly computed prompt tokens ÷ dispatch-to-first-byte, by prompt length. Cache is the share of prompt tokens reused; a bucket near 100% has almost no computed tokens, so its rate approaches zero by construction."><span class="ring-prefill-head">PREFILL BY PROMPT LENGTH · NEW TOK/S · CACHE${profile.partial_history?' · PARTIAL':''}</span><div class="ring-prefill-cells">${cells}</div></div>`;
 }
 function ringCardMarkup(ring,slotHistory,now){
   const worker=ring.worker??{},health=ring.health??{},watchdog=ring.watchdog??{},telemetry=ring.telemetry??{},rates=ring.rates??{};
@@ -1411,12 +1440,14 @@ function ringCardMarkup(ring,slotHistory,now){
   const routingButton=canRoute?`<button type="button" class="button ring-routing-action" data-action="${routingAction}" data-id="${esc(ring.id)}" title="${esc(routingTitle)}${routingBlocked?' Controls are unavailable until live worker state returns.':''}"${routingBlocked?' disabled':''}>${esc(routingLabel)}</button>`:'';
   return `<article class="ring-card" data-state="${esc(state)}" data-mode="${esc(mode)}">
 <div class="ring-card-head"><div><p class="ring-eyebrow">${esc(ring.shape??'unknown shape')} · ${fmtWhole(ring.nodes?.length??0)} nodes</p><h3>${esc(ring.label??ring.id)}</h3><p class="ring-head">head ${esc(ring.head??'unknown')}</p></div><div class="ring-badges"><span class="ring-state" data-state="${esc(state)}">${esc(ringStateLabel(state))}</span>${thermalCount?`<span class="ring-thermal" title="ACPI/CPU thermal warning; the gateway health badge is separate.">${fmtWhole(thermalCount)} hot</span>`:''}</div></div>
-<div class="ring-rates">${ringRateMarkup('decode','DECODE',rates)}${ringRateMarkup('prefill','PREFILL',rates)}</div>
+<div class="ring-rates">${ringRateMarkup('decode','DECODE',rates,ring.prefill_profile)}${ringRateMarkup('prefill','PREFILL',rates,ring.prefill_profile)}</div>
+${ringPrefillStrip(ring.prefill_profile)}
 ${ringSlotBands(ring,slotHistory,now)}
 <p class="ring-verdict">${esc(verdict)}</p>
 <div class="ring-inline"><span>${active} active</span><span>${queued} queued</span><span>${cacheText} cache</span><span>${sessions} sessions</span>${ring.worker?.drained===true?'<span class="ring-drained">drained</span>':''}</div>
 <div class="ring-actions">${routingButton}<button type="button" class="button ring-media-action" data-ring-media="${esc(ring.id)}" data-ring-media-label="${esc(ring.label??ring.id)}">Use for media</button></div>
 <details class="ring-details"><summary>Ring details</summary>
+${ringPrefillMarkup(ring.prefill_profile)}
 <dl class="ring-facts"><dt>Work · 1h</dt><dd>${esc(workShare)} · ${esc(workText)}</dd><dt>KV gate</dt><dd>${esc(kvText)}</dd><dt>Long chat</dt><dd>${esc(longText)}</dd><dt>Watchdog</dt><dd>${esc(watchdogLabel)} · ${esc(watchdog.mode_aware?'mode-aware':'recipe-only')}</dd><dt>Engine sample</dt><dd>${esc(rates.connected?'connected':'not connected')}${rates.error?` · ${esc(rates.error)}`:''}</dd></dl>
 <p class="ring-recipe-line">${esc(recipeBits.join(' · ')||'recipe identity unavailable')}</p>
 <p class="ring-recipe-line">Media mode: ${esc(mediaNote)}</p>
@@ -1859,7 +1890,7 @@ function wireWorkerControls() {
     void workerAction('relocate',{request_id:offer.request_id,source:offer.source,destination:offer.destination,evidence_id:offer.evidence_id});
   });
 }
-const workspaceNames=['rings','media','activity','analytics','fleet','settings'];
+const workspaceNames=['rings','media','video','activity','analytics','fleet','settings'];
 let currentWorkspace='rings';
 function activateWorkspaceTab(requested,{focus=false,updateHash=false}={}) {
   const name=workspaceNames.includes(requested)?requested:'rings';
@@ -1873,6 +1904,7 @@ function activateWorkspaceTab(requested,{focus=false,updateHash=false}={}) {
     const url=new URL(globalThis.location.href);url.hash=name==='fleet'?'':name;globalThis.history.replaceState(null,'',url);
   }
   if(focus)document.querySelector(`[data-workspace-tab="${name}"]`)?.focus({preventScroll:true});
+  document.dispatchEvent(new CustomEvent('workspace:activated',{detail:name}));
   return name;
 }
 function setupWorkspaceTabs(){

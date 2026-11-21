@@ -63,7 +63,7 @@
 .machine-ring{flex:0 0 auto;font-size:8px;letter-spacing:.4px;text-transform:uppercase;color:var(--ring);border:1px solid var(--line);border-radius:4px;padding:1px 4px;line-height:1.3}
 .machine .machine-name{display:block;font-size:10px;letter-spacing:.8px;text-transform:uppercase;color:var(--muted)}
 .machine .machine-values{display:flex;align-items:baseline;gap:10px;margin:4px 0 2px;font-variant-numeric:tabular-nums}
-.machine .machine-values strong{font-size:23px;font-weight:500;color:var(--accent);letter-spacing:-1px}
+.machine .machine-values strong{font-size:23px;font-weight:500;color:var(--accent);letter-spacing:-1px}.machine .machine-values strong em{font-style:normal;font-size:9px;letter-spacing:.5px;color:var(--muted);margin-left:3px}
 .machine .machine-clock{font-size:14px;color:var(--muted)}
 .machine .machine-values span span{font-size:10px;margin-left:2px;letter-spacing:0}
 .machine small{font-size:10px;color:var(--muted)}
@@ -384,8 +384,18 @@ dialog#help-dialog p{font-size:12px;line-height:1.55;color:var(--muted,#9a9a9a);
 .ring-alerts li[data-level=warn]{color:#f0c778;border-left-color:#d6a01a}
 .ring-transplant{font-size:10.5px;color:#f0c778;margin:10px 0 0}
 .ring-details{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.ring-prefill-strip{margin:10px 0 0;border-top:1px solid var(--line);padding-top:8px}
+.ring-prefill-head{font-size:9px;letter-spacing:.08em;color:var(--muted)}
+.ring-prefill-cells{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:5px 12px;margin-top:5px}
+.ring-prefill-cell{display:flex;flex-direction:column;gap:1px;font-size:13px;line-height:1.15}
+.ring-prefill-cell b{font-size:9px;font-weight:500;letter-spacing:.04em;color:var(--muted)}
+.ring-prefill-cell small{font-size:9px;color:var(--muted)}
 .ring-details>summary{font-size:10.5px;color:var(--muted);cursor:pointer}
 .ring-recipe-line{font-size:10.5px;line-height:1.5;color:var(--muted);margin:8px 0;overflow-wrap:anywhere}
+.ring-prefill{margin:10px 0 4px}
+.ring-prefill-title{font-size:10.5px;color:var(--muted);margin:0 0 5px}
+.ring-prefill-table th,.ring-prefill-table td{font-size:10px;white-space:nowrap}
+.ring-prefill-note{font-size:9.5px;line-height:1.5;color:var(--muted);margin:5px 0 8px;overflow-wrap:anywhere}
 .ring-alignment{margin-top:6px}
 .ring-alignment th,.ring-alignment td{white-space:normal;vertical-align:top}
 .ring-alignment th{width:22%;font-size:9px}
