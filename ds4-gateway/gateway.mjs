@@ -395,8 +395,15 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const timeRouting=config.routing_time_enabled===true;
   // Bounded clocks for work the gateway owns. These are intentionally shorter
   // than the old 100-hour request timer: a stuck stream must release its slot.
-  const firstByteTimeoutMs=config.first_byte_timeout_ms??900000;
-  const streamIdleTimeoutMs=config.stream_idle_timeout_ms??1800000;
+  const firstByteTimeoutMs=config.first_byte_timeout_ms??600000;
+  const streamIdleTimeoutMs=config.stream_idle_timeout_ms??600000;
+
+  // An engine that reports an error and then goes quiet used to hold its slot
+  // until the idle timer. Give the stream a short grace to end on its own, then
+  // take the existing stall path. Nothing here writes to the client: this runs
+  // in the upstream 'data' listener, which is registered before the pipe's own
+  // write and would otherwise raise write-after-end inside an unhandled 'error'.
+  const engineFaultGraceMs=config.engine_fault_grace_ms??30000;
   const bodyReadTimeoutMs=config.body_read_timeout_ms??300000;
   const shutdownDrainMs=config.shutdown_drain_ms??300000;
   const maxInferenceBodyBytes=config.max_inference_body_bytes??32*1024*1024;
@@ -1570,7 +1577,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
           if(++node.inferenceFailures>=QUARANTINE_FAILURE_THRESHOLD)quarantine(node,'repeated_inference_failures',job.id);
         }
       } else if(outcome==='complete'){node.inferenceFailures=0;node.transportFailures=0;node.lastFailureClass='complete';}
-      clearTimeout(job.deadline);clearTimeout(job.firstByteTimer);clearTimeout(job.streamIdleTimer);
+      clearTimeout(job.deadline);clearTimeout(job.firstByteTimer);clearTimeout(job.streamIdleTimer);clearTimeout(job.engineFaultTimer);
       requestBody.off('data', observeBody);requestBody.off('end',bodyEnded);req.off('aborted',bodyAborted);requestBody.off('error',bodyAborted);job.thinking.dispose();
       captureChunks=[];finishCapture(null);
       node.lastThinking = job.thinking.result; node.lastFinishedAt = new Date().toISOString();
@@ -1706,6 +1713,14 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       if(jsonUsage)jsonUsage.accept(chunk);
       if(isSSE||up.statusCode>=400)faults?.accept(chunk);
       if(isSSE&&!responseEncoded)observer.accept(chunk);
+      if(isSSE&&!responseEncoded&&!settled){
+        if(observer.failed&&!job.engineFaultTimer){
+          job.engineFaultTimer=setTimeout(()=>stall('engine_error_without_terminal'),engineFaultGraceMs);job.engineFaultTimer.unref?.();
+        }else if(job.engineFaultTimer&&(observer.done||observer.finish_reason)){
+          // A terminal event did arrive after all: nothing to fail fast about.
+          clearTimeout(job.engineFaultTimer);job.engineFaultTimer=null;
+        }
+      }
       // Never cut a turn the engine already finished: a loop seen after a
       // terminal reason is history, not an in-flight loop.
       if(isSSE&&!responseEncoded&&loopObserver.detected&&!settled&&!observer.done&&!observer.finish_reason)stopReasoningLoop(loopObserver.detected);
@@ -2088,7 +2103,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         pumpWaiting();
       }
     };
-    job.cleanup = () => { clearTimeout(job.routingInputTimer);job.routingInputPending=false;clearJobPreview(job);job.queueTimer?.cancel();job.queuedBody?.dispose();req.off('aborted', cancel); res.off('close', cancel); req.off('error', cancel); };
+    job.cleanup = () => { clearTimeout(job.engineFaultTimer);clearTimeout(job.routingInputTimer);job.routingInputPending=false;clearJobPreview(job);job.queueTimer?.cancel();job.queuedBody?.dispose();req.off('aborted', cancel); res.off('close', cancel); req.off('error', cancel); };
     req.on('aborted', cancel); req.on('error', cancel); res.on('close', cancel);
     job.queueTimer = deadlineTimer(() => {
       detach(job);
