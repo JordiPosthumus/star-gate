@@ -101,7 +101,10 @@ export class ClockControl {
         saved.push(value);
       }catch{/* An unreadable receipt is not evidence; keep going. */}
     }
-    saved.sort((a,b)=>(b.finished_at??0)-(a.finished_at??0));
+    // finished_at is an ISO string, so subtracting it yields NaN and leaves the
+    // array in readdir order — the restore then takes an arbitrary historical
+    // receipt per machine, reporting a cap that a newer receipt superseded.
+    saved.sort((a,b)=>(Date.parse(b.finished_at??'')||0)-(Date.parse(a.finished_at??'')||0));
     this.receipts=saved.slice(0,this.historyLimit);
     // The driver state survives a DSG restart but not a reboot or reload.
     // Restore one echo-confirmed record per machine; a failed attempt does not
