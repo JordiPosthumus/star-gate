@@ -1875,7 +1875,11 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       return upstream;
     };
     job.deadline = setTimeout(() => { job.upstream?.destroy(Object.assign(new Error('request deadline'), { code: 'REQUEST_DEADLINE' })); }, config.request_timeout_ms ?? 14400000);
-    job.firstByteTimer=setTimeout(()=>stall('first_body_byte_timeout'),firstByteTimeoutMs);job.firstByteTimer.unref?.();
+    // Only a streaming request has a meaningful first byte. A non-streaming
+    // response arrives in one piece, so this clock would be a completion
+    // deadline in disguise and would drop healthy long generations that simply
+    // took longer than the allowance; those are bounded by request_timeout_ms.
+    job.firstByteTimer=setTimeout(()=>{if(job.requestStream!==true)return;stall('first_body_byte_timeout');},firstByteTimeoutMs);job.firstByteTimer.unref?.();
     log('request_dispatched', { request_id: job.id, node: node.id, session: job.key?.slice(0, 12), affinity: job.affinity, queue_ms: job.dispatched - job.created });
     node.lastGateActivityAt = Date.now();
     dataset.record('dispatch',{request_id:job.id,node:node.id,queue_ms:job.dispatchedMono-job.createdMono});

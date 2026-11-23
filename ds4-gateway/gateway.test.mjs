@@ -1997,11 +1997,20 @@ test('SSE forwarded with usage and DONE; body read is bounded while generation i
   assert.match(result.body, /reasoning_content/); assert.match(result.body, /8192/); assert.match(result.body, /\[DONE\]/);
   assert.equal(r.gateway.server.requestTimeout, 300000); assert.equal(r.gateway.server.timeout, 0);
 });
-test('a silent upstream fails with a typed stall instead of holding a slot for hours', async t => {
+test('a silent streaming upstream fails with a typed stall instead of holding a slot for hours', async t => {
   const r = await rig(t, 1, { first_byte_timeout_ms: 40 });
-  const result = await r.request('{"delay":500}');
+  const result = await r.request('{"stream":true,"first_delay":500}');
   assert.equal(result.status, 504);
   assert.equal(JSON.parse(result.body).error.code, 'upstream_stalled');
+  await until(() => r.gateway.stats().active === 0);
+});
+test('the first-byte clock does not cut off a non-streaming request, whose body is the whole answer', async t => {
+  // A non-streaming response arrives in one piece, so "first byte" would mean
+  // "finished". Holding that answer to the streaming allowance dropped healthy
+  // long generations; request_timeout_ms bounds it instead.
+  const r = await rig(t, 1, { first_byte_timeout_ms: 40 });
+  const result = await r.request('{"delay":200}');
+  assert.equal(result.status, 200, 'a non-streaming response arriving after the first-byte limit is not a stall');
   await until(() => r.gateway.stats().active === 0);
 });
 test('health verifies model identity/context, routes and authentication fail closed', async t => {
