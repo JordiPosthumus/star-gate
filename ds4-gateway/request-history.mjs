@@ -125,4 +125,18 @@ export class RequestHistoryReader {
   cacheSnapshot(now=Date.now()) {
     return this.cacheContinuity.snapshot(now,{enabled:this.enabled,status:this.status,partialHistory:this.partialHistory});
   }
+  // Concurrency-normalised decode speed for one worker: the comparable number
+  // across rings and builds, because it is measured per request and bucketed by
+  // how busy the worker was at the time.
+  normalizedDecode(node,now=Date.now()) {
+    if(!this.enabled)return null;
+    const profile=this.throughput.normalizedDecode(node,now);
+    return profile?{...profile,partial_history:this.partialHistory===true||this.status!=='ready'}:null;
+  }
+  // Display-only rollup; the underlying rows stay on disk untouched.
+  prefillProfile(node,now=Date.now()) {
+    if(!this.enabled)return null;
+    const profile=this.throughput.prefillByLength(node,now);
+    return profile?{...profile,partial_history:this.partialHistory===true||this.status!=='ready'}:null;
+  }
 }

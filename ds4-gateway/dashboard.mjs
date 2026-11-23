@@ -102,6 +102,7 @@ assets.set('/activity.js',['activity.js','text/javascript']);
 assets.set('/fleet-catalogue.js',['fleet-catalogue.js','text/javascript']);
 assets.set('/logo.svg',['logo.svg','image/svg+xml']);
 assets.set('/media.js',['media.js','text/javascript']);
+assets.set('/video.js',['video.js','text/javascript']);
 assets.set('/current-jobs.js',['current-jobs.js','text/javascript']);
 assets.set('/routing-observation.js',['routing-observation.js','text/javascript']);
 for(const [route,file,mime] of [
@@ -149,6 +150,37 @@ export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 
       res.writeHead(403, headers); return res.end(dsgReport('Local same-origin dashboard only'));
     }
     const reply = (status, value) => { if (!res.destroyed && !res.headersSent) { res.writeHead(status,{...headers,'content-type':'application/json'}); res.end(JSON.stringify(status>=400&&typeof value.error==='string'?{...value,error:dsgReport(value.error)}:value)); } };
+    // The video studio is a separate local process that owns the ring switch.
+    // Proxy it under the dashboard origin so the CSP, loopback host check and
+    // same-origin rules are unchanged; never let a slow studio stall this server.
+    if (req.url === '/api/studio' || req.url?.startsWith('/api/studio/')) {
+      const suffix = req.url.slice('/api/studio'.length);
+      const target = suffix.startsWith('/clips/') ? suffix : `/api${suffix}`;
+      const studioPort = Number(process.env.STUDIO_PORT ?? 30020);
+      const forwarded = {...req.headers, host: `127.0.0.1:${studioPort}`};
+      delete forwarded.origin;
+      delete forwarded.referer;
+      const upstream = http.request({
+        host: '127.0.0.1',
+        port: studioPort,
+        path: target,
+        method: req.method,
+        timeout: 10000,
+        headers: forwarded,
+      }, up => {
+        const type = up.headers['content-type'] ?? 'application/octet-stream';
+        const ranged = {};
+        for (const key of ['content-length', 'content-range', 'accept-ranges']) {
+          if (up.headers[key]) ranged[key] = up.headers[key];
+        }
+        res.writeHead(up.statusCode ?? 502, {...headers, 'content-type': type, ...ranged});
+        up.pipe(res);
+      });
+      upstream.on('timeout', () => upstream.destroy(new Error('studio timeout')));
+      upstream.on('error', () => reply(503, {error: 'The video studio is not running. Start it with: npm run studio'}));
+      req.pipe(upstream);
+      return;
+    }
     if(req.url==='/api/memory'){
       if(req.method!=='GET')return reply(405,{error:'Memory is read-only.'});
       if(!memory)return reply(503,{error:'Native Hermes profile is not configured.'});
@@ -612,7 +644,7 @@ export async function runDashboard(configPath, port) {
     const hardwareMachines=physicalMachines.map(id=>({id,hardware:hardware.snapshot(id)}));
     const ringWatchdog=ringMetadata.available?readWatchdogState({metadata:ringMetadata,runtimeDir:path.dirname(config.state_file),now}):null;
     const ringDevices=[...devices.values()].map(d=>({id:d.id,endpoint_metrics:endpointTelemetry.snapshot(d.id)}));
-    const ringConsole=ringConsoleForDisplay({metadata:ringMetadata,gateway,hardwareMachines,devices:ringDevices,watchdog:ringWatchdog,now,speed:id=>fleetSpeed.workerRates(id,now),clockCeiling:hardware.config.clock_ceiling_mhz});
+    const ringConsole=ringConsoleForDisplay({metadata:ringMetadata,gateway,hardwareMachines,devices:ringDevices,watchdog:ringWatchdog,now,speed:id=>fleetSpeed.workerRates(id,now),prefill:id=>requestHistory.prefillProfile(id,now),clockCeiling:hardware.config.clock_ceiling_mhz});
     return cachedSnapshot=({server_records:serverRecords.snapshot(gateway?.workers?.map(w=>w.id)??[]),service:'dwarf-star-gate-dashboard', version: 1, time: now, started, read_only: !managementEnabled, worker_management:managementEnabled, gateway, gateway_at: gatewayAt, gateway_error: gatewayError, telemetry_error: writeError,monitoring_history:monitoringHistory.snapshot(),temperature_history:temperatureHistory.meta(),slot_history:slotHistory.snapshot(now),
     ring_console:ringConsole,
     clock_caps:clockControl?.snapshot()??null,
@@ -626,6 +658,7 @@ export async function runDashboard(configPath, port) {
     // so the toggle can reveal them in place.
     archived_workers:gateway?.archived??[],
     hardware_clock_ceiling_mhz:(()=>{const ceiling=hardware.config.clock_ceiling_mhz;return Number.isFinite(ceiling)?ceiling:null;})(),
+    normalized_speed:(()=>{try{const ids=(gateway?.workers??[]).map(w=>w.id);return ids.map(id=>({id,...(requestHistory.normalizedDecode(id,now)??{samples:0,buckets:[]})}));}catch{return [];}})(),
     hardware_machines:hardwareMachines,
     devices: [...devices.values()].map(d => ({...d.snapshot(),rolling_rates:fleetSpeed.workerRates(d.id),activity:activity.get(d.id),activity_markers:activity.getMarkers(d.id),hardware:hardware.snapshot(d.id),endpoint_metrics:(()=>{const value=endpointTelemetry.snapshot(d.id);if(!value)return null;const {request_rows,...display}=value;return display;})()})), events, attribution:attribution.snapshot(), notes: 'Engine-log rates are measurements from configured log collectors; OpenAI endpoint rates have separately labeled scopes. Cache counts cover observed prompt starts, not lifetime requests. Raw prompts and responses are excluded.' });
   };

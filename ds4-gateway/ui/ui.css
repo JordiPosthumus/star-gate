@@ -496,3 +496,8 @@ button.machine:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .slot-axis{display:flex;justify-content:space-between;margin:3px 0 0 18px;font-size:9px;color:var(--muted)}
 .slot-empty{margin:7px 0 0;font-size:10px;color:var(--muted)}
 .slot-direct{margin:5px 0 0;font-size:9px;color:var(--orange)}
+/* Comparable decode speed: per-request rate bucketed by concurrency at start. */
+.ring-normalised{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;margin:6px 0 0;font-size:10px;letter-spacing:.4px;color:var(--muted)}
+.ring-normalised span{color:var(--text);font-variant-numeric:tabular-nums}
+.ring-normalised small{color:var(--muted);font-size:9px;letter-spacing:.3px}
+.ring-normalised-sep{color:var(--line)}

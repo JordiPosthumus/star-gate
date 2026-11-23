@@ -1403,7 +1403,17 @@ function ringPrefillStrip(profile){
   const cells=profile.buckets.map(bucket=>`<span class="ring-prefill-cell"><b>${esc(bucket.label)}</b>${Number.isFinite(bucket.computed_tps)?fmtWhole(bucket.computed_tps):'—'}<small>${Number.isFinite(bucket.cache_pct)?`${Math.round(bucket.cache_pct)}% cache`:'cache unknown'}</small></span>`).join('');
   return `<div class="ring-prefill-strip" title="Newly computed prompt tokens ÷ dispatch-to-first-byte, by prompt length. Cache is the share of prompt tokens reused; a bucket near 100% has almost no computed tokens, so its rate approaches zero by construction."><span class="ring-prefill-head">PREFILL BY PROMPT LENGTH · NEW TOK/S · CACHE${profile.partial_history?' · PARTIAL':''}</span><div class="ring-prefill-cells">${cells}</div></div>`;
 }
-function ringCardMarkup(ring,slotHistory,now){
+// Comparable speed across rings and builds: a per-request decode rate bucketed
+// by how many requests were in flight at that request's start. The engine's own
+// counter reports one figure for the whole interval and falls as work piles up,
+// so it cannot compare an idle ring with a busy one. This can.
+function ringNormalisedMarkup(normalised){
+  const buckets=normalised?.buckets??[];
+  if(!buckets.length){return '';}
+  const parts=buckets.map(b=>`<span title="Median of ${fmtWhole(b.n)} finished requests that ran with ${esc(b.label)}.">${fmtWhole(Math.round(b.median_tps))} t/s <small>${esc(b.label)}</small></span>`).join('<span class="ring-normalised-sep">·</span>');
+  return `<p class="ring-normalised" title="Measured from real traffic: completion tokens divided by each request's own decode interval, grouped by concurrency at its start. Comparable between rings and builds; engine counters are not.">NORMALISED ${parts}</p>`;
+}
+function ringCardMarkup(ring,slotHistory,now,normalised){
   const worker=ring.worker??{},health=ring.health??{},watchdog=ring.watchdog??{},telemetry=ring.telemetry??{},rates=ring.rates??{};
   const state=health.state??'unknown',mode=ring.mode??'recipe';
   const thermalCount=(ring.nodes??[]).filter(node=>node.thermal_warning).length;
@@ -1441,6 +1451,7 @@ function ringCardMarkup(ring,slotHistory,now){
   return `<article class="ring-card" data-state="${esc(state)}" data-mode="${esc(mode)}">
 <div class="ring-card-head"><div><p class="ring-eyebrow">${esc(ring.shape??'unknown shape')} · ${fmtWhole(ring.nodes?.length??0)} nodes</p><h3>${esc(ring.label??ring.id)}</h3><p class="ring-head">head ${esc(ring.head??'unknown')}</p></div><div class="ring-badges"><span class="ring-state" data-state="${esc(state)}">${esc(ringStateLabel(state))}</span>${thermalCount?`<span class="ring-thermal" title="ACPI/CPU thermal warning; the gateway health badge is separate.">${fmtWhole(thermalCount)} hot</span>`:''}</div></div>
 <div class="ring-rates">${ringRateMarkup('decode','DECODE',rates,ring.prefill_profile)}${ringRateMarkup('prefill','PREFILL',rates,ring.prefill_profile)}</div>
+${ringNormalisedMarkup(normalised)}
 ${ringPrefillStrip(ring.prefill_profile)}
 ${ringSlotBands(ring,slotHistory,now)}
 <p class="ring-verdict">${esc(verdict)}</p>
@@ -1489,7 +1500,8 @@ function renderRings(s,now){
 <div><h3>Watchdog</h3><p>${esc(ringWatchdogLabel(protection))} · ${esc(watchdog.mode_aware?'mode-aware':'recipe-only')}<br>${esc(watchdog.launchd_label??'no LaunchAgent')} · ${Number.isFinite(watchdog.last_probe_at)?`probe ${age(watchdog.last_probe_at,now)}`:'probe unknown'}</p><p>${esc(watchdog.note??'')}</p></div>
 </div><h3>All checks</h3><ul class="ring-notes">${notes||'<li>No checks recorded.</li>'}</ul>`;
   const slotHistory=s.slot_history??value.slot_history;
-  grid.innerHTML=rings.map(ring=>ringCardMarkup(ring,slotHistory,now)).join('')||'<p class="muted">No rings configured.</p>';
+  const normalisedById=new Map((s.normalized_speed??[]).map(row=>[row.id,row]));
+  grid.innerHTML=rings.map(ring=>ringCardMarkup(ring,slotHistory,now,normalisedById.get(ring.id)??normalisedById.get(ring.worker?.id))).join('')||'<p class="muted">No rings configured.</p>';
 }
 function render(s) {
   renderServerRecords(s.server_records);
