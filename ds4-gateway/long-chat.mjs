@@ -112,9 +112,16 @@ export function countInFlightLong(activeJobs, settings) {
   let total = 0;
   for (const job of activeJobs) {
     if (!object(job)) continue;
-    const decided = job.longChat?.admitted;
-    if (typeof decided === 'boolean') {
-      if (decided) total++;
+    const decision = job.longChat;
+    if (object(decision) && typeof decision.admitted === 'boolean') {
+      if (!decision.admitted) continue;
+      // gateway.mjs records the longChat decision for short prompts too
+      // (reason: 'below_threshold') and fail-open states. Only a request that
+      // actually crossed the long-chat threshold occupies a long-chat slot.
+      if (typeof decision.reason === 'string' && decision.reason !== 'slot_available') continue;
+      const decidedPrompt = tokenCount(decision.prompt_tokens);
+      if (decidedPrompt !== null && !isLongChat(gate, decidedPrompt)) continue;
+      total++;
       continue;
     }
     const estimate = tokenCount(job.promptTokensEstimate ?? job.kvAdmission?.prompt_tokens_estimate ?? job.longChat?.prompt_tokens);

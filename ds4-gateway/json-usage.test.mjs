@@ -13,7 +13,13 @@ test('JSON observation bounds, bad numbers and unsupported formats remain explic
   const get=(route,body,options)=>{const o=new JsonUsageObserver(route,options);o.accept(Buffer.from(body));return o.finish();};
   assert.equal(get('/v1/chat/completions','x'.repeat(20),{maxBytes:10}).status,'json_capture_limit');
   assert.equal(get('/v1/chat/completions','{').status,'invalid_json');
-  assert.equal(get('/v1/messages','{}').status,'unsupported_route');
+  assert.equal(get('/v1/embeddings','{}').status,'unsupported_route');
+  const msg=get('/v1/messages',JSON.stringify({stop_reason:'end_turn',content:[{type:'thinking',thinking:'abc'},{type:'text',text:'hello'}],usage:{input_tokens:200,cache_read_input_tokens:1800,cache_creation_input_tokens:50,output_tokens:42}}));
+  assert.equal(msg.status,'observed');
+  assert.deepEqual(msg.usage,{prompt_tokens:2050,completion_tokens:42,cached_tokens:1800});
+  assert.equal(msg.finish_reason,'stop');
+  assert.equal(msg.generation.thinking_characters,3);
+  assert.equal(msg.generation.answer_characters,5);
   assert.equal(get('/v1/chat/completions','{"error":{"message":"private"}}').status,'not_reported');
   const partial=get('/v1/completions',JSON.stringify({choices:[{text:'ok',finish_reason:'stop'}],usage:{prompt_tokens:0,completion_tokens:'secret',prompt_tokens_details:{cached_tokens:-1}}}));
   assert.equal(partial.status,'partial');assert.equal(partial.usage.prompt_tokens,0);assert.equal(partial.usage.completion_tokens,null);assert.equal(partial.usage.cached_tokens,null);assert.equal(partial.generation.answer_characters,2);
@@ -54,4 +60,20 @@ test('JSON and SSE output warnings recognize refusals, tools, alternate reasonin
 });
 test('old output counts without completeness evidence cannot establish an empty response',()=>{
  const h=new GenerationEvidence(),now=Date.now();h.accept({schema:1,kind:'finish',run_id:'run',request_id:'req',node:'spark',outcome:'complete',route:'/v1/chat/completions',finish_reason:'stop',time:new Date(now).toISOString(),generation:{thinking_characters:0,answer_characters:0,tool_characters:0}});assert.equal(h.snapshot(now).rows.length,0);
+});
+test('Anthropic /v1/messages SSE observes prompt, cached and completion usage across message_start and message_delta',()=>{
+  const o=new UsageObserver('/v1/messages');
+  const events=[
+    {type:'message_start',message:{id:'msg_1',usage:{input_tokens:500,cache_read_input_tokens:49500,cache_creation_input_tokens:0,output_tokens:1}}},
+    {type:'content_block_delta',index:0,delta:{type:'thinking_delta',thinking:'hmm'}},
+    {type:'content_block_delta',index:1,delta:{type:'text_delta',text:'done'}},
+    {type:'message_delta',delta:{stop_reason:'end_turn'},usage:{output_tokens:312}},
+    {type:'message_stop'},
+  ];
+  for(const e of events)o.accept(Buffer.from(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`));
+  assert.equal(o.finishState(),'terminal');
+  assert.equal(o.finish_reason,'stop');
+  assert.deepEqual(o.usage,{prompt_tokens:50000,completion_tokens:312,cached_tokens:49500});
+  assert.equal(o.thinkingCharacters,3);
+  assert.equal(o.answerCharacters,4);
 });

@@ -172,7 +172,7 @@ export function chooseTransplant(input) {
   for (const job of source.active ?? []) {
     if (!job?.key || job.promptKnown !== true || !WHOLE(job.promptTokens, 1)) continue;
     if (job.promptTokens > cfg.maxPromptTokens) continue;
-    if (!['/v1/chat/completions', '/v1/completions'].includes(job.route)) continue;
+    if (!['/v1/chat/completions', '/v1/completions', '/v1/messages'].includes(job.route)) continue;
     const session = input.sessions?.[job.key];
     if (!session || session.home !== source.id) continue;
     if ((session.moveCount ?? 0) >= 1) continue;
@@ -223,6 +223,21 @@ const median = values => {
 const cacheHit = (prompt, cached) => Number.isSafeInteger(prompt) && prompt > 0 && Number.isSafeInteger(cached)
   ? Math.max(0, Math.min(1, cached / prompt))
   : null;
+
+// Compute-normalized per-token cost: decode is ~50x heavier per token than
+// uncached prefill and cached prefix lookup is near-free. Dividing serviceMs by
+// raw (prompt + completion) falsely flags a long-output turn on a 95%-cached
+// prompt as a service regression even when decode speed improved.
+const PREFILL_TO_DECODE_RATIO = 50;
+const computePerTokenMs = (serviceMs, prompt, cached, completion) => {
+  if (!Number.isFinite(serviceMs) || prompt === null || completion === null) return null;
+  if (cached !== null) {
+    const uncached = Math.max(0, prompt - cached);
+    const decodeEquivalent = completion + uncached / PREFILL_TO_DECODE_RATIO;
+    return decodeEquivalent > 0 ? serviceMs / decodeEquivalent : null;
+  }
+  return prompt + completion > 0 ? serviceMs / (prompt + completion) : null;
+};
 
 const publicTurn = turn => turn ? {
   at: turn.at ?? null,
@@ -375,8 +390,7 @@ export class SessionTransplant {
       serviceMs: Number.isFinite(serviceMs) ? serviceMs : null,
       outcome: outcome ?? null,
       cacheHit: cacheHit(prompt, cached),
-      perTokenMs: Number.isFinite(serviceMs) && prompt !== null && completion !== null && prompt + completion > 0
-        ? serviceMs / (prompt + completion) : null,
+      perTokenMs: computePerTokenMs(serviceMs, prompt, cached, completion),
     };
     session.finishes.push(turn);
     if (session.finishes.length > 8) session.finishes.splice(0, session.finishes.length - 8);
@@ -435,7 +449,9 @@ export class SessionTransplant {
         const hitFloor = this.cfg.cacheHitFloor;
         const factor = this.cfg.serviceRegressionFactor;
         const coldCache = secondHit !== null && secondHit < hitFloor;
-        const slower = baseline && Number.isFinite(baseline.perTokenMs) && Number.isFinite(secondPerToken) &&
+        const uncached = prompt !== null && cached !== null ? Math.max(0, prompt - cached) : null;
+        const substantialCompute = (completion !== null && completion >= 50) || (uncached !== null && uncached >= 1000) || cached === null;
+        const slower = substantialCompute && baseline && Number.isFinite(baseline.perTokenMs) && Number.isFinite(secondPerToken) &&
           secondPerToken > baseline.perTokenMs * factor;
         if (coldCache || slower) {
           entry.state = 'regressed';

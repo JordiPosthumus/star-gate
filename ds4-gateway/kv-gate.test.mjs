@@ -168,6 +168,31 @@ test('tools, tool_choice, tool_calls and system messages contribute prompt text'
     jsonLength('sys') + jsonLength('dev'));
 });
 
+test('Anthropic /v1/messages content blocks (image, tool_use, tool_result, thinking) are estimated accurately', () => {
+  const estimate = promptTokensFromBody({
+    system: 'You are helpful.',
+    messages: [
+      {role: 'user', content: [
+        {type: 'text', text: 'x'.repeat(400)},
+        {type: 'image', source: {type: 'base64', media_type: 'image/png', data: 'A'.repeat(1_000_000)}},
+      ]},
+      {role: 'assistant', content: [
+        {type: 'thinking', thinking: 't'.repeat(200)},
+        {type: 'tool_use', id: 'tu_1', name: 'read_file', input: {path: 'README.md'}},
+      ]},
+      {role: 'user', content: [
+        {type: 'tool_result', tool_use_id: 'tu_1', content: [
+          {type: 'text', text: 'r'.repeat(400)},
+          {type: 'image', source: {type: 'base64', media_type: 'image/jpeg', data: 'B'.repeat(500_000)}},
+        ]},
+      ]},
+    ],
+  });
+  assert.equal(estimate.images, 2, 'both base64 Anthropic images cost the flat allowance, not text bytes');
+  assert.ok(estimate.textChars >= 1000 && estimate.textChars < 2000, `expected textChars ~1100, got ${estimate.textChars}`);
+  assert.ok(estimate.tokens >= 2 * IMAGE_TOKENS + 250 && estimate.tokens < 2 * IMAGE_TOKENS + 600);
+});
+
 test('a Content-Length fallback never produces cannot_fit', () => {
   const gate = {...settings, pool_tokens: 1000, output_reserve_tokens: 100, peer_slots: 1, output_discount: 0};
   const fallback = kvAdmissionHeadroom(gate, 0.5, 5000, null, false);

@@ -163,7 +163,7 @@ const emptyLane = (id, identity = null, model = null) => ({
   solo: null, slowdown: new Map(), levels: new Set(), outputs: [],
   prefill: null, decode: null, samples: 0, lastAt: null, lastProbeAt: null,
   rejected: {}, suspect: false, suspectReason: null, suspectAt: null, recoveryStreak: 0,
-  lastAccepted: null, engine: null,
+  lastAccepted: null, engine: null, engineDecodeByConcurrency: new Map(),
 });
 
 export class LaneSpeeds {
@@ -286,6 +286,14 @@ export class LaneSpeeds {
         typeof lane.model === 'string' ? lane.model : null);
       restored.solo = solo;
       restored.slowdown = slowdown;
+      const engineDecodeByConcurrency = new Map();
+      for (const [level, sample] of Object.entries(lane.engineDecodeByConcurrency ?? {})) {
+        const restoredSample = this.restoreSample(sample);
+        if (restoredSample && restoredSample.value <= this.maxPlausibleDecodeTps && Number.isSafeInteger(+level) && +level >= 1 && +level <= MAX_CONCURRENCY_LEVEL) {
+          engineDecodeByConcurrency.set(+level, restoredSample);
+        }
+      }
+      restored.engineDecodeByConcurrency = engineDecodeByConcurrency;
       restored.levels = solo ? new Set(levels.length ? levels : [1]) : new Set();
       restored.outputs = solo && Array.isArray(lane.outputs) ? lane.outputs.filter(count).slice(-OUTPUT_SAMPLE_WINDOW) : [];
       restored.prefill = solo && phasesValid ? this.restoreSample(lane.prefill) : null;
@@ -333,6 +341,7 @@ export class LaneSpeeds {
       lane.identity = identity;lane.solo = null;lane.slowdown = new Map();lane.levels = new Set();
       lane.outputs = [];lane.prefill = null;lane.decode = null;lane.samples = 0;lane.lastAt = null;lane.lastProbeAt = null;
       lane.rejected = {};lane.suspect = false;lane.suspectReason = null;lane.suspectAt = null;lane.recoveryStreak = 0;
+      lane.engineDecodeByConcurrency = new Map();
     }
     return lane;
   }
@@ -503,6 +512,28 @@ export class LaneSpeeds {
     if (lane.suspect) this.clearSuspect(lane);
   }
 
+  // Record a completed-request engine decode measurement tagged with the
+  // observed concurrency level. Unlike blended gateway stopwatch rates, vLLM's
+  // request_generation_tokens / request_decode_time_seconds is purely decode
+  // and cache-invariant, letting routing learn the true per-concurrency decode
+  // curve (e.g. the c=2 -> c=3 MoE bandwidth cliff on GB10 rings).
+  observeEnginePhase(workerId, {concurrency, decodeTokens, decodeSeconds, at = this.wallNow()} = {}) {
+    if (this.closed || typeof workerId !== 'string' || !workerId) return;
+    if (!count(concurrency) || concurrency < 1) return;
+    if (!positive(decodeTokens) || !positive(decodeSeconds)) return;
+    const tps = decodeTokens / decodeSeconds;
+    if (tps < MIN_PLAUSIBLE_TPS || tps > this.maxPlausibleDecodeTps) return;
+    const level = Math.min(concurrency, MAX_CONCURRENCY_LEVEL);
+    const lane = this.lane(workerId);
+    const prev = lane.engineDecodeByConcurrency.get(level);
+    lane.engineDecodeByConcurrency.set(level, {
+      value: ewma(prev?.value ?? null, tps, this.sampleAlpha),
+      samples: (prev?.samples ?? 0) + 1,
+      updatedAt: at,
+    });
+    this.save();
+  }
+
   engineFresh(lane) {
     return !!lane?.engine && lane.engine.at !== null && (this.wallNow() - lane.engine.at) <= this.engineTtlSeconds
       && positive(lane.engine.decode);
@@ -518,6 +549,13 @@ export class LaneSpeeds {
   // peer (single-lane fleet, one lane per model) is never convicted by this
   // test — only by the absolute ceiling — so the guard cannot deadlock.
   assessLane(lane, persist = true) {
+    // When fresh engine telemetry is authoritative, blended stopwatch noise
+    // must not mark the lane suspect only for the next 2s metrics poll to clear
+    // it again (prevents suspect/trusted oscillation and save thrashing).
+    if (this.engineFresh(lane)) {
+      if (lane.suspect) this.clearSuspect(lane, persist);
+      return;
+    }
     const value = lane.solo?.value;
     if (!positive(value)) return;
     const peer = this.peerMedian(lane);
@@ -600,8 +638,26 @@ export class LaneSpeeds {
   // server that reports nonsense: assume it runs at the fleet's average speed.
   speedAt(workerId, concurrency) {
     const lane = this.lanes.get(workerId);
-    if (this.engineFresh(lane)) return {tokensPerSecond: lane.engine.decode, evidence: 'engine_measured',
-      soloTokensPerSecond: lane.engine.decode, soloSamples: lane.solo?.samples ?? 0, engine: true};
+    if (this.engineFresh(lane)) {
+      const level = Math.max(1, Math.min(concurrency, MAX_CONCURRENCY_LEVEL));
+      const soloMeasured = lane.engineDecodeByConcurrency?.get(1);
+      const soloDecode = soloMeasured && soloMeasured.samples >= 3 && positive(soloMeasured.value)
+        ? soloMeasured.value : lane.engine.decode;
+      if (level === 1) {
+        return {tokensPerSecond: soloDecode, evidence: 'engine_measured',
+          soloTokensPerSecond: soloDecode, soloSamples: lane.solo?.samples ?? 0, engine: true};
+      }
+      const levelMeasured = lane.engineDecodeByConcurrency?.get(level);
+      if (levelMeasured && levelMeasured.samples >= 3 && positive(levelMeasured.value)) {
+        // Per-stream decode at c > 1 cannot exceed solo decode on the same hardware.
+        const effective = Math.min(soloDecode, levelMeasured.value);
+        return {tokensPerSecond: effective, evidence: 'engine_measured_concurrency',
+          soloTokensPerSecond: soloDecode, soloSamples: lane.solo?.samples ?? 0, engine: true};
+      }
+      const effective = soloDecode * slowdownDefault(level);
+      return {tokensPerSecond: effective, evidence: 'engine_default_curve',
+        soloTokensPerSecond: soloDecode, soloSamples: lane.solo?.samples ?? 0, engine: true};
+    }
     // Suspicion is checked BEFORE the cold test: a lane condemned by its own
     // rejected samples never earned a solo value, and it must still be priced
     // at its peers rather than silently treated as unmeasured.
@@ -664,8 +720,11 @@ export class LaneSpeeds {
     // pairing it with the lane's traffic-measured prefill is strictly better
     // than either alone. Fall back to two classified traffic classes.
     if (this.engineFresh(lane)) {
+      const soloMeasured = lane.engineDecodeByConcurrency?.get(1);
+      const decode = soloMeasured && soloMeasured.samples >= 3 && positive(soloMeasured.value)
+        ? soloMeasured.value : lane.engine.decode;
       const prefill = positive(lane.engine.prefill) ? lane.engine.prefill : (lane.prefill?.samples >= 3 ? lane.prefill.value : null);
-      if (positive(prefill)) return {prefill, decode: lane.engine.decode, source: 'engine'};
+      if (positive(prefill)) return {prefill, decode, source: 'engine'};
     }
     const prefill = lane?.prefill, decode = lane?.decode;
     if (!prefill || !decode || prefill.samples < 3 || decode.samples < 3) return null;
@@ -915,7 +974,8 @@ export class LaneSpeeds {
           lastAccepted: lane.lastAccepted,
           suspect: lane.suspect, suspectReason: lane.suspectReason, suspectAt: lane.suspectAt,
           solo: lane.solo, levels: [...lane.levels], outputs: [...lane.outputs], prefill: lane.prefill, decode: lane.decode,
-          slowdown: Object.fromEntries([...lane.slowdown.entries()])}]));
+          slowdown: Object.fromEntries([...lane.slowdown.entries()]),
+          engineDecodeByConcurrency: Object.fromEntries([...(lane.engineDecodeByConcurrency?.entries() ?? [])])}]));
         const data = JSON.stringify({version: 1, measurementVersion: MEASUREMENT_VERSION, fleetOutputs: [...this.fleetOutputs], lanes});
         const temporary = `${this.filename}.${randomUUID()}.tmp`;
         try {

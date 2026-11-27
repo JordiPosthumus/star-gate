@@ -91,6 +91,23 @@ test('countInFlightLong trusts a recorded decision over a later estimate', () =>
   assert.equal(countInFlightLong(jobs, { enabled: false }), 0);
 });
 
+test('countInFlightLong never counts short or fail-open admitted jobs as long chats', () => {
+  const shortAdmitted = longChatAdmission(settings, 0, 5000);
+  const unestimatedAdmitted = longChatAdmission(settings, 0, null);
+  const longAdmitted = longChatAdmission(settings, 0, 90000);
+  const longHeld = longChatAdmission(settings, 2, 90000);
+  const jobs = [
+    { promptTokensEstimate: 5000, longChat: { ...shortAdmitted, at: 1 } },
+    { promptTokensEstimate: 5000, longChat: { ...shortAdmitted, at: 2 } },
+    { promptTokensEstimate: 5000, longChat: { ...shortAdmitted, at: 3 } },
+    { promptTokensEstimate: 5000, longChat: { ...shortAdmitted, at: 4 } },
+    { promptTokensEstimate: null, longChat: { ...unestimatedAdmitted, at: 5 } },
+    { promptTokensEstimate: 90000, longChat: { ...longAdmitted, at: 6 } },
+    { promptTokensEstimate: 90000, longChat: { ...longHeld, at: 7 } },
+  ];
+  assert.equal(countInFlightLong(jobs, settings), 1, 'only the admitted >=64K job occupies a long-chat slot');
+});
+
 test('countInFlightLong reads the estimate from the KV admission record too', () => {
   const jobs = [{ kvAdmission: { prompt_tokens_estimate: 200000 } }, { kvAdmission: { prompt_tokens_estimate: 500 } }];
   assert.equal(countInFlightLong(jobs, settings), 1);

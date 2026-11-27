@@ -327,6 +327,60 @@ test('a cold second turn pauses automatic moves', () => {
   }
 });
 
+test('a long-output second turn with high cache hit pays back instead of false-regressing', () => {
+  const env = fakeEnvironment();
+  try {
+    // Reproduce the 2026-11-24 false regression: baseline had ~35K cached prompt
+    // and short completions (~300 tokens in ~8.7s); second turn had 94.9% cache
+    // hit and 2,115 completion tokens in ~51.5s (faster per decoded token).
+    for (let i = 0; i < 4; i++) {
+      env.finish('ring1', {prompt: 35000, cached: 33950, completion: 300, serviceMs: 8700});
+    }
+    env.transplant.evaluate();
+    env.transplant.evaluate();
+    assert.equal(env.calls.length, 1);
+    env.finish('ring2', {prompt: 39984, cached: 8960, completion: 357, serviceMs: 13148, createdAt: env.now + 1});
+    env.finish('ring2', {prompt: 42350, cached: 40192, completion: 2115, serviceMs: 51466, createdAt: env.now + 2});
+    const status = env.transplant.status();
+    assert.equal(status.ledger[0].state, 'paid_back', 'long output on warm cache must not be flagged as regression');
+    assert.equal(status.paused, false);
+  } finally {
+    env.transplant.stop();
+    fs.rmSync(env.directory, {recursive: true, force: true});
+  }
+});
+
+test('a genuinely slower second turn with the same compute still regresses and pauses', () => {
+  const env = fakeEnvironment();
+  try {
+    for (let i = 0; i < 4; i++) {
+      env.finish('ring1', {prompt: 35000, cached: 34000, completion: 300, serviceMs: 6000});
+    }
+    env.transplant.evaluate();
+    env.transplant.evaluate();
+    env.finish('ring2', {prompt: 36000, cached: 0, completion: 300, serviceMs: 15000, createdAt: env.now + 1});
+    env.finish('ring2', {prompt: 37000, cached: 36000, completion: 300, serviceMs: 18000, createdAt: env.now + 2});
+    const status = env.transplant.status();
+    assert.equal(status.ledger[0].state, 'regressed');
+    assert.equal(status.ledger[0].note, 'second_turn_service_regressed');
+    assert.equal(status.paused, true);
+  } finally {
+    env.transplant.stop();
+    fs.rmSync(env.directory, {recursive: true, force: true});
+  }
+});
+
+test('/v1/messages conversations are eligible for transplant', () => {
+  const decision = chooseTransplant(input({
+    rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [activeJob(KEY, 12000, {route: '/v1/messages'})]}),
+      ring('ring2', {tokens: 10000, completed: 5, knownWork: 5}),
+    ],
+  }));
+  assert.equal(decision.reason, 'candidate');
+  assert.equal(decision.candidate.route, '/v1/messages');
+});
+
 test('a next turn on the source is a failure, not a silent success', () => {
   const env = fakeEnvironment();
   try {

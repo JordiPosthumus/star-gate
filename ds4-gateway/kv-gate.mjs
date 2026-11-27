@@ -79,13 +79,28 @@ const serializedLength = value => {
   } catch { return 0; }
 };
 
-// Estimate prompt text and images from an inspected chat-completions body.
-// Text is characters, not tokens. Image payloads (usually base64 data URLs) are
-// deliberately not measured: each image part is one flat IMAGE_TOKENS charge.
-// Tools, tool_choice, tool_calls and system/developer envelopes are serialized
-// text because they are part of the prompt, not request framing.
+// Estimate prompt text and images from an inspected chat-completions or
+// Anthropic /v1/messages body. Text is characters, not tokens. Image payloads
+// (usually base64 data URLs) are deliberately not measured: each image part is
+// one flat IMAGE_TOKENS charge. Tools, tool_choice, tool_calls, tool_use,
+// tool_result and system/developer envelopes are serialized text because they
+// are part of the prompt, not request framing.
 export function promptTokensFromBody(parsedJson) {
   let textChars = 0, images = 0;
+  const countContentParts = parts => {
+    for (const part of parts) {
+      if (!object(part)) continue;
+      if (part.type === 'image_url' || part.type === 'input_image' || part.type === 'image') { images++; continue; }
+      if (typeof part.text === 'string') textChars += part.text.length;
+      else if (part.type === 'thinking' && typeof part.thinking === 'string') textChars += part.thinking.length;
+      else if (part.type === 'tool_use') textChars += serializedLength({ name: part.name, input: part.input });
+      else if (part.type === 'tool_result') {
+        if (typeof part.content === 'string') textChars += part.content.length;
+        else if (Array.isArray(part.content)) countContentParts(part.content);
+        else textChars += serializedLength(part.content);
+      }
+    }
+  };
   if (object(parsedJson)) {
     const messages = Array.isArray(parsedJson.messages) ? parsedJson.messages : [];
     for (const message of messages) {
@@ -97,13 +112,7 @@ export function promptTokensFromBody(parsedJson) {
         textChars += serializedLength(message);
       } else {
         if (typeof content === 'string') textChars += content.length;
-        else if (Array.isArray(content)) {
-          for (const part of content) {
-            if (!object(part)) continue;
-            if (part.type === 'image_url' || part.type === 'input_image') { images++; continue; }
-            if (typeof part.text === 'string') textChars += part.text.length;
-          }
-        }
+        else if (Array.isArray(content)) countContentParts(content);
         textChars += serializedLength(message.tool_calls);
         if (systemLike) {
           const envelope = { role: message.role };
@@ -114,7 +123,7 @@ export function promptTokensFromBody(parsedJson) {
     }
     textChars += serializedLength(parsedJson.tools);
     textChars += serializedLength(parsedJson.tool_choice);
-    // Also accept top-level system/developer fields used by some callers.
+    // Also accept top-level system/developer fields used by Anthropic and other callers.
     textChars += serializedLength(parsedJson.system);
     textChars += serializedLength(parsedJson.developer);
     textChars += serializedLength(parsedJson.tool_calls);

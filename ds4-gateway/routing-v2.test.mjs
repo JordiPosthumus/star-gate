@@ -721,3 +721,48 @@ test('G13 — an implausible engine report is ignored, not trusted for being the
   l3.observeEngine('y', {decodeTps: 32, prefillTps: 2500, at: 1000});
   assert.notEqual(l3.speedAt('y', 1).evidence, 'engine_measured');
 });
+
+test('G14 — fresh engine telemetry prevents suspect/trusted oscillation from noisy stopwatch samples', () => {
+  const transitions = [];
+  const lb = guard({onSuspect: (lane, state) => transitions.push(`${lane.id}:${state.suspect}`)});
+  honest(lb, 'ring2', 170);
+  lb.observeEngine('ring1', {decodeTps: 95, prefillTps: 5000, at: 1000});
+  lb.observeEngine('ring2', {decodeTps: 96, prefillTps: 5200, at: 1000});
+  // Noisy blended stopwatch bursts on ring1 must not flip suspect while engine metrics are fresh.
+  for (let i = 0; i < 10; i++) {
+    lb.record({worker: {id: 'ring1', identity: 'i', model: 'm'}, tokens: 4000, promptTokens: 4000, seconds: 1, concurrency: 1});
+    lb.observeEngine('ring1', {decodeTps: 95, prefillTps: 5000, at: 1000});
+  }
+  assert.equal(transitions.length, 0, `expected zero suspect flaps, saw ${transitions.join(',')}`);
+  assert.equal(lb.status(['ring1', 'ring2']).suspect_lanes.length, 0);
+});
+
+test('G15 — engine-measured lanes scale across concurrency and learn the c=2->3 decode cliff', () => {
+  const lb = guard();
+  for (const id of ['ring1', 'ring2']) {
+    lb.observeEngine(id, {decodeTps: 95, prefillTps: 5000, at: 1000});
+    for (let i = 0; i < 3; i++) {
+      lb.observeEnginePhase(id, {concurrency: 1, decodeTokens: 1000, decodeSeconds: 10, at: 1000}); // 100 tok/s
+      lb.observeEnginePhase(id, {concurrency: 2, decodeTokens: 920, decodeSeconds: 10, at: 1000});  // 92 tok/s
+      lb.observeEnginePhase(id, {concurrency: 3, decodeTokens: 390, decodeSeconds: 10, at: 1000});  // 39 tok/s
+    }
+  }
+  assert.equal(lb.speedAt('ring1', 1).tokensPerSecond, 100);
+  assert.equal(lb.speedAt('ring1', 2).evidence, 'engine_measured_concurrency');
+  assert.equal(lb.speedAt('ring1', 2).tokensPerSecond, 92);
+  assert.equal(lb.speedAt('ring1', 3).tokensPerSecond, 39);
+  // ring1 has 2 running (joining as 3rd -> 39 tok/s), ring2 has 1 running (joining as 2nd -> 92 tok/s).
+  // A fresh request must pick ring2 because its finish time is less than half of ring1's.
+  const pick = lb.evaluate({
+    job: job({inputTokens: 2000, expectedOutputTokens: 1000}),
+    workers: [
+      worker('ring1', {capacity: 8, running: busy(2)}),
+      worker('ring2', {capacity: 8, running: busy(1)}),
+    ],
+    eligibility: always,
+  });
+  assert.equal(pick.workerId, 'ring2');
+  const r1 = pick.candidates.find(c => c.workerId === 'ring1').completionSeconds;
+  const r2 = pick.candidates.find(c => c.workerId === 'ring2').completionSeconds;
+  assert.ok(r1 > r2 * 2, `expected c=3 estimate (${r1}s) to be >2x c=2 estimate (${r2}s)`);
+});

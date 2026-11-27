@@ -322,10 +322,27 @@ export class UsageObserver {
       const count=x=>Number.isFinite(x)&&x>=0?x:undefined;
       if(parsed.type==='error' || parsed.error)this.failed=true;
       if(this.route==='/v1/messages') {
+        if(parsed.type==='message_start'&&parsed.message?.usage&&typeof parsed.message.usage==='object'){
+          const mu=parsed.message.usage;
+          const input=count(mu.input_tokens),cacheRead=count(mu.cache_read_input_tokens),cacheCreate=count(mu.cache_creation_input_tokens),output=count(mu.output_tokens);
+          const prompt=input!==undefined?input+(cacheRead??0)+(cacheCreate??0):undefined;
+          this.usage={prompt_tokens:prompt,completion_tokens:output,cached_tokens:cacheRead};
+        }
+        if(parsed.type==='message_delta'){
+          this.finish_reason=({end_turn:'stop',stop_sequence:'stop',tool_use:'tool_calls',max_tokens:'length'})[parsed.delta?.stop_reason]??null;
+          const du=parsed.usage;
+          if(du&&typeof du==='object'){
+            const output=count(du.output_tokens);
+            const input=count(du.input_tokens),cacheRead=count(du.cache_read_input_tokens),cacheCreate=count(du.cache_creation_input_tokens);
+            const prompt=input!==undefined?input+(cacheRead??0)+(cacheCreate??0):this.usage?.prompt_tokens;
+            this.usage={
+              prompt_tokens:prompt,
+              completion_tokens:output??this.usage?.completion_tokens,
+              cached_tokens:cacheRead??this.usage?.cached_tokens,
+            };
+          }
+        }
         if(parsed.type==='message_stop')this.done=true;
-        if(parsed.type==='message_delta')this.finish_reason=({end_turn:'stop',stop_sequence:'stop',tool_use:'tool_calls',max_tokens:'length'})[parsed.delta?.stop_reason]??null;
-        // Anthropic usage has different cache accounting; leave it unknown
-        // until its full start/delta contract is explicitly instrumented.
         return;
       }
       if(this.route==='/v1/responses') {
@@ -527,8 +544,13 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     // prompt tokens over prefill seconds), so they describe the machine rather
     // than the hour's cache-hit mix — the exact defect the stopwatch metric has.
     // Validated inside LaneSpeeds; a nonsense engine report is ignored.
-    if(value?.connected!==false)
+    if(value?.connected!==false){
       laneSpeeds.observeEngine(id,{decodeTps:value?.decode_tps,prefillTps:value?.prefill_tps,at:value?.at});
+      if(value?.completed_decode&&node){
+        const conc=Math.max(1,activeCount(node)||value.running||1);
+        laneSpeeds.observeEnginePhase(id,{concurrency:conc,decodeTokens:value.completed_decode.tokens,decodeSeconds:value.completed_decode.seconds,at:value.at});
+      }
+    }
     // A fresh sample is the retry signal for work this gate held. No gate
     // timer exists; the existing queue/dispatch evaluation runs here.
     if(node&&kvGateEnabled(node)&&!shuttingDown)schedule(node);
@@ -1197,6 +1219,14 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       }
       const gate=longChatDecision(node,job);
       if(gate&&!gate.decision.admitted){
+        if(!job.key||job.affinity==='new'){
+          const alternative=placementChoice(nodes.filter(candidate=>candidate!==node&&candidate.healthy&&!candidate.drained&&!candidate.quarantine&&!candidate.recovering&&!candidate.removed&&allowsWorker(job.modelRoute,candidate)&&hasCapacity(candidate)&&(longChatDecision(candidate,job)?.decision.admitted!==false)));
+          if(alternative){
+            log('request_long_chat_spilled',{request_id:job.id,source:node.id,destination:alternative.id,prompt_tokens:gate.decision.prompt_tokens});
+            job.fixedHome=null;
+            return admit(job,alternative);
+          }
+        }
         job.longChat={...gate.decision,at:Date.now()};
         holdForLongChat(job,node,gate);
         park(job,node,'long_chat');
@@ -1269,6 +1299,16 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
           if(!node){job.waitReason='no_ready_worker';continue;}
           job.affinity='reassigned';
         } else if(outstanding&&outstanding.node!==fixed){job.waitReason=outstanding.reason;continue;}
+        else if(job.waitReason==='long_chat'&&longChatDecision(fixed,job)?.decision.admitted===false){
+          const canRelease=!job.key||(automaticAffinityWait!==null&&performance.now()-job.createdMono>=automaticAffinityWait&&!conflictingSessionWork(job));
+          if(canRelease){
+            const alternative=placementChoice(nodes.filter(candidate=>candidate!==fixed&&candidate.healthy&&!candidate.drained&&!candidate.quarantine&&!candidate.recovering&&!candidate.removed&&allowsWorker(job.modelRoute,candidate)&&hasCapacity(candidate)&&(longChatDecision(candidate,job)?.decision.admitted!==false)));
+            if(alternative){
+              log('request_wait_home_released',{request_id:job.id,node:fixed.id,reason:'long_chat_overflow',destination:alternative.id});
+              job.fixedHome=null;node=alternative;job.affinity=job.key?'rebalanced':'reassigned';
+            }
+          }
+        }
       }else{
         if(node&&(!allowsWorker(job.modelRoute,node)||!node.healthy||node.drained||node.quarantine||node.recovering)){
           if(outstanding){job.waitReason=outstanding.reason;continue;}
@@ -2145,7 +2185,8 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       job.queuedBody=new QueuedRequestBody(req,{budget:queuedBodyBudget,onBody:body=>{
         if(!job.cancelled&&job.previewFromRequest)observeJobPreview(job,requestUserExcerpt(body));
         if(body&&typeof body==='object'&&!Array.isArray(body)){
-          if(req.url==='/v1/chat/completions'){
+          const pathOnly=req.url.split('?')[0];
+          if(pathOnly==='/v1/chat/completions'||pathOnly==='/v1/messages'){
             job.promptTokensEstimate=promptTokensFromBody(body).tokens;
             job.promptEstimateFromBody=true;
           }
