@@ -1375,7 +1375,10 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         else if(!['vision_guidance','client_cancelled'].includes(outcome))visionProtection.record('failed',{reason:'normalized_retry_failed',node:node.id});
       }
       if(job.key&&outcome==='complete'){
-        const recordedPrompt=Number.isSafeInteger(observer.usage?.prompt_tokens)?observer.usage.prompt_tokens:(job.promptEstimateFromBody&&Number.isSafeInteger(job.promptTokensEstimate)?job.promptTokensEstimate:null);
+        // Prefer the body-derived estimate when present so incoming turns are
+        // compared apples-to-apples against the same estimator in longChatDecision
+        // and compaction detection (avoiding BPE-vs-char-estimate drift).
+        const recordedPrompt=(job.promptEstimateFromBody&&Number.isSafeInteger(job.promptTokensEstimate)&&job.promptTokensEstimate>0)?job.promptTokensEstimate:(Number.isSafeInteger(observer.usage?.prompt_tokens)?observer.usage.prompt_tokens:null);
         if(Number.isSafeInteger(recordedPrompt)&&recordedPrompt>0){
           sessionPrompts.record(job.key,{nodeId:node.id,promptTokens:recordedPrompt,cachedTokens:Number.isSafeInteger(observer.usage?.cached_tokens)?observer.usage.cached_tokens:null});
         }
@@ -1540,8 +1543,8 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     };
     const bufferCandidate=(up,retry)=>{
       job.upstreamResponse=up;
-      let chunks=[],bytes=0,passthrough=false,isSSE=false;
-      const write=chunk=>{acceptResponseChunk(up,chunk,isSSE);if(!res.write(chunk)){up.pause();res.once('drain',()=>up.resume());}};
+      let chunks=[],bytes=0,passthrough=false,isSSE=false,resDrainPending=false;
+      const write=chunk=>{acceptResponseChunk(up,chunk,isSSE);if(!res.write(chunk)){up.pause();if(!resDrainPending){resDrainPending=true;res.once('drain',()=>{resDrainPending=false;up.resume();});}}};
       const beginPassthrough=()=>{if(passthrough||settled||res.destroyed||res.headersSent)return;passthrough=true;observeResponse(up,isSSE);res.writeHead(up.statusCode,responseHeaders(up));res.flushHeaders();for(const chunk of chunks)write(chunk);chunks=[];};
       up.on('data',chunk=>{
         if(settled||res.destroyed)return;
@@ -1685,9 +1688,9 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       // or without a declared length) keep streaming chunked, as before.
       const state={delta:0,settled:false};
       const rewrite=modelAliasTransform(aliases,req.headers['content-encoding'],'model',state);
-      const pieces=[];let size=0,mode=null,upstream=null;
+      const pieces=[];let size=0,mode=null,upstream=null,upstreamDrainPending=false;
       const clientLength=/^\d+$/.test(req.headers['content-length']??'')?Number(req.headers['content-length']):null;
-      const writePiece=chunk=>{if(upstream.write(chunk))return;rewrite.pause();upstream.once('drain',()=>rewrite.resume());};
+      const writePiece=chunk=>{if(upstream.write(chunk))return;rewrite.pause();if(!upstreamDrainPending){upstreamDrainPending=true;upstream.once('drain',()=>{upstreamDrainPending=false;rewrite.resume();});}};
       const onData=chunk=>{
         if(mode)return;
         pieces.push(chunk);size+=chunk.length;

@@ -307,7 +307,7 @@ function workerForDisplay(raw) {
   };
 }
 
-const DISK_WARN_BYTES = 80 * 1024 ** 3;
+const DISK_WARN_BYTES = 25 * 1024 ** 3;
 function hardwareForDisplay(raw) {
   const empty = {hardware_state: 'unknown', temperature_c: null, gpu_temperature_c: null, acpi_temperature_c: null, cpu_temperature_c: null, thermal_gap_c: null, thermal_warning: false, thermal_note: 'No thermal-zone sample is available.', clock_mhz: null, power_watts: null, memory_used_bytes: null, memory_total_bytes: null, disk_free_bytes: null, disk_total_bytes: null, disk_scope: null, disk_warning: false, accelerator_activity_pct: null, last_sample_at: null};
   if (!raw) return empty;

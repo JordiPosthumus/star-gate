@@ -243,15 +243,15 @@ function renderHardwareFleet(s, now) {
     return { band, glyph: `<rect class="thermo-tube" x="3.5" y="1.5" width="5" height="33.5" rx="2.5"/><rect class="thermo-fill" x="4.75" y="${y}" width="2.5" height="${h}" rx="1.25"/><circle class="thermo-bulb" cx="6" cy="39" r="4"/>` };
   };
   const attention = cards.filter(c => c.heat.key === 'warn' || c.heat.key === 'critical');
-  const lowDisk = cards.filter(c => Number.isFinite(c.diskFree) && c.diskFree < 80 * 1024 ** 3);
+  const lowDisk = cards.filter(c => Number.isFinite(c.diskFree) && c.diskFree < 25 * 1024 ** 3);
   const hottest = cards.reduce((best, c) => Number.isFinite(c.temp) && (!best || c.temp > best.temp) ? c : best, null);
   const level=cards.some(c => c.heat.key === 'critical') ? 'critical' : (attention.length || lowDisk.length) ? 'warn' : 'ok';
-  const statusText=`${cards.length} machine${cards.length === 1 ? '' : 's'} reporting · hottest ${hottest ? `${hottest.label} at ${fmtWhole(hottest.temp)} °C${hottest.sensorLabel === 'GPU' ? ' GPU' : ' board zone'}` : 'unknown'}${ceiling ? ` · declared ceiling ${fmtWhole(ceiling)} MHz` : ''} · ${attention.length ? `${attention.length} needing attention` : 'none within 5 °C of the critical trip'}${lowDisk.length ? ` · ${lowDisk.length} low disk (<80 GiB free)` : ''}.`;
+  const statusText=`${cards.length} machine${cards.length === 1 ? '' : 's'} reporting · hottest ${hottest ? `${hottest.label} at ${fmtWhole(hottest.temp)} °C${hottest.sensorLabel === 'GPU' ? ' GPU' : ' board zone'}` : 'unknown'}${ceiling ? ` · declared ceiling ${fmtWhole(ceiling)} MHz` : ''} · ${attention.length ? `${attention.length} needing attention` : 'none within 5 °C of the critical trip'}${lowDisk.length ? ` · ${lowDisk.length} low disk (<25 GiB free)` : ''}.`;
   const html = cards.map(c => {
     const t=thermo(c.temp,c.heat.key,c.critical);
     const diskGiB=Number.isFinite(c.diskFree)?c.diskFree/(1024**3):null;
     const diskTotGiB=Number.isFinite(c.diskTotal)?c.diskTotal/(1024**3):null;
-    const diskLevel=diskGiB===null?'':diskGiB<30?' critical':diskGiB<100?' warn':'';
+    const diskLevel=diskGiB===null?'':diskGiB<10?' critical':diskGiB<25?' warn':'';
     const diskLabel=diskGiB===null?'':diskGiB>=1024?`${(diskGiB/1024).toFixed(1)}T`:`${Math.round(diskGiB)}G`;
     const facts=[
       Number.isFinite(c.power)?`<span title="Measured ${esc(c.powerScope??'power')} power. GPU-rail or module power is not wall power.">PWR <b>${fmt(c.power)} W</b></span>`:'',
