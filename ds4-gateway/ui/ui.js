@@ -785,6 +785,11 @@ function renderRoutingMath(s,now){
   const placementRule=measuredDecisions
     ?`Every queued request is priced on every eligible lane: <b>predicted finish = prompt ÷ prefill speed + expected output ÷ decode speed</b>, with the solo blend standing in where a phase class is not trusted yet. The warm home keeps the request unless another lane finishes it sooner by more than the cost of re-prefilling the conversation there; an armed unmeasured lane earns one bounded probe.`
     :`Placement is <b>${esc(g?.placement_policy??'live_load_v1')}</b>. Eligible workers are ranked by free capacity, then by current active + queued work per slot, then rotated so two equally loaded servers alternate instead of one keeping every keyless request. Durable conversations keep their home worker. Measured-speed (v2) decisions are disabled in this run, so the finish estimate below is not steering placement.`;
+  const recipeRouting=g?.recipe_routing&&typeof g.recipe_routing==='object'?g.recipe_routing:null;
+  const recipeStats=recipeRouting?[
+    stat('Fast-decode ceiling',Number.isSafeInteger(recipeRouting.soft_decode_slots)&&recipeRouting.soft_decode_slots>0?`c ≤ ${fmt(recipeRouting.soft_decode_slots)}`:'off','Recipe-aware placement keeps each ring in its fast-decode concurrency band before spilling new work to peers.'),
+    stat('Prefix affinity',recipeRouting.prefix_affinity_enabled?`on · ${fmt(recipeRouting.prefix_cache_size??0)} cached`:'off','Soft in-memory prompt-prefix hints for keyless requests; never overrides busy-ring protection.'),
+  ]:[];
   $('lb-parameters').innerHTML=panel('Placement — the rule the router obeys now',
     `<p class="routing-math-rule">${placementRule}</p>
 <p class="routing-math-line">Placement <b>${esc(g?.placement_policy??'—')}</b>${g?.capacity_basis?` · capacity basis <b>${esc(g.capacity_basis)}</b>`:''}${v2&&Number.isFinite(v2.hysteresis_seconds)?` · stickiness margin ${fmt(v2.hysteresis_seconds)}s`:''}${v2&&Number.isFinite(v2.sample_ttl_seconds)?` · samples expire after ${fmt(v2.sample_ttl_seconds)}s`:''}</p>
@@ -793,6 +798,7 @@ function renderRoutingMath(s,now){
       stat('Decisions',v2?.decisions_enabled?'enabled':'disabled','Whether the planner may move queued work, not only score it.'),
       stat('Stickiness margin',v2&&Number.isFinite(v2.hysteresis_seconds)?`${fmt(v2.hysteresis_seconds)}s`:'—','Minimum extra predicted saving a move must promise beyond the re-prefill cost.'),
       stat('Fleet output median',v2&&Number.isFinite(v2.fleet_output_median_tokens)?`${fmt(Math.round(v2.fleet_output_median_tokens))} tok`:'—','Expected output length used to weight decode time when pricing a request.'),
+      ...recipeStats,
     ].join('')}</ul>${fit&&Number.isFinite(fit.mu)?`<details class="analytics-collection"><summary>Historical — legacy estimator fit</summary><p class="routing-math-line">${esc(fitLine)}</p></details>`:''}`,true);
 
   // 2. Evidence: how much the v2 planner actually knows right now.
@@ -1413,6 +1419,12 @@ function ringNormalisedMarkup(normalised){
   const parts=buckets.map(b=>`<span title="Median of ${fmtWhole(b.n)} finished requests that ran with ${esc(b.label)}.">${fmtWhole(Math.round(b.median_tps))} t/s <small>${esc(b.label)}</small></span>`).join('<span class="ring-normalised-sep">·</span>');
   return `<p class="ring-normalised" title="Measured from real traffic: completion tokens divided by each request's own decode interval, grouped by concurrency at its start. Comparable between rings and builds; engine counters are not.">NORMALISED ${parts}</p>`;
 }
+function ringNodePillMarkup(node){
+  const temp=Number.isFinite(node.acpi_temperature_c)?node.acpi_temperature_c:Number.isFinite(node.gpu_temperature_c)?node.gpu_temperature_c:Number.isFinite(node.temperature_c)?node.temperature_c:null;
+  const state=node.thermal_warning?'warn':node.hardware_state??'unknown';
+  const tempText=Number.isFinite(temp)?`${fmt(temp)}°C`:'—';
+  return `<li class="ring-node-pill" data-state="${esc(state)}" title="${esc(node.thermal_note||`${node.name??'Node'} · ${state}`)}"><b>${esc(node.name??'node')}</b><span>${esc(tempText)}</span></li>`;
+}
 function ringCardMarkup(ring,slotHistory,now,normalised){
   const worker=ring.worker??{},health=ring.health??{},watchdog=ring.watchdog??{},telemetry=ring.telemetry??{},rates=ring.rates??{};
   const state=health.state??'unknown',mode=ring.mode??'recipe';
@@ -1448,14 +1460,16 @@ function ringCardMarkup(ring,slotHistory,now,normalised){
       :'Stop new gateway admission to this ring. Admitted requests finish; the model server and watchdog are untouched.';
   const routingBlocked=workerUiStale||!workerControlsReady||workerBusy;
   const routingButton=canRoute?`<button type="button" class="button ring-routing-action" data-action="${routingAction}" data-id="${esc(ring.id)}" title="${esc(routingTitle)}${routingBlocked?' Controls are unavailable until live worker state returns.':''}"${routingBlocked?' disabled':''}>${esc(routingLabel)}</button>`:'';
+  const nodePills=(ring.nodes??[]).length?`<ul class="ring-node-strip" aria-label="Ring nodes summary">${(ring.nodes??[]).map(ringNodePillMarkup).join('')}</ul>`:'';
   return `<article class="ring-card" data-state="${esc(state)}" data-mode="${esc(mode)}">
 <div class="ring-card-head"><div><p class="ring-eyebrow">${esc(ring.shape??'unknown shape')} · ${fmtWhole(ring.nodes?.length??0)} nodes</p><h3>${esc(ring.label??ring.id)}</h3><p class="ring-head">head ${esc(ring.head??'unknown')}</p></div><div class="ring-badges"><span class="ring-state" data-state="${esc(state)}">${esc(ringStateLabel(state))}</span>${thermalCount?`<span class="ring-thermal" title="ACPI/CPU thermal warning; the gateway health badge is separate.">${fmtWhole(thermalCount)} hot</span>`:''}</div></div>
 <div class="ring-rates">${ringRateMarkup('decode','DECODE',rates,ring.prefill_profile)}${ringRateMarkup('prefill','PREFILL',rates,ring.prefill_profile)}</div>
 ${ringNormalisedMarkup(normalised)}
+<div class="ring-inline"><span><strong>${active}</strong>active</span><span><strong>${queued}</strong>queued</span><span><strong>${cacheText}</strong>cache</span><span><strong>${sessions}</strong>sessions</span>${ring.worker?.drained===true?'<span class="ring-drained">drained</span>':''}</div>
 ${ringPrefillStrip(ring.prefill_profile)}
 ${ringSlotBands(ring,slotHistory,now)}
 <p class="ring-verdict">${esc(verdict)}</p>
-<div class="ring-inline"><span>${active} active</span><span>${queued} queued</span><span>${cacheText} cache</span><span>${sessions} sessions</span>${ring.worker?.drained===true?'<span class="ring-drained">drained</span>':''}</div>
+${nodePills}
 <div class="ring-actions">${routingButton}<button type="button" class="button ring-media-action" data-ring-media="${esc(ring.id)}" data-ring-media-label="${esc(ring.label??ring.id)}">Use for media</button></div>
 <details class="ring-details"><summary>Ring details</summary>
 ${ringPrefillMarkup(ring.prefill_profile)}
