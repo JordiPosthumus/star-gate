@@ -73,6 +73,8 @@
 .machine-empty{font-size:12px;color:var(--muted);margin:0}
 .machine .machine-facts{display:flex;gap:4px 10px;flex-wrap:wrap;margin-top:5px;font-size:10px;color:var(--muted);letter-spacing:.2px}
 .machine .machine-facts b{color:var(--text);font-weight:500;font-variant-numeric:tabular-nums}
+.machine .machine-disk.warn,.machine .machine-disk.warn b{color:var(--orange)}
+.machine .machine-disk.critical,.machine .machine-disk.critical b{color:var(--error)}
 .machine-clock-chart{display:block;height:18px;margin-top:5px}
 .machine-clock-chart .hardware-mini-chart{display:block;width:100%;height:18px}
 .machine-item .machine-cap-state{display:block;margin-top:5px;font-size:10px;color:var(--muted)}
@@ -332,9 +334,44 @@ dialog#help-dialog p{font-size:12px;line-height:1.55;color:var(--muted,#9a9a9a);
 .rings-secondary-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));gap:14px;align-items:start;margin-top:16px}
 .rings-secondary-grid .section-heading{margin:0 0 8px}
 .rings-secondary-grid [hidden]{display:none}
-.ring-card{display:flex;flex-direction:column;border:1px solid var(--line);background:var(--panel);border-radius:var(--radius);padding:14px 16px 12px;min-width:0}
+.ring-card{display:flex;flex-direction:column;border:1px solid var(--line);background:var(--panel);border-radius:var(--radius);padding:14px 16px 12px;min-width:0;transition:border-color .25s ease,box-shadow .25s ease}
+.ring-card[data-live-phase=decode]{border-color:#42624e;box-shadow:inset 0 2px 0 #7ec49c}
+.ring-card[data-live-phase=prefill]{border-color:#6d5a35;box-shadow:inset 0 2px 0 #e0b36a}
+.ring-card[data-live-phase=mixed]{border-color:#536647;box-shadow:inset 0 2px 0 #d5f49b}
+.ring-card[data-live-phase=busy]{border-color:#4b5b4f;box-shadow:inset 0 2px 0 #9ca69e}
 .ring-card[data-state=maintenance]{border-color:#6d5a35}
 .ring-card[data-state=down]{border-color:#6b403a}
+.ring-live-strip{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin:10px 0 0;padding:6px 10px;border:1px solid var(--line);border-radius:var(--radius-sm,6px);background:#151917;font-size:10.5px;font-variant-numeric:tabular-nums}
+.ring-live-strip[data-live-phase=decode]{border-color:#3a5644;background:#161e1a}
+.ring-live-strip[data-live-phase=prefill]{border-color:#625030;background:#1f1b15}
+.ring-live-strip[data-live-phase=mixed]{border-color:#4e5e3d;background:#1a1f17}
+.ring-live-state{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.ring-live-state b{font-size:10px;letter-spacing:.7px;font-weight:600;color:var(--muted)}
+.ring-live-strip[data-live-phase=decode] .ring-live-state b{color:#9fd4b6}
+.ring-live-strip[data-live-phase=prefill] .ring-live-state b{color:#e0b36a}
+.ring-live-strip[data-live-phase=mixed] .ring-live-state b{color:var(--accent)}
+.ring-live-strip[data-live-phase=busy] .ring-live-state b{color:var(--text)}
+.ring-live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#636d67;flex-shrink:0}
+.ring-live-strip[data-live-phase=decode] .ring-live-dot{background:#7ec49c;box-shadow:0 0 8px #7ec49c88}
+.ring-live-strip[data-live-phase=prefill] .ring-live-dot{background:#e0b36a;box-shadow:0 0 8px #e0b36a88}
+.ring-live-strip[data-live-phase=mixed] .ring-live-dot{background:var(--accent);box-shadow:0 0 8px #d7efa988}
+.ring-live-strip[data-live-phase=busy] .ring-live-dot{background:#b9c7bf}
+.ring-live-strip[data-live-phase=down] .ring-live-dot{background:var(--error)}
+@media(prefers-reduced-motion:no-preference){@keyframes dsg-live-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}.ring-live-strip[data-live-phase=decode] .ring-live-dot,.ring-live-strip[data-live-phase=prefill] .ring-live-dot,.ring-live-strip[data-live-phase=mixed] .ring-live-dot,.ring-live-strip[data-live-phase=busy] .ring-live-dot{animation:dsg-live-pulse 1.5s ease-in-out infinite}}
+.ring-live-detail{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--muted);min-width:0}
+.ring-live-sep{color:var(--line)}
+.live-chip.prefill,.live-rate.prefill{color:#e0b36a}
+.live-chip.decode,.live-rate.decode{color:#9fd4b6}
+.live-quiet{color:var(--muted)}
+.ring-kv-meter{display:inline-flex;align-items:center;gap:6px;margin-left:auto;white-space:nowrap}
+.ring-kv-label{font-size:10px;color:var(--muted)}
+.ring-kv-track{display:inline-block;width:44px;height:5px;border-radius:3px;background:#262d29;overflow:hidden}
+.ring-kv-track i{display:block;height:100%;background:#7ec49c;transition:width .35s ease}
+.ring-rate-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.ring-rate-live{font-size:10px;font-weight:500;padding:1px 5px;border-radius:4px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ring-rate.decode .ring-rate-live{color:#9fd4b6;background:#1d2b23;border:1px solid #3a5644}
+.ring-rate.prefill .ring-rate-live{color:#e0b36a;background:#292218;border:1px solid #625030}
+.ring-node-disk-warn{color:var(--orange);font-weight:600;margin-left:3px}
 .ring-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .ring-eyebrow{font-size:10px;letter-spacing:.9px;text-transform:uppercase;color:var(--muted);margin:0}
 .ring-card h3{font-size:19px;font-weight:500;letter-spacing:-.4px;margin:3px 0 0;line-height:1.2;overflow-wrap:anywhere}
@@ -493,14 +530,25 @@ button.machine:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Per-slot fifteen-minute phase bands. One row per gateway admission slot;
    orange is prefill, green is decode, dark is idle, hatched is unknown. */
 .ring-slots{margin:12px 0 8px;border-top:1px solid var(--line);padding-top:10px}
-.ring-slots-head{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
+.ring-slots-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .ring-slots-head .label{font-size:10px;letter-spacing:.7px;color:var(--muted)}
-.ring-slots-head strong{font-size:18px;line-height:1;color:var(--text)}
-.ring-slots-head span{font-size:10px;color:var(--muted)}
-.ring-slots-note{margin-left:auto;text-transform:uppercase;letter-spacing:.4px}
-.slot-bands{display:flex;flex-direction:column;gap:0;margin-top:8px;border-radius:5px;overflow:hidden}
+.ring-slots-head strong{font-size:17px;line-height:1;color:var(--text);font-variant-numeric:tabular-nums}
+.ring-slots-head>span{font-size:10px;color:var(--muted)}
+.slot-legend{display:inline-flex;align-items:center;gap:5px;font-size:10px;color:var(--muted)}
+.slot-legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-left:4px}
+.slot-legend i.prefill{background:#e0b36a;margin-left:0}
+.slot-legend i.decode{background:#9fd4b6}
+.slot-zoom{display:inline-flex;border:1px solid var(--line);border-radius:var(--radius-sm,5px);overflow:hidden;margin-left:auto}
+.slot-zoom-btn{border:0;background:transparent;color:var(--muted);padding:2px 7px;font:inherit;font-size:10px;cursor:pointer;line-height:1.35}
+.slot-zoom-btn:hover{color:var(--text);background:#202622}
+.slot-zoom-btn[aria-pressed=true]{color:var(--accent);background:#253023}
+.ring-slots-note{text-transform:uppercase;letter-spacing:.4px}
+.slot-bands{display:flex;flex-direction:column;gap:1px;margin-top:8px;border-radius:5px;overflow:hidden}
 .slot-row{display:flex;align-items:stretch;gap:7px;min-height:20px}
-.slot-index{width:14px;display:flex;align-items:center;justify-content:flex-end;font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}
+.slot-index{width:16px;display:flex;align-items:center;justify-content:flex-end;font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums;padding-right:2px}
+.slot-row[data-current=decode] .slot-index{color:#9fd4b6;font-weight:600}
+.slot-row[data-current=prefill] .slot-index{color:#e0b36a;font-weight:600}
+.slot-row[data-current=reserved] .slot-index{color:var(--orange);font-weight:600}
 .slot-band{display:block;flex:1;height:20px;background:var(--line)}
 .slot-seg{stroke:none}
 .slot-seg.prefill{fill:#e0b36a}

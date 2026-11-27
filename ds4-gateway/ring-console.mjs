@@ -307,10 +307,14 @@ function workerForDisplay(raw) {
   };
 }
 
+const DISK_WARN_BYTES = 80 * 1024 ** 3;
 function hardwareForDisplay(raw) {
-  const empty = {hardware_state: 'unknown', temperature_c: null, gpu_temperature_c: null, acpi_temperature_c: null, cpu_temperature_c: null, thermal_gap_c: null, thermal_warning: false, thermal_note: 'No thermal-zone sample is available.', clock_mhz: null, power_watts: null, memory_used_bytes: null, memory_total_bytes: null, accelerator_activity_pct: null, last_sample_at: null};
+  const empty = {hardware_state: 'unknown', temperature_c: null, gpu_temperature_c: null, acpi_temperature_c: null, cpu_temperature_c: null, thermal_gap_c: null, thermal_warning: false, thermal_note: 'No thermal-zone sample is available.', clock_mhz: null, power_watts: null, memory_used_bytes: null, memory_total_bytes: null, disk_free_bytes: null, disk_total_bytes: null, disk_scope: null, disk_warning: false, accelerator_activity_pct: null, last_sample_at: null};
   if (!raw) return empty;
   const current = isObject(raw.current) ? raw.current : {};
+  const diskFree = integer(current.disk_free_bytes);
+  const diskTotal = integer(current.disk_total_bytes);
+  const diskWarning = diskFree !== null && diskFree < DISK_WARN_BYTES;
   const temperatures = (Array.isArray(raw.temperature_current?.temperatures) ? raw.temperature_current.temperatures : [])
     .filter(row => row && typeof row === 'object' && typeof row.sensor === 'string' && Number.isFinite(row.celsius))
     .slice(0, 8)
@@ -346,6 +350,10 @@ function hardwareForDisplay(raw) {
     memory_used_bytes: integer(current.memory_used_bytes),
     memory_total_bytes: integer(current.memory_total_bytes),
     memory_scope: text(current.memory_scope, 24),
+    disk_free_bytes: diskFree,
+    disk_total_bytes: diskTotal,
+    disk_scope: text(current.disk_scope, 24),
+    disk_warning: diskWarning,
     accelerator_activity_pct: number(current.accelerator_activity_pct),
     accelerator_scope: text(current.accelerator_scope, 24),
     last_sample_at: timestamp(raw.last_sample_at) ?? number(current.time),

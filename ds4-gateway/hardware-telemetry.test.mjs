@@ -45,7 +45,21 @@ test('Spark parser labels unified host memory and accepts only measured module p
   assert.deepEqual(parseNvidiaLinux(valid,now),{time:now,memory_used_bytes:100663296,memory_total_bytes:134217728,memory_scope:'host_unified',accelerator_activity_pct:42,accelerator_scope:'gpu_kernel_time',power_watts:88.5,power_scope:'compute_module',clock_mhz:1200,clock_scope:'sm'});
   const partial=parseNvidiaLinux('DSG_HW_V1|131072,32768|,0,',now);assert.equal(partial.power_watts,undefined);assert.equal(partial.clock_mhz,undefined);assert.equal(partial.accelerator_activity_pct,0);
   for(const bad of ['',valid+'|private','DSG_HW_V1|x,y|x,y,z','DSG_HW_V1|x,y|,,'])assert.equal(parseNvidiaLinux(bad,now),null);
-  const command=nvidiaLinuxCommand(10000);assert.match(command,/module\.power\.draw\.instant/);assert.match(command,/MemAvailable/);assert.doesNotMatch(command,/memory\.used/);assert.throws(()=>nvidiaLinuxCommand(9000));
+  const command=nvidiaLinuxCommand(10000);assert.match(command,/module\.power\.draw\.instant/);assert.match(command,/MemAvailable/);assert.match(command,/df -Pk \//);assert.doesNotMatch(command,/memory\.used/);assert.throws(()=>nvidiaLinuxCommand(9000));
+});
+
+test('Spark V3 parser records root disk free and total bytes and rejects malformed disk fields',()=>{
+  const v3=parseNvidiaLinux('DSG_HW_V3|131072,32768|80,25.6,91,2177|1048576000,524288000',now);
+  assert.equal(v3.disk_total_bytes,1048576000*1024);
+  assert.equal(v3.disk_free_bytes,524288000*1024);
+  assert.equal(v3.disk_scope,'root');
+  assert.equal(v3.power_watts,80);
+  // Free > total is ignored safely without dropping the rest of the hardware sample.
+  const badDisk=parseNvidiaLinux('DSG_HW_V3|131072,32768|80,25.6,91,2177|100,200',now);
+  assert.equal(badDisk.disk_free_bytes,undefined);
+  assert.equal(badDisk.power_watts,80);
+  // Extra pipe fields remain rejected.
+  assert.equal(parseNvidiaLinux('DSG_HW_V3|131072,32768|80,25.6,91,2177|100,50|extra',now),null);
 });
 
 test('configuration is explicit, bounded and rejects arbitrary commands or paths',()=>{

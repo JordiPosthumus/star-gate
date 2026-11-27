@@ -14,6 +14,7 @@ const MEMORY_SCOPES=new Set(['host','host_unified']);
 const ACTIVITY_SCOPES=new Set(['gpu_kernel_time','accelerator']);
 const POWER_SCOPES=new Set(['compute_module','system','gpu_only']);
 const CLOCK_SCOPES=new Set(['sm','accelerator']);
+const DISK_SCOPES=new Set(['root']);
 const TEMPERATURE_SENSORS={smc_tf14:'gpu',smc_tf04:'cpu',nvidia_gpu:'gpu',cpu_package:'cpu',gpu:'gpu',ambient:'ambient',board:'board'};
 const ACPI_SENSOR=/^acpitz\d+$/;
 const temperatureScope=sensor=>Object.hasOwn(TEMPERATURE_SENSORS,sensor??'')?TEMPERATURE_SENSORS[sensor]:ACPI_SENSOR.test(String(sensor??''))?'board':null;
@@ -25,7 +26,7 @@ const temperatureScope=sensor=>Object.hasOwn(TEMPERATURE_SENSORS,sensor??'')?TEM
 export function nvidiaLinuxCommand(intervalMs){
   const seconds=intervalMs/1000;
   if(!Number.isInteger(seconds)||seconds<10||seconds>60)throw new Error('Hardware interval must be whole seconds from 10–60');
-  return `while :; do mem=$(awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{printf "%s,%s",t,a}' /proc/meminfo); gpu=$(timeout 3s nvidia-smi --query-gpu=module.power.draw.instant,power.draw,utilization.gpu,clocks.current.sm --format=csv,noheader,nounits -i 0 2>/dev/null | head -n 1 | tr -d ' '); case "$gpu" in *,*,*,*) ;; *) gpu=",$(timeout 3s nvidia-smi --query-gpu=power.draw,utilization.gpu,clocks.current.sm --format=csv,noheader,nounits -i 0 2>/dev/null | head -n 1 | tr -d ' ')" ;; esac; printf 'DSG_HW_V2|%s|%s\\n' "$mem" "$gpu"; sleep ${seconds}; done`;
+  return `while :; do mem=$(awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2}END{printf "%s,%s",t,a}' /proc/meminfo); gpu=$(timeout 3s nvidia-smi --query-gpu=module.power.draw.instant,power.draw,utilization.gpu,clocks.current.sm --format=csv,noheader,nounits -i 0 2>/dev/null | head -n 1 | tr -d ' '); case "$gpu" in *,*,*,*) ;; *) gpu=",$(timeout 3s nvidia-smi --query-gpu=power.draw,utilization.gpu,clocks.current.sm --format=csv,noheader,nounits -i 0 2>/dev/null | head -n 1 | tr -d ' ')" ;; esac; disk=$(df -Pk / 2>/dev/null | awk 'NR==2{printf "%s,%s",$2,$4}'); printf 'DSG_HW_V3|%s|%s|%s\\n' "$mem" "$gpu" "$disk"; sleep ${seconds}; done`;
 }
 
 export function nvidiaThermalCommand(intervalMs=60000){
@@ -42,9 +43,11 @@ const sampleShape=(raw,time=Date.now())=>{
   if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
   const at=finite(raw.time??time,1,Number.MAX_SAFE_INTEGER);if(at===null||at>time+5000)return null;
   const memoryTotal=finite(raw.memory_total_bytes,1,2**60),memoryUsed=finite(raw.memory_used_bytes,0,2**60);
+  const diskTotal=finite(raw.disk_total_bytes,1,2**60),diskFree=finite(raw.disk_free_bytes,0,2**60);
   const activity=finite(raw.accelerator_activity_pct,0,100),power=finite(raw.power_watts,0,5000),clock=finite(raw.clock_mhz,0,100000);
   const sample={time:at};
   if(memoryTotal!==null&&memoryUsed!==null&&memoryUsed<=memoryTotal&&MEMORY_SCOPES.has(raw.memory_scope))Object.assign(sample,{memory_used_bytes:memoryUsed,memory_total_bytes:memoryTotal,memory_scope:raw.memory_scope});
+  if(diskTotal!==null&&diskFree!==null&&diskFree<=diskTotal&&DISK_SCOPES.has(raw.disk_scope))Object.assign(sample,{disk_free_bytes:diskFree,disk_total_bytes:diskTotal,disk_scope:raw.disk_scope});
   if(activity!==null&&ACTIVITY_SCOPES.has(raw.accelerator_scope))Object.assign(sample,{accelerator_activity_pct:activity,accelerator_scope:raw.accelerator_scope});
   if(power!==null&&POWER_SCOPES.has(raw.power_scope))Object.assign(sample,{power_watts:power,power_scope:raw.power_scope});
   if(sample.power_watts!==undefined&&raw.power_sensor==='smc_pstr'&&raw.power_scope==='system')sample.power_sensor='smc_pstr';
@@ -91,12 +94,21 @@ export function parseNvidiaThermal(line,time=Date.now()){
 
 export function parseNvidiaLinux(line,time=Date.now()){
   if(typeof line!=='string'||line.length>MAX_LINE)return null;
-  const [tag,memory,gpu,...extra]=line.trim().split('|');if(!['DSG_HW_V1','DSG_HW_V2'].includes(tag)||extra.length)return null;
-  const fields=(gpu??'').split(','),gpuWatts=tag==='DSG_HW_V2'?fields.splice(1,1)[0]:null;
+  const [tag,memory,gpu,...extra]=line.trim().split('|');
+  if(!['DSG_HW_V1','DSG_HW_V2','DSG_HW_V3'].includes(tag))return null;
+  if(tag!=='DSG_HW_V3'&&extra.length)return null;
+  if(tag==='DSG_HW_V3'&&extra.length>1)return null;
+  const fields=(gpu??'').split(','),gpuWatts=['DSG_HW_V2','DSG_HW_V3'].includes(tag)?fields.splice(1,1)[0]:null;
   const [totalKiB,availableKiB,...memoryExtra]=(memory??'').split(','),[watts,activity,clock,...gpuExtra]=fields;
   if(memoryExtra.length||gpuExtra.length)return null;
   const total=finite(totalKiB,1,2**50),available=finite(availableKiB,0,2**50),raw={time};
   if(total!==null&&available!==null&&available<=total)Object.assign(raw,{memory_used_bytes:(total-available)*1024,memory_total_bytes:total*1024,memory_scope:'host_unified'});
+  if(tag==='DSG_HW_V3'&&extra[0]){
+    const [diskTotalKiB,diskFreeKiB,...diskExtra]=extra[0].split(',');
+    if(diskExtra.length)return null;
+    const dTotal=finite(diskTotalKiB,1,2**50),dFree=finite(diskFreeKiB,0,2**50);
+    if(dTotal!==null&&dFree!==null&&dFree<=dTotal)Object.assign(raw,{disk_total_bytes:dTotal*1024,disk_free_bytes:dFree*1024,disk_scope:'root'});
+  }
   if(finite(activity,0,100)!==null)Object.assign(raw,{accelerator_activity_pct:Number(activity),accelerator_scope:'gpu_kernel_time'});
   if(finite(watts,0,5000)!==null)Object.assign(raw,{power_watts:Number(watts),power_scope:'compute_module'});
   else if(finite(gpuWatts,0,5000)!==null)Object.assign(raw,{power_watts:Number(gpuWatts),power_scope:'gpu_only'});

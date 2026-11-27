@@ -640,7 +640,7 @@ export async function runDashboard(configPath, port) {
   const serverRecords=new ServerRecords(config.server_records_directory);
   let cachedSnapshot=null,snapshotAt=0;
   const snapshot = () => {
-    const now=Date.now();if(cachedSnapshot&&now-snapshotAt<1000)return cachedSnapshot;
+    const now=Date.now();if(cachedSnapshot&&now-snapshotAt<500)return cachedSnapshot;
     snapshotAt=now;
     const hardwareMachines=physicalMachines.map(id=>({id,hardware:hardware.snapshot(id)}));
     const ringWatchdog=ringMetadata.available?readWatchdogState({metadata:ringMetadata,runtimeDir:path.dirname(config.state_file),now}):null;
@@ -699,7 +699,7 @@ export async function runDashboard(configPath, port) {
   }:null, powerTools, clockControl, clockRing, soul:createSoulStore(hermesHome(config)), brain:createBrainStore(hermesHome(config)), memory:createMemoryView(hermesHome(config))});
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   operations?.bind(server.address().port);
-  await poll(); endpointTelemetry.poll(); const interval = setInterval(poll, 2000), endpointTimer=setInterval(()=>endpointTelemetry.poll(),2000), historyTimer=setInterval(()=>{monitoringHistory.save(activity,endpointTelemetry);temperatureHistory.save();},10000);
+  await poll(); endpointTelemetry.poll(); const interval = setInterval(poll, 1000), endpointTimer=setInterval(()=>endpointTelemetry.poll(),1500), historyTimer=setInterval(()=>{monitoringHistory.save(activity,endpointTelemetry);temperatureHistory.save();},10000);
   const close = () => { monitoringHistory.save(activity,endpointTelemetry);temperatureHistory.save();endpointTelemetry.close(); closed = true; clearInterval(interval);clearInterval(endpointTimer);clearInterval(historyTimer);operations?.close();hardware.close(); for (const t of timers) clearTimeout(t); for (const child of children) child.kill(); server.closeAllConnections(); server.close(); process.removeListener('SIGTERM', close); process.removeListener('SIGINT', close); };
 
   process.once('SIGTERM', close); process.once('SIGINT', close);
