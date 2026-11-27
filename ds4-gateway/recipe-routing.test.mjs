@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PrefixAffinityCache, activePrefillCount, chooseRecipePlacement, extractPrefixFingerprint,
+  PrefixAffinityCache, SessionPromptTracker, activePrefillCount, chooseRecipePlacement,
+  classifySessionDelta, extractPrefixFingerprint,
 } from './recipe-routing.mjs';
 
 const makeNode = (id, {active = 0, queued = 0, capacity = 8, placementSeq = 0, prefills = 0} = {}) => ({
@@ -128,4 +129,51 @@ test('activePrefillCount combines gateway phase with fresh vLLM engine counters'
   assert.equal(activePrefillCount(n, n.activeJobs, {connected: true, at: 900, running: 3, decoding_requests: 1}, 1000), 2);
   // Stale engine telemetry is ignored.
   assert.equal(activePrefillCount(n, n.activeJobs, {connected: true, at: 100, running: 4, decoding_requests: 0}, 10000), 1);
+});
+
+test('SessionPromptTracker and classifySessionDelta distinguish warm short deltas, large deltas, and compactions', () => {
+  let now = 100_000;
+  const tracker = new SessionPromptTracker({ttlMs: 60_000, maxEntries: 2, now: () => now});
+  tracker.record('sess-a', {nodeId: 'ds41f-ring', promptTokens: 200_000, cachedTokens: 196_000});
+  assert.equal(tracker.size(), 1);
+
+  // Same node, 2 minutes later, +1,200 tokens -> warm short delta.
+  now += 2 * 60_000;
+  // Re-record within TTL window to test freshness cleanly.
+  const tracker2 = new SessionPromptTracker({ttlMs: 3_600_000, maxEntries: 4, now: () => now});
+  tracker2.record('sess-a', {nodeId: 'ds41f-ring', promptTokens: 200_000});
+  now += 120_000;
+  const warmShort = classifySessionDelta(tracker2.get('sess-a'), {nodeId: 'ds41f-ring', promptTokens: 201_200, now});
+  assert.equal(warmShort.kind, 'warm_short_delta');
+  assert.equal(warmShort.warmShortDelta, true);
+  assert.equal(warmShort.compacted, false);
+  assert.equal(warmShort.estimatedDeltaTokens, 1200);
+
+  // Same node, huge +40,000 new tokens -> warm_large_delta (not fast-pathed).
+  const warmLarge = classifySessionDelta(tracker2.get('sess-a'), {nodeId: 'ds41f-ring', promptTokens: 240_000, now});
+  assert.equal(warmLarge.kind, 'warm_large_delta');
+  assert.equal(warmLarge.warmShortDelta, false);
+  assert.equal(warmLarge.compacted, false);
+
+  // Client compacted 200K -> 120K (< 85%) -> compacted!
+  const compacted = classifySessionDelta(tracker2.get('sess-a'), {nodeId: 'ds41f-ring', promptTokens: 120_000, now});
+  assert.equal(compacted.kind, 'compacted');
+  assert.equal(compacted.compacted, true);
+  assert.equal(compacted.warmShortDelta, false);
+  assert.equal(compacted.previousPromptTokens, 200_000);
+
+  // Stale (>15m) turn is not treated as a warm short delta.
+  const stale = classifySessionDelta(tracker2.get('sess-a'), {nodeId: 'ds41f-ring', promptTokens: 200_500, now: now + 20 * 60_000});
+  assert.equal(stale.kind, 'cold_or_stale');
+  assert.equal(stale.warmShortDelta, false);
+
+  // Different node is never a warm short delta.
+  const otherNode = classifySessionDelta(tracker2.get('sess-a'), {nodeId: 'ds41f-ring2', promptTokens: 200_500, now});
+  assert.equal(otherNode.kind, 'cold_or_stale');
+  assert.equal(otherNode.warmShortDelta, false);
+
+  // Small prompt shrinking (<16K prev) is not treated as a large compaction.
+  tracker2.record('sess-small', {nodeId: 'ds41f-ring', promptTokens: 8000});
+  const smallShrink = classifySessionDelta(tracker2.get('sess-small'), {nodeId: 'ds41f-ring', promptTokens: 4000, now});
+  assert.equal(smallShrink.compacted, false);
 });

@@ -78,9 +78,15 @@ events. The same numbers appear in the operator status payload and the dashboard
 
 Requests that are held are **not** rejected and **not** answered partially.
 `request_long_chat_held` and `request_long_chat_resumed` events in the gateway
-log mark the transitions, including how long a request waited. Only admitted
-requests at or above `min_prompt_tokens` occupy a long-chat slot; short prompts
-never consume long-chat slots. Keyless and brand-new long chats spill
+log mark the transitions, including how long a request waited. Only admitted requests at or above `min_prompt_tokens` occupy a long-chat slot;
+short prompts never consume long-chat slots. Recently-active same-ring sessions
+whose prompt grew by at most 6,144 tokens (within 15 minutes) are classified as
+`warm_short_delta`: because their prefix is already resident and vLLM coalesces
+short cached deltas into a single chunked-prefill step, they neither wait behind
+nor consume heavy prefill slots. When a keyed session compacts/truncates its
+prompt below 85% of a ≥16K prior turn while its home ring is busy, Star Gate may
+opportunistically re-home that turn to a quieter eligible peer ring at zero
+cache cost (`request_compaction_rehomed`). Keyless and brand-new long chats spill
 immediately to an eligible peer ring that has free long-chat slots, and held
 keyed requests can spill once the automatic affinity wait threshold elapses.
 

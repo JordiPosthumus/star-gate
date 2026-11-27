@@ -67,10 +67,11 @@ export function resolveLongChat(raw) {
 // counting the request under evaluation. It is sanitised to zero when the
 // caller cannot supply a count, because a garbage count must never fabricate a
 // hold.
-export function longChatAdmission(settings, inFlightLong, promptTokens) {
+export function longChatAdmission(settings, inFlightLong, promptTokens, options = {}) {
   const gate = resolveLongChat(settings);
   const inFlight = tokenCount(inFlightLong) ?? 0;
   const prompt = tokenCount(promptTokens);
+  const warmShortDelta = options?.warmShortDelta === true;
   const result = {
     enabled: gate.enabled,
     admitted: true,
@@ -86,6 +87,10 @@ export function longChatAdmission(settings, inFlightLong, promptTokens) {
   if (gate.min_prompt_tokens === null || gate.slots === null) return Object.freeze({ ...result, reason: 'settings_incomplete' });
   if (prompt === null) return Object.freeze({ ...result, reason: 'prompt_unestimated' });
   if (prompt < gate.min_prompt_tokens) return Object.freeze({ ...result, reason: 'below_threshold' });
+  // A recently-active same-node session adding a small delta (<= 6,144 tokens)
+  // already has its KV pages resident and coalesces cleanly in one GPU prefill
+  // step; it should not block behind or occupy a heavy cold-prefill slot.
+  if (warmShortDelta) return Object.freeze({ ...result, admitted: true, reason: 'warm_short_delta' });
   const available = inFlight < gate.slots;
   return Object.freeze({ ...result, admitted: available, reason: available ? 'slot_available' : 'long_chat_slots_busy' });
 }

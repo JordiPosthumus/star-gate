@@ -108,6 +108,20 @@ test('countInFlightLong never counts short or fail-open admitted jobs as long ch
   assert.equal(countInFlightLong(jobs, settings), 1, 'only the admitted >=64K job occupies a long-chat slot');
 });
 
+test('warm short-delta continuations bypass and do not occupy heavy cold-prefill LongChat slots', () => {
+  const warmDecision = longChatAdmission(settings, 2, 250000, {warmShortDelta: true});
+  assert.equal(warmDecision.admitted, true);
+  assert.equal(warmDecision.reason, 'warm_short_delta');
+  const coldDecision = longChatAdmission(settings, 2, 250000, {warmShortDelta: false});
+  assert.equal(coldDecision.admitted, false);
+  assert.equal(coldDecision.reason, 'long_chat_slots_busy');
+  const jobs = [
+    {promptTokensEstimate: 250000, longChat: {...warmDecision, at: 1}},
+    {promptTokensEstimate: 250000, longChat: {...longChatAdmission(settings, 0, 250000), at: 2}},
+  ];
+  assert.equal(countInFlightLong(jobs, settings), 1, 'warm short-delta turn must not consume a heavy LongChat slot');
+});
+
 test('countInFlightLong reads the estimate from the KV admission record too', () => {
   const jobs = [{ kvAdmission: { prompt_tokens_estimate: 200000 } }, { kvAdmission: { prompt_tokens_estimate: 500 } }];
   assert.equal(countInFlightLong(jobs, settings), 1);

@@ -17,6 +17,12 @@ import {createHash} from 'node:crypto';
 export const DEFAULT_PREFIX_TTL_MS = 30 * 60 * 1000;
 export const DEFAULT_PREFIX_MAX_ENTRIES = 1024;
 export const DEFAULT_COLD_PREFILL_TOKENS = 16000;
+export const DEFAULT_SESSION_PROMPT_TTL_MS = 60 * 60 * 1000;
+export const DEFAULT_SESSION_PROMPT_MAX_ENTRIES = 2048;
+export const DEFAULT_WARM_DELTA_WINDOW_MS = 15 * 60 * 1000;
+export const DEFAULT_WARM_DELTA_MAX_TOKENS = 6144;
+export const DEFAULT_COMPACTION_RATIO = 0.85;
+export const DEFAULT_COMPACTION_MIN_PREV_TOKENS = 16384;
 const MAX_PREFIX_CHARS = 8192;
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -134,6 +140,114 @@ export class PrefixAffinityCache {
   size() {
     return this.entries.size;
   }
+}
+
+// Bounded in-memory tracker of each keyed session's last observed prompt size
+// and worker. Used to distinguish warm short-delta continuations (which vLLM
+// coalesces into a single chunked-prefill step) from heavy cold prefills, and
+// to detect client-side prompt compaction where prefix locality is already lost.
+export class SessionPromptTracker {
+  constructor({
+    ttlMs = DEFAULT_SESSION_PROMPT_TTL_MS,
+    maxEntries = DEFAULT_SESSION_PROMPT_MAX_ENTRIES,
+    now = () => Date.now(),
+  } = {}) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+    this.now = now;
+    this.entries = new Map();
+  }
+
+  get(sessionKey, at = this.now()) {
+    if (typeof sessionKey !== 'string' || !sessionKey) return null;
+    const entry = this.entries.get(sessionKey);
+    if (!entry) return null;
+    if (at - entry.updatedAt > this.ttlMs) {
+      this.entries.delete(sessionKey);
+      return null;
+    }
+    return entry;
+  }
+
+  record(sessionKey, {nodeId, promptTokens, cachedTokens = null} = {}, at = this.now()) {
+    if (typeof sessionKey !== 'string' || !sessionKey) return;
+    if (typeof nodeId !== 'string' || !nodeId) return;
+    if (!Number.isSafeInteger(promptTokens) || promptTokens <= 0) return;
+    this.entries.delete(sessionKey);
+    this.entries.set(sessionKey, {
+      nodeId,
+      promptTokens,
+      cachedTokens: Number.isSafeInteger(cachedTokens) && cachedTokens >= 0 ? cachedTokens : null,
+      updatedAt: at,
+    });
+    if (this.entries.size > this.maxEntries) {
+      for (const [key, entry] of this.entries) {
+        if (at - entry.updatedAt > this.ttlMs || this.entries.size > this.maxEntries) {
+          this.entries.delete(key);
+        }
+        if (this.entries.size <= this.maxEntries) break;
+      }
+    }
+  }
+
+  size() {
+    return this.entries.size;
+  }
+}
+
+// Classify an incoming keyed turn relative to the session's last recorded turn.
+// - compacted: prompt shrank below `compactionRatio` of a >=16K previous prompt;
+//   the client rewrote/truncated history so existing KV prefix locality is gone.
+// - warm_short_delta: same worker within `warmWindowMs` and prompt grew by at
+//   most `warmDeltaMaxTokens` (spark-ds41f 6,144-token coalescing chunk budget).
+// - warm_large_delta: same worker, but a large new chunk must be prefilled.
+export function classifySessionDelta(prev, {
+  nodeId = null,
+  promptTokens = null,
+  now = Date.now(),
+  warmWindowMs = DEFAULT_WARM_DELTA_WINDOW_MS,
+  warmDeltaMaxTokens = DEFAULT_WARM_DELTA_MAX_TOKENS,
+  compactionRatio = DEFAULT_COMPACTION_RATIO,
+  compactionMinPrevTokens = DEFAULT_COMPACTION_MIN_PREV_TOKENS,
+} = {}) {
+  if (!prev || !Number.isFinite(promptTokens) || promptTokens < 0 || !Number.isFinite(prev.promptTokens) || prev.promptTokens <= 0) {
+    return Object.freeze({
+      kind: 'unknown',
+      estimatedDeltaTokens: Number.isFinite(promptTokens) ? promptTokens : null,
+      compacted: false,
+      warmShortDelta: false,
+      previousPromptTokens: prev?.promptTokens ?? null,
+    });
+  }
+  if (prev.promptTokens >= compactionMinPrevTokens && promptTokens < prev.promptTokens * compactionRatio) {
+    return Object.freeze({
+      kind: 'compacted',
+      estimatedDeltaTokens: promptTokens,
+      compacted: true,
+      warmShortDelta: false,
+      previousPromptTokens: prev.promptTokens,
+    });
+  }
+  const sameNode = typeof nodeId === 'string' && nodeId === prev.nodeId;
+  const fresh = Number.isFinite(prev.updatedAt) && now >= prev.updatedAt && (now - prev.updatedAt) <= warmWindowMs;
+  if (sameNode && fresh) {
+    const delta = Math.max(0, promptTokens - prev.promptTokens);
+    const warmShortDelta = delta <= warmDeltaMaxTokens;
+    return Object.freeze({
+      kind: warmShortDelta ? 'warm_short_delta' : 'warm_large_delta',
+      estimatedDeltaTokens: delta,
+      compacted: false,
+      warmShortDelta,
+      previousPromptTokens: prev.promptTokens,
+    });
+  }
+  return Object.freeze({
+    kind: 'cold_or_stale',
+    estimatedDeltaTokens: promptTokens,
+    compacted: false,
+    warmShortDelta: false,
+    previousPromptTokens: prev.promptTokens,
+  });
 }
 
 // Estimate how many jobs on `node` are currently in the prefill phase.

@@ -50,7 +50,7 @@ import {JsonUsageObserver} from './json-usage.mjs';
 import {SessionTransplant,validateSessionTransplantConfig} from './session-transplant.mjs';
 import {AffinityStore} from './affinity-store.mjs';
 import {UsageObserver} from './usage-observer.mjs';
-import {PrefixAffinityCache,chooseRecipePlacement,extractPrefixFingerprint} from './recipe-routing.mjs';
+import {PrefixAffinityCache,SessionPromptTracker,chooseRecipePlacement,classifySessionDelta,extractPrefixFingerprint} from './recipe-routing.mjs';
 export {AffinityStore,UsageObserver};
 
 // Quarantine threshold: how many qualifying ENGINE failures a worker may
@@ -146,6 +146,9 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const recipeSoftDecodeSlots=config.recipe_soft_decode_slots??null;
   const prefixAffinityEnabled=config.prefix_affinity_enabled===true;
   const prefixAffinity=new PrefixAffinityCache();
+  const sessionPrompts=new SessionPromptTracker();
+  let warmShortDeltaFastPaths=0;
+  let compactionRehomes=0;
   validateSessionTransplantConfig(config);
   const timeRouting=config.routing_time_enabled===true;
   // Bounded clocks for work the gateway owns. These are intentionally shorter
@@ -492,7 +495,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const mediaSetup=mediaJobs?createMediaSetup(serviceConfig,store,{directory:path.join(path.dirname(config.state_file),'media-setup'),workers:()=>nodes.map(definition),binding:(id,c)=>{const n=nodes.find(n=>n.id===id);return !!n&&recovery.binding(n,c);},isEnabled:()=>!draining&&capabilityStatus().media,isInspectionEnabled:()=>capabilityStatus().inspection,isAllowed:mediaHosts.allowed}):null;
   const rebalanceEnabled=()=>capabilityStatus().rebalance;
   const allocationStatus=slot=>slot.turnAllocation?{turns_used:slot.turnAllocation.used,remaining:Math.max(0,conversationTurns()-slot.turnAllocation.used),waiting_for_next_turn:!slot.active&&slot.turnAllocation.until>performance.now(),idle_remaining_ms:Math.max(0,Math.ceil(slot.turnAllocation.until-performance.now()))}:null;
-  const stats = () => ({ version: 1, recipe_routing:{soft_decode_slots:recipeSoftDecodeSlots,prefix_affinity_enabled:prefixAffinityEnabled,prefix_cache_size:prefixAffinity.size(),pruned_sessions:store.prunedCount??0}, genie_capabilities:capabilityStatus(), session_transplant:sessionTransplant.status(), genie_thinking:genieThinking(), serving_profiles:profiles, conversation_turns:conversationTurns(),conversation_turn_idle_ms:conversationTurnIdleMs, model_routes:routes?Object.fromEntries([...routes].map(([name,workers])=>[name,[...workers]])):null, agent_api_version:1, maintenance_lock_version:1,client_watch_version:1,client_watch:clientWatch.snapshot(), pi_client_version:1,pi_client:piClientForDisplay(piClientReports.snapshot()), model: config.model, context_length: contextLimit(), queue_timeout_ms:queueTimeoutMs(), request_timeout_ms:config.request_timeout_ms??14400000, direct_reserve:{enabled:directReserveEnabled(),release_ms:directReserveMs(),reserved:nodes.filter(n=>directReserved(n)).map(n=>n.id)},kv_gate_control:true, draining,startup:{...startup}, dataset:dataset.snapshot(), routing_shadow:shadow.snapshot(),routing_metrics:routingTelemetry?nodes.map(node=>{const metrics=routingTelemetry.snapshot(node.id);if(!metrics)return {id:node.id,url:node.url,metrics:null};const {request_rows,...display}=metrics;return {id:node.id,url:node.url,metrics:display};}):null,routing_time:{...routingObservations.snapshot(),margin_seconds:routingMargin()},routing_v2:{...laneSpeeds.status(nodes.map(n=>n.id)),decisions_enabled:routingV2Enabled,shadow:routingV2Shadow,last:routingV2Last},recovery:{...recovery.status(),pair_enrollment:pairEnrollment.status(),omlx_enrollment:omlxEnrollment.status()},protections:visionProtection.status(),
+  const stats = () => ({ version: 1, recipe_routing:{soft_decode_slots:recipeSoftDecodeSlots,prefix_affinity_enabled:prefixAffinityEnabled,prefix_cache_size:prefixAffinity.size(),session_prompts_tracked:sessionPrompts.size(),warm_short_delta_fast_paths:warmShortDeltaFastPaths,compaction_rehomes:compactionRehomes,pruned_sessions:store.prunedCount??0}, genie_capabilities:capabilityStatus(), session_transplant:sessionTransplant.status(), genie_thinking:genieThinking(), serving_profiles:profiles, conversation_turns:conversationTurns(),conversation_turn_idle_ms:conversationTurnIdleMs, model_routes:routes?Object.fromEntries([...routes].map(([name,workers])=>[name,[...workers]])):null, agent_api_version:1, maintenance_lock_version:1,client_watch_version:1,client_watch:clientWatch.snapshot(), pi_client_version:1,pi_client:piClientForDisplay(piClientReports.snapshot()), model: config.model, context_length: contextLimit(), queue_timeout_ms:queueTimeoutMs(), request_timeout_ms:config.request_timeout_ms??14400000, direct_reserve:{enabled:directReserveEnabled(),release_ms:directReserveMs(),reserved:nodes.filter(n=>directReserved(n)).map(n=>n.id)},kv_gate_control:true, draining,startup:{...startup}, dataset:dataset.snapshot(), routing_shadow:shadow.snapshot(),routing_metrics:routingTelemetry?nodes.map(node=>{const metrics=routingTelemetry.snapshot(node.id);if(!metrics)return {id:node.id,url:node.url,metrics:null};const {request_rows,...display}=metrics;return {id:node.id,url:node.url,metrics:display};}):null,routing_time:{...routingObservations.snapshot(),margin_seconds:routingMargin()},routing_v2:{...laneSpeeds.status(nodes.map(n=>n.id)),decisions_enabled:routingV2Enabled,shadow:routingV2Shadow,last:routingV2Last},recovery:{...recovery.status(),pair_enrollment:pairEnrollment.status(),omlx_enrollment:omlxEnrollment.status()},protections:visionProtection.status(),
     genie_admission_version:1,genie_flexible_assignment:true,placement_policy:timeRouting?(routingV2Enabled?'completion_time_v2':'completion_time_v1'):'live_load_v1',capacity_basis:'configured_gateway_admissions',continuity:{schema:1,recent_rejections:rejections.slice(0,20),safe_retry_contract:true,queued_relocation:true,automatic_relocation:true,automatic_relocation_scope:automaticRelocationScope,automatic_affinity_rebalance_min_wait_ms:automaticAffinityWait,patient_wait:true,
       relocation:{completed:relocation.completed,rejected:relocation.rejected,offers:relocationOffers().length,genie_enabled:rebalanceEnabled(),genie_offers:genieRelocationOffers(),diagnostics:relocationDiagnostics(),last:relocation.last},
       waiting:waiting.length,oldest_wait_seconds:waiting.length?Math.max(0,(performance.now()-oldestQueued(waiting).createdMono)/1000):null,
@@ -970,6 +973,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       }
       if(gate){
         releaseForLongChat(job,node,'admitted');
+        if(gate.decision.reason==='warm_short_delta'&&!job.warmShortDeltaCounted){job.warmShortDeltaCounted=true;warmShortDeltaFastPaths++;}
         if(gate.decision.prompt_tokens!==null)job.longChat={...gate.decision,at:Date.now()};
       }
       job.longChatBodyPending=false;
@@ -1108,8 +1112,10 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     const settings=resolveLongChat(node.admission?.long_chat);
     if(!settings.enabled)return null;
     const estimate=job.promptEstimateFromBody===true?job.promptTokensEstimate:null;
+    const prev=job.key?sessionPrompts.get(job.key):null;
+    const delta=prev&&estimate!==null?classifySessionDelta(prev,{nodeId:node.id,promptTokens:estimate}):null;
     const inFlight=countInFlightLong(activeJobs(node),settings);
-    return {settings,in_flight:inFlight,decision:longChatAdmission(settings,inFlight,estimate)};
+    return {settings,in_flight:inFlight,decision:longChatAdmission(settings,inFlight,estimate,{warmShortDelta:delta?.warmShortDelta===true})};
   }
   function holdForLongChat(job,node,gate){
     job.longChatHold={held:true,reason:gate.decision.reason,slots:gate.decision.slots,
@@ -1367,6 +1373,12 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
           log('vision_image_rescued',{request_id:job.id,node:node.id,images:job.visionNormalized.images,formats:job.visionNormalized.formats});
         }
         else if(!['vision_guidance','client_cancelled'].includes(outcome))visionProtection.record('failed',{reason:'normalized_retry_failed',node:node.id});
+      }
+      if(job.key&&outcome==='complete'){
+        const recordedPrompt=Number.isSafeInteger(observer.usage?.prompt_tokens)?observer.usage.prompt_tokens:(job.promptEstimateFromBody&&Number.isSafeInteger(job.promptTokensEstimate)?job.promptTokensEstimate:null);
+        if(Number.isSafeInteger(recordedPrompt)&&recordedPrompt>0){
+          sessionPrompts.record(job.key,{nodeId:node.id,promptTokens:recordedPrompt,cachedTokens:Number.isSafeInteger(observer.usage?.cached_tokens)?observer.usage.cached_tokens:null});
+        }
       }
       log('request_finished', { request_id: job.id, node: node.id, session: job.key?.slice(0, 12), outcome,
         route:job.route, client:job.client, http_status:clientStatus??response?.statusCode??null,
@@ -1926,6 +1938,27 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
           if(pathOnly==='/v1/chat/completions'||pathOnly==='/v1/messages'){
             job.promptTokensEstimate=promptTokensFromBody(body).tokens;
             job.promptEstimateFromBody=true;
+            if(job.key&&!job.cancelled&&!job.dispatched&&!job.upstream&&!job.recordedDecision&&job.fixedHome){
+              const prev=sessionPrompts.get(job.key);
+              const delta=classifySessionDelta(prev,{nodeId:job.fixedHome.id,promptTokens:job.promptTokensEstimate});
+              job.sessionDelta=delta;
+              // Client compacted/truncated its prompt so existing prefix cache
+              // on the home ring is already gone: opportunistically re-home to
+              // a quieter peer ring when the home ring is busy and no other
+              // turn for this session is currently active.
+              const homeBusy=activeCount(job.fixedHome)+job.fixedHome.queue.length>=(recipeSoftDecodeSlots??1);
+              if(delta.compacted&&homeBusy&&!sessionWork(nodes,job.key)){
+                const candidates=nodes.filter(n=>n.healthy&&!n.drained&&!n.quarantine&&!n.recovering&&!n.removed&&allowsWorker(job.modelRoute,n)&&hasCapacity(n));
+                const refined=placementChoice(candidates,{incomingPromptTokens:job.promptTokensEstimate,isColdPrompt:true});
+                if(refined&&refined!==job.fixedHome&&(activeCount(refined)+refined.queue.length)<(activeCount(job.fixedHome)+job.fixedHome.queue.length)){
+                  const prevHome=job.fixedHome;
+                  job.fixedHome=refined;
+                  job.affinity='compaction_rehomed';
+                  compactionRehomes++;
+                  log('request_compaction_rehomed',{request_id:job.id,session:job.key.slice(0,12),source:prevHome.id,destination:refined.id,prev_prompt_tokens:prev.promptTokens,prompt_tokens:job.promptTokensEstimate});
+                }
+              }
+            }
             if(prefixAffinityEnabled&&!job.key){
               job.prefixFingerprint=extractPrefixFingerprint(body);
               // If the keyless job is still parked awaiting body inspection,
