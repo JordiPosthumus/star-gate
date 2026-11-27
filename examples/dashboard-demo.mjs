@@ -36,22 +36,6 @@ workers[2].last_requested_thinking = { status:'specified', fields:{reasoning_eff
 workers[2].last_request_finished_at = new Date(now-120000).toISOString();
 const recovery={configured:true,automatic:false,workers:workers.slice(0,2).map(w=>({worker_id:w.id,state:'healthy',eligible:false,reason:'no_current_fatal_evidence'})),operations:[]};
 const dataset={enabled:true,written:4200,bytes:18*1048576,pending:0,dropped:0,finished:312,missing_usage:2,truncated:3,failed_or_cancelled:1,last_write:now};
-const genie={enabled:true,busy:false,source:'primary',memory,
-  status(){return {configured:true,enabled:this.enabled,busy:this.busy,question:this.questionReceipt??null,source:this.source,fallback_available:true,last_served_by:'pool_assigned',provider_actions:[{id:'synthetic-assignment',time:now-60000,served_by:'pool_assigned',served_on:'mac-ultra'}],mode:'bounded-recovery',last_check:now-60000,memory:memory?{...memory.status(),...memory.retrieve(snapshot)}:null,
-    hardening_notes:[{candidate_id:'f'.repeat(24),title:'Exercise incomplete-stream continuation',suggestion:'Change: Regression-test the existing incomplete-stream boundary.\nTest: End a scripted upstream stream without a terminal event.\nExpected (not yet verified): The client sees incomplete-stream evidence; no replay occurs.',failure_class:'request_failure',scope:'sparkB',reason:'incomplete_sse',observed_at:new Date(now-90000).toISOString(),continuity:'unknown',at:now-60000,revision:1,durable:true}],
-    reports:[{id:'synthetic-review',time:now-60000,evidence_at:now-62000,source:'demo',text:'Synthetic demonstration, not a live assessment. One request is waiting at its session home while the Mac is idle. That preserves cache locality; it does not prove the fastest completion time. Compare warm-home wait against measured cache acquisition elsewhere before changing placement.',actions_taken:[]}],
-    ticker:{state:this.enabled?'ready':'off',evidence_at:now-62000,entries:[
-      {severity:'warning',text:'Demo: one request is waiting at a busy session home.',recommendation:'Compare its warm-cache wait with idle-server acquisition cost.'},
-      {severity:'good',text:'Demo: three healthy servers; the Mac has a free request slot.'},
-      {severity:'info',text:'Demo: operational request and cache evidence is synthetic.'}]}};},
-  setEnabled(value){this.enabled=value===true;return this.status();},
-  setSource(value){if(!['primary','pool'].includes(value))throw new Error('Unknown demo source');this.source=value;return this.status();},
-  async ask(){return this.status();},
-  submit(question){
-    if(this.busy)throw new Error('Synthetic review is busy');this.busy=true;
-    const receipt={id:'synthetic-question-'+Date.now(),state:'queued',submitted_at:Date.now()};this.questionReceipt=receipt;
-    receipt.state='answered';receipt.finished_at=Date.now();this.busy=false;return {...receipt};
-  }};
 const events = Array.from({length:8},(_,i)=>({
   time:new Date(now-(8-i)*37000).toISOString(),event:'request_finished',node:workers[i%3].id,
   request_id:`${(0xa1b2c300+i).toString(16)}-0000-4000-8000-000000000000`,outcome:i===1?'client_cancelled':'complete',queue_ms:i===4?4200:0,elapsed_ms:12340+i*3700,
@@ -257,7 +241,6 @@ return createDashboard(()=>({...snapshot,time:Date.now(),gateway_at:Date.now(),
     rejected_events:0,evicted_records:0,fleet_speed:{status:'ready',partial_history:false},
     note:'Synthetic demonstration rows. No real dataset is connected.'}),
   currentJobs,
-  memory,
 });
 }
 if(isMain(import.meta.url)) {

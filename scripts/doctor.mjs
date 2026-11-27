@@ -23,7 +23,6 @@ try {
   const hardware=hardwareTelemetryConfig(c.hardware_telemetry);
   const clock=clockControlConfig(c.clock_control);
   const warnings=[];
-  const genie={configured:false,mode:'removed',detail:'Gateway-only mode'};
   const registry={present:false,configured_workers:configuredNodes.length,durable_workers:null,configured_workers_missing:0,recovery_bindings_differ:0};
   if(fs.existsSync(c.state_file)){
     const state=JSON.parse(fs.readFileSync(c.state_file,'utf8'));
@@ -68,5 +67,5 @@ try {
     if(c.ui_worker_management!==true||!c.control_socket)warnings.push('GPU clock control is enrolled but operator controls are disabled; the dashboard cannot expose it.');
     for(const machine of clock.workers.keys())if(!hardware.workers.has(machine))warnings.push('GPU clock control names a machine without a hardware telemetry adapter; its measured clock will stay unknown.');
   }
-  console.log(JSON.stringify({ok:true,read_only:true,config:filename,workers:nodes.length,worker_registry:registry,genie,gateway_port:c.port,gateway_core_port:core,continuity_door:continuityEnabled(c),dashboard_port:ui,context_length:c.context_length,clock_control:clock.enabled?{machines:clock.workers.size,min_mhz:clock.min_mhz,max_mhz:clock.max_mhz}:false,warnings},null,2));
+  console.log(JSON.stringify({ok:true,read_only:true,config:filename,workers:nodes.length,worker_registry:registry,gateway_port:c.port,gateway_core_port:core,continuity_door:continuityEnabled(c),dashboard_port:ui,context_length:c.context_length,clock_control:clock.enabled?{machines:clock.workers.size,min_mhz:clock.min_mhz,max_mhz:clock.max_mhz}:false,warnings},null,2));
 }catch(error){console.error(error.message);process.exitCode=1;}

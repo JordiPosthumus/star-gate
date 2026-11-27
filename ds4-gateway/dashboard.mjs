@@ -1,7 +1,4 @@
 import {gzip} from 'node:zlib';
-import {createMemoryView} from './hermes-memory.mjs';
-import {createBrainStore} from './hermes-brain.mjs';
-import {createSoulStore,hermesHome} from './hermes-profile.mjs';
 import {createNativeMediaStatus} from './native-media-status.mjs';
 import {fleetMediaWorkloads} from './media-workloads.mjs';
 import {machinesFor} from './fleet-machines.mjs';
@@ -92,12 +89,6 @@ function sessionTransplantForDisplay(raw){
   return {schema:1,enabled:raw.enabled===true,disabled_reason:str(raw.disabled_reason,120),mode:raw.mode==='active'?'active':'observe',paused:raw.paused===true,paused_reason:str(raw.paused_reason,120),paused_at:str(raw.paused_at,40),rings,share:num(raw.share),threshold:{min_share:num(raw.threshold?.min_share),min_busy_finishes:int(raw.threshold?.min_busy_finishes),max_prompt_tokens:int(raw.threshold?.max_prompt_tokens),min_previous_turns:int(raw.threshold?.min_previous_turns),cooldown_ms:int(raw.threshold?.cooldown_ms),max_per_day:int(raw.threshold?.max_per_day),confirmations:int(raw.threshold?.confirmations),watchdog_ms:int(raw.threshold?.watchdog_ms),cache_hit_floor:num(raw.threshold?.cache_hit_floor),service_regression_factor:num(raw.threshold?.service_regression_factor)},last_evaluation:last,proposal,ledger,counters,last_move_at:str(raw.last_move_at,40),moves_last_24h:int(raw.moves_last_24h),ledger_error:str(raw.ledger_error,120)};
 }
 const assets = new Map([['/', ['index.html', 'text/html']], ['/ui.css', ['ui.css', 'text/css']], ['/brand.css', ['brand.css', 'text/css']], ['/ui.js', ['ui.js', 'text/javascript']], ['/logo.png', ['logo.png', 'image/png']]]);
-assets.set('/memory.js',['memory.js','text/javascript']);
-assets.set('/memory.css',['memory.css','text/css']);
-assets.set('/brain.js',['brain.js','text/javascript']);
-assets.set('/brain.css',['brain.css','text/css']);
-assets.set('/soul.js',['soul.js','text/javascript']);
-assets.set('/soul.css',['soul.css','text/css']);
 assets.set('/activity.js',['activity.js','text/javascript']);
 assets.set('/fleet-catalogue.js',['fleet-catalogue.js','text/javascript']);
 assets.set('/logo.svg',['logo.svg','image/svg+xml']);
@@ -131,7 +122,7 @@ export function proxyMediaFile(config,req,res,route){
       res.on('close',()=>upstream.destroy());upstream.end();
     }
 
-export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 'ui'), management = null, requestHistory = null, currentJobs = null, testing = null, lanSharing = null, mediaTools = null, powerTools = null, soul = null, brain = null, memory = null, temperatureHistory = null, ringMediaPlan = null, clockControl = null, clockRing = null} = {}) {
+export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 'ui'), management = null, requestHistory = null, currentJobs = null, testing = null, lanSharing = null, mediaTools = null, powerTools = null, temperatureHistory = null, ringMediaPlan = null, clockControl = null, clockRing = null} = {}) {
   const csrf = randomBytes(32).toString('base64url');
   // Freeze one complete release in memory: edits on disk cannot expose half an
   // update to a live browser. Only the dashboard needs a reload to promote it.
@@ -181,60 +172,7 @@ export function createDashboard(getSnapshot, {assetsDirectory = path.join(here, 
       req.pipe(upstream);
       return;
     }
-    if(req.url==='/api/memory'){
-      if(req.method!=='GET')return reply(405,{error:'Memory is read-only.'});
-      if(!memory)return reply(503,{error:'Native Hermes profile is not configured.'});
-      void memory.read().then(value=>reply(200,value)).catch(()=>reply(503,{error:'Could not read native Hermes memory files.'}));return;
-    }
-    if(req.url==='/api/brain/status'&&req.method==='GET')return reply(200,brain?.runtime()??{state:'unavailable'});
-    if(req.url==='/api/brain'||req.url==='/api/brain/test'||req.url==='/api/brain/terminal'){
-      if(!brain)return reply(503,{error:'Native Hermes profile is not configured.'});
-      if(req.method==='GET'&&req.url==='/api/brain'){
-        void brain.read().then(value=>reply(200,{...value,csrf_token:csrf})).catch(error=>reply(503,{error:error.message}));return;
-      }
-      if(!((req.method==='PUT'&&req.url==='/api/brain')||(req.method==='POST'&&['/api/brain/test','/api/brain/terminal'].includes(req.url))))return reply(405,{error:'Unsupported method.'});
-      const token=Buffer.from(req.headers['x-dsg-csrf']??''),expected=Buffer.from(csrf);
-      if(req.headers.origin!==`http://${req.headers.host}`||token.length!==expected.length||!timingSafeEqual(token,expected))return reply(403,{error:'Reload this local dashboard before changing brain settings.'});
-      if(req.headers['content-type']!=='application/json')return reply(415,{error:'JSON required.'});
-      let body='',ended=false;req.setEncoding('utf8');
-      const timer=setTimeout(()=>{ended=true;reply(408,{error:'Request incomplete. Settings were not changed.'});},10000);
-      req.on('aborted',()=>{ended=true;clearTimeout(timer);});req.on('error',()=>{ended=true;clearTimeout(timer);});
-      req.on('data',chunk=>{if(ended)return;body+=chunk;if(Buffer.byteLength(body)>65536){ended=true;clearTimeout(timer);reply(413,{error:'Settings request is too large.'});}});
-      req.on('end',()=>{clearTimeout(timer);if(ended)return;ended=true;
-        let input;try{input=JSON.parse(body);}catch{return reply(400,{error:'Invalid JSON.'});}
-        if(req.url==='/api/brain/terminal'){
-          if(!brain.openTerminal)return reply(503,{error:'The native terminal launcher is unavailable.'});
-          void brain.openTerminal(input).then(value=>reply(200,value)).catch(error=>reply(error.status??500,{error:error.status?error.message:'Terminal could not be opened. Use the launcher in startScripts.'}));return;
-        }
-        void (req.url==='/api/brain/test'?brain.test(input):brain.save(input)).then(value=>reply(200,{...value,csrf_token:csrf})).catch(error=>reply(error.status??500,{error:error.message}));
-      });return;
-    }
-    if(req.url==='/api/soul') {
-      if(!soul)return reply(503,{error:'Hermes profile is not configured.'});
-      if(req.method==='GET') {
-        try{return reply(200,{...soul.read(),csrf_token:csrf});}
-        catch{return reply(500,{error:'Unable to read SOUL from the Hermes profile.'});}
-      }
-      if(req.method!=='PUT')return reply(405,{error:'Use GET or PUT.'});
-      const token=Buffer.from(req.headers['x-dsg-csrf']??''),expected=Buffer.from(csrf);
-      if(req.headers.origin!==`http://${req.headers.host}`||token.length!==expected.length||!timingSafeEqual(token,expected))
-        return reply(403,{error:'Reload this local dashboard before saving SOUL.'});
-      if(req.headers['content-type']!=='application/json')return reply(415,{error:'JSON required.'});
-      let body='',ended=false;
-      req.setEncoding('utf8');
-      const timer=setTimeout(()=>{ended=true;reply(408,{error:'Save request was incomplete. Your draft has not been changed.'});},30000);
-      req.on('error',()=>{ended=true;clearTimeout(timer);});
-      req.on('aborted',()=>{ended=true;clearTimeout(timer);});
-      req.on('data',chunk=>{if(ended)return;body+=chunk;if(Buffer.byteLength(body)>8*1024*1024){ended=true;clearTimeout(timer);body='';reply(413,{error:'Save request exceeds 8 MiB. The file has not been changed.'});}});
-      req.on('end',()=>{
-        clearTimeout(timer);if(ended)return;ended=true;
-        let input;try{input=JSON.parse(body);}catch{return reply(400,{error:'Invalid JSON.'});}
-        try{return reply(200,{...soul.save(input),csrf_token:csrf});}
-        catch(error){return reply(error.status??500,{error:error.status?error.message:'SOUL could not be saved. Your draft is still here; check profile filesystem access.'});}
-      });
-      return;
-    }
-    if(req.url==='/api/genie'||req.url?.startsWith('/api/genie/'))return reply(410,{available:false,error:'The custom Genie API was removed. Gate Genie runs in native Hermes.'});
+    if(req.url==='/api/genie'||req.url?.startsWith('/api/genie/'))return reply(410,{available:false,error:'Gate Genie has been removed.'});
 
     if(req.method==='GET'&&/^\/api\/media\/(music|video)\/jobs\/[a-f0-9-]{36}\/files\/[a-f0-9-]{36}$/.test(req.url??'')){
       if(!management?.mediaFile)return reply(409,{error:'Media downloads are not connected.'});
@@ -696,7 +634,7 @@ export async function runDashboard(configPath, port) {
   }:null, lanSharing:managementEnabled&&continuityEnabled(config)?{
     read:async()=>lanSharingDetails(await doorControl(doorSocket(config),'/lan-sharing'),config.port),
     set:async enabled=>lanSharingDetails(await doorControl(doorSocket(config),'/set-lan-sharing',{enabled}),config.port),
-  }:null, powerTools, clockControl, clockRing, soul:createSoulStore(hermesHome(config)), brain:createBrainStore(hermesHome(config)), memory:createMemoryView(hermesHome(config))});
+  }:null, powerTools, clockControl, clockRing});
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   operations?.bind(server.address().port);
   await poll(); endpointTelemetry.poll(); const interval = setInterval(poll, 1000), endpointTimer=setInterval(()=>endpointTelemetry.poll(),1500), historyTimer=setInterval(()=>{monitoringHistory.save(activity,endpointTelemetry);temperatureHistory.save();},10000);

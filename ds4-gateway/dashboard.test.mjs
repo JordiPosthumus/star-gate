@@ -389,7 +389,7 @@ test('excluded routing states are explicit; quarantine offers checked readmissio
   assert.ok(!markup({...q,holds:[{owner_id:'<script>evil</script>'}]}).includes('<script>'));
   assert.match(markup({...q,holds:[{owner_id:'<script>evil</script>'}]}),/&lt;script&gt;/);
   const html=fs.readFileSync(new URL('./ui/index.html',import.meta.url),'utf8');
-  const fleet=html.split('id="view-fleet"')[1].split('id="view-genie"')[0];
+  const fleet=html.split('id="view-fleet"')[1];
   assert.doesNotMatch(fleet,/id="routing-summary"/);
   assert.match(fleet,/id="routing-message"[\s\S]*id="devices"/);
   assert.match(source,/\$\('devices'\)\.addEventListener\('click',handleWorkerClick\)/);
@@ -650,38 +650,6 @@ async function fixture(t, management = null) {
   t.after(() => { server.closeAllConnections(); server.close(); });
   return { server, url:`http://127.0.0.1:${server.address().port}` };
 }
-// Minimal DOM contract for reconciliation tests; actual disclosure/keyboard
-// behavior is also checked in the browser, not inferred from this test double.
-function genieReportFixture() {
-  class Element {
-    constructor(tag) { this.tagName=tag; this.children=[]; this.dataset={}; this.open=false; this.parent=null; this.writes=0; }
-    set innerHTML(_) { throw new Error('Report rendering must not rebuild or parse HTML'); }
-    set textContent(value) { this.text=String(value); this.writes++; }
-    get textContent() { return this.text || ''; }
-    contains(node) { return this===node || this.children.some(child=>child.contains(node)); }
-    append(...nodes) { for(const node of nodes)this.insertBefore(node,null); }
-    insertBefore(node, reference) {
-      if(node===reference)return;
-      node.remove(); const index=reference===null?this.children.length:this.children.indexOf(reference);
-      assert.ok(index>=0); this.children.splice(index,0,node); node.parent=this;
-    }
-    remove() { if(this.parent){this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;} }
-  }
-  const container=new Element('div'), document={activeElement:null,getElementById:id=>id==='genie-reports'?container:null,createElement:tag=>new Element(tag)};
-  const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
-  const context=vm.createContext({document});vm.runInContext(source,context);
-  const render=reports=>{context.reports=reports;vm.runInContext('renderGenieReports(reports)',context);};
-  const report=id=>({id,time:1000,source:'primary',text:`Report ${id}`});
-  return {container,document,render,report};
-}
-
-
-
-
-
-
-
-
 
 test('health wire cannot hide live quarantine or wasted-capacity evidence behind a stalled Genie',()=>{
   const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
@@ -796,7 +764,7 @@ test('enabled unavailable capacity is deterministic, while deliberate pauses and
   const unavailable=news({available:1,total:2,workers:[{id:'worker-a',is_healthy:false,drained:false,recovery_waiting:0,quarantine:null}]});
   assert.equal(unavailable.level,'warn');assert.match(unavailable.items[0].text,/enabled but unavailable/);
   for(const worker of [{id:'worker-a',is_healthy:false,drained:true,operator_paused:true},{id:'worker-a',is_healthy:false,drained:false,holds:[{id:'hold'}]}]) {
-    const deliberate=news({available:1,total:2,workers:[worker]});assert.equal(deliberate.level,'unknown');assert.match(deliberate.items[0].text,/Legacy Genie removed/);
+    const deliberate=news({available:1,total:2,workers:[worker]});assert.equal(deliberate.level,'unknown');assert.match(deliberate.items[0].text,/servers healthy/);
   }
   const overdue=news({available:1,total:2,workers:[{id:'worker-a',is_healthy:true,drained:true,maintenance_locks:[{name:'speed-test',review_at:1}]}]});
   assert.equal(overdue.level,'warn');assert.match(overdue.items[0].text,/overdue maintenance lock speed-test/);assert.match(overdue.items[0].text,/separate checked Resume/);
@@ -1387,6 +1355,9 @@ test('gateway-only dashboard rejects legacy bot routes and serves no bot entry p
  assert.doesNotMatch(html,/id="tab-genie"|src="\/genie-|id="conversation-form"/);
  for(const route of ['/api/genie','/api/genie/chat','/api/genie/telegram','/api/genie/power-tools']){
   for(const method of ['GET','POST'])assert.equal((await fetch(url+route,{method})).status,410);
+ }
+ for(const route of ['/api/soul','/api/brain','/api/brain/status','/api/memory','/soul.js','/brain.js','/memory.js']){
+  assert.equal((await fetch(url+route)).status,404);
  }
  assert.equal((await fetch(url+'/api/status')).status,200);
 });

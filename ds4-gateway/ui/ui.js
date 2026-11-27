@@ -1270,7 +1270,7 @@ function healthHeadlines(snapshot) {
   if(!snapshot?.gateway||snapshot.gateway_error)return {level:'unknown',label:'Gateway status',items:[{severity:'info',text:'Gateway status unavailable.'}]};
   const items=deterministicHealthAlerts(snapshot),g=snapshot.gateway;
   if(items.length)return {level:items.some(e=>e.severity==='critical')?'critical':'warn',label:'Star Gate safety alert · observed gateway evidence',items};
-  return {level:'unknown',label:'Gateway-only mode',items:[{severity:'info',text:`Fleet: ${g.healthy??'unknown'}/${g.total??'unknown'} servers healthy; ${g.active??'unknown'} running; ${g.queued??'unknown'} waiting. Legacy Genie removed.`}]};
+  return {level:'unknown',label:'Gateway status',items:[{severity:'info',text:`Fleet: ${g.healthy??'unknown'}/${g.total??'unknown'} servers healthy; ${g.active??'unknown'} running; ${g.queued??'unknown'} waiting.`}]};
 }
 let requestEvents=[],requestFilter='all';
 function renderRequests(events) {
@@ -1612,7 +1612,7 @@ function render(s) {
   const fleetWorkers=(g?.workers??[]).filter(w=>s.devices.some(d=>d.id===w.id));
   const fleetCount=fleetAvailability(fleetWorkers,mediaWorkerIds(fleetWorkers,now,s.devices));
   $('active').textContent = fmt(g?.active); $('queued').textContent = g?fmt(waiting.total):'—';
-  $('queued').title=door?.holding?`${fmt(waiting.core)} admitted in the gateway core + ${fmt(waiting.held)} held safely at the Continuity Door. Pi/Hermes work not yet sent to Star Gate is not visible here.`:'Requests known to Star Gate and not yet dispatched. Pi/Hermes work not yet sent to Star Gate is not visible here.';
+  $('queued').title=door?.holding?`${fmt(waiting.core)} admitted in the gateway core + ${fmt(waiting.held)} held safely at the Continuity Door. Client work not yet sent to Star Gate is not visible here.`:'Requests known to Star Gate and not yet dispatched. Client work not yet sent to Star Gate is not visible here.';
   const cap=capacity(g,stale),scales=rateScales(s.devices,s.rate_peaks,now);
   renderCapacityPanel(g,cap,stale,door,s.continuity_door_error);
   visibleWorkers=g?.workers??[];workerUiStale=stale;workerControlsVisible=s.worker_management===true;

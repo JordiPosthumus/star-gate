@@ -57,9 +57,7 @@ Generation quarantine records structured fault categories, not arbitrary error
 messages. The SSE observer is bounded; discarded oversized events are explicitly
 unknown, not evidence of successful generation or a reason alone to quarantine.
 The optional collector stores numerical/categorical evidence locally, not prompt
-text or embeddings. The optional Genie receives a sanitized briefing and can
-request only separately authorized, independently checked recovery. It has no
-shell or control credentials; its in-memory assessments are not action receipts. Hardware inventory also remains private and is excluded from Git.
+text or embeddings. Hardware inventory also remains private and is excluded from Git.
 XGB and embedding collection have been retired.
 
 Source-level privacy checks catch common mistakes but cannot prove absence of all
