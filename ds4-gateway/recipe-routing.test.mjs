@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PrefixAffinityCache, SessionPromptTracker, activePrefillCount, chooseRecipePlacement,
-  classifySessionDelta, extractPrefixFingerprint,
+  classifySessionDelta, extractPrefixFingerprint, extractSystemToolsFingerprint,
 } from './recipe-routing.mjs';
 
 const makeNode = (id, {active = 0, queued = 0, capacity = 8, placementSeq = 0, prefills = 0} = {}) => ({
@@ -176,4 +176,36 @@ test('SessionPromptTracker and classifySessionDelta distinguish warm short delta
   tracker2.record('sess-small', {nodeId: 'ds41f-ring', promptTokens: 8000});
   const smallShrink = classifySessionDelta(tracker2.get('sess-small'), {nodeId: 'ds41f-ring', promptTokens: 4000, now});
   assert.equal(smallShrink.compacted, false);
+});
+
+test('extractSystemToolsFingerprint matches distinct sessions sharing the same harness and ignores short generic prompts', () => {
+  const longSystem = 'You are an expert repository engineering agent. '.repeat(10);
+  const tools = [{type: 'function', function: {name: 'read_file', parameters: {type: 'object', properties: {path: {type: 'string'}}}}}];
+  const sessionA = {
+    messages: [
+      {role: 'system', content: longSystem},
+      {role: 'user', content: 'Fix the scheduler bug in module A.'},
+    ],
+    tools,
+  };
+  const sessionB = {
+    messages: [
+      {role: 'system', content: longSystem},
+      {role: 'user', content: 'Write documentation for module Z.'},
+    ],
+    tools,
+  };
+  const fpA = extractSystemToolsFingerprint(sessionA);
+  const fpB = extractSystemToolsFingerprint(sessionB);
+  assert.match(fpA, /^[a-f0-9]{64}$/);
+  assert.equal(fpA, fpB, 'distinct user turns with identical system+tools must share the Level-2 harness fingerprint');
+  assert.notEqual(extractPrefixFingerprint(sessionA), extractPrefixFingerprint(sessionB), 'Level-1 fingerprints stay distinct');
+
+  // Anthropic /v1/messages format with top-level system + tools.
+  const anthropicA = extractSystemToolsFingerprint({system: longSystem, tools, messages: [{role: 'user', content: 'First task'}]});
+  const anthropicB = extractSystemToolsFingerprint({system: longSystem, tools, messages: [{role: 'user', content: 'Second task'}]});
+  assert.equal(anthropicA, anthropicB);
+
+  // Short generic system prompt without substantial tools returns null.
+  assert.equal(extractSystemToolsFingerprint({messages: [{role: 'system', content: 'You are helpful.'}, {role: 'user', content: 'Hi'}]}), null);
 });

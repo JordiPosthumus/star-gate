@@ -46,6 +46,8 @@ It samples:
 
 - `MemTotal` and `MemAvailable` from `/proc/meminfo`, labelled **unified host
   memory** rather than GPU RAM;
+- root filesystem free and total space from `df -Pk /`, labelled `DISK` on
+  machine cards (amber below `25 GiB`, red below `10 GiB`);
 - `utilization.gpu`, labelled as the share of the sample period with GPU kernels
   executing;
 - the current SM clock where supported;

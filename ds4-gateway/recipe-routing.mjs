@@ -24,6 +24,7 @@ export const DEFAULT_WARM_DELTA_MAX_TOKENS = 6144;
 export const DEFAULT_COMPACTION_RATIO = 0.85;
 export const DEFAULT_COMPACTION_MIN_PREV_TOKENS = 16384;
 const MAX_PREFIX_CHARS = 8192;
+const MIN_SYSTEM_TOOLS_CHARS = 256;
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -98,6 +99,52 @@ export function extractPrefixFingerprint(body) {
   const joined = pieces.join('\0');
   if (joined.length < 16) return null;
   return createHash('sha256').update(joined).digest('hex');
+}
+
+// Compute a privacy-preserving SHA-256 fingerprint of just the shared harness
+// prefix (system/developer instructions + tool definitions), excluding any user
+// turns. Only hashes substantial prompts (>= 256 chars) so generic short system
+// prompts never collapse unrelated conversations onto one ring.
+export function extractSystemToolsFingerprint(body) {
+  if (!isObject(body)) return null;
+  const budget = {left: MAX_PREFIX_CHARS};
+  const pieces = [];
+  if (body.system !== undefined) {
+    const sys = typeof body.system === 'string' ? body.system : extractText(body.system, budget);
+    if (sys) {
+      const slice = typeof body.system === 'string' ? sys.slice(0, budget.left) : sys;
+      if (typeof body.system === 'string') budget.left -= slice.length;
+      pieces.push(`sys:${slice}`);
+    }
+  }
+  if (typeof body.developer === 'string' && body.developer && budget.left > 0) {
+    const slice = body.developer.slice(0, budget.left);
+    budget.left -= slice.length;
+    pieces.push(`dev:${slice}`);
+  }
+  if (Array.isArray(body.messages)) {
+    for (const msg of body.messages) {
+      if (!isObject(msg) || budget.left <= 0) break;
+      const role = typeof msg.role === 'string' ? msg.role : '';
+      if (role !== 'system' && role !== 'developer') break;
+      const text = extractText(msg.content, budget);
+      if (text) pieces.push(`${role}:${text}`);
+    }
+  }
+  if (Array.isArray(body.tools) && body.tools.length && budget.left > 0) {
+    try {
+      const serialized = JSON.stringify(body.tools);
+      if (serialized && serialized.length > 2) {
+        const slice = serialized.slice(0, budget.left);
+        budget.left -= slice.length;
+        pieces.push(`tools:${slice}`);
+      }
+    } catch { /* ignore non-serializable tools */ }
+  }
+  if (!pieces.length) return null;
+  const joined = pieces.join('\0');
+  if (joined.length < MIN_SYSTEM_TOOLS_CHARS) return null;
+  return createHash('sha256').update(`sys-tools\0${joined}`).digest('hex');
 }
 
 // Bounded, TTL-evicting in-memory map: prefix SHA-256 -> {nodeId, updatedAt}.

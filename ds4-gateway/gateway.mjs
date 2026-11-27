@@ -50,7 +50,7 @@ import {JsonUsageObserver} from './json-usage.mjs';
 import {SessionTransplant,validateSessionTransplantConfig} from './session-transplant.mjs';
 import {AffinityStore} from './affinity-store.mjs';
 import {UsageObserver} from './usage-observer.mjs';
-import {PrefixAffinityCache,SessionPromptTracker,chooseRecipePlacement,classifySessionDelta,extractPrefixFingerprint} from './recipe-routing.mjs';
+import {PrefixAffinityCache,SessionPromptTracker,chooseRecipePlacement,classifySessionDelta,extractPrefixFingerprint,extractSystemToolsFingerprint} from './recipe-routing.mjs';
 export {AffinityStore,UsageObserver};
 
 // Quarantine threshold: how many qualifying ENGINE failures a worker may
@@ -146,9 +146,11 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const recipeSoftDecodeSlots=config.recipe_soft_decode_slots??null;
   const prefixAffinityEnabled=config.prefix_affinity_enabled===true;
   const prefixAffinity=new PrefixAffinityCache();
+  const systemPrefixAffinity=new PrefixAffinityCache();
   const sessionPrompts=new SessionPromptTracker();
   let warmShortDeltaFastPaths=0;
   let compactionRehomes=0;
+  let systemPrefixHits=0;
   validateSessionTransplantConfig(config);
   const timeRouting=config.routing_time_enabled===true;
   // Bounded clocks for work the gateway owns. These are intentionally shorter
@@ -495,7 +497,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const mediaSetup=mediaJobs?createMediaSetup(serviceConfig,store,{directory:path.join(path.dirname(config.state_file),'media-setup'),workers:()=>nodes.map(definition),binding:(id,c)=>{const n=nodes.find(n=>n.id===id);return !!n&&recovery.binding(n,c);},isEnabled:()=>!draining&&capabilityStatus().media,isInspectionEnabled:()=>capabilityStatus().inspection,isAllowed:mediaHosts.allowed}):null;
   const rebalanceEnabled=()=>capabilityStatus().rebalance;
   const allocationStatus=slot=>slot.turnAllocation?{turns_used:slot.turnAllocation.used,remaining:Math.max(0,conversationTurns()-slot.turnAllocation.used),waiting_for_next_turn:!slot.active&&slot.turnAllocation.until>performance.now(),idle_remaining_ms:Math.max(0,Math.ceil(slot.turnAllocation.until-performance.now()))}:null;
-  const stats = () => ({ version: 1, recipe_routing:{soft_decode_slots:recipeSoftDecodeSlots,prefix_affinity_enabled:prefixAffinityEnabled,prefix_cache_size:prefixAffinity.size(),session_prompts_tracked:sessionPrompts.size(),warm_short_delta_fast_paths:warmShortDeltaFastPaths,compaction_rehomes:compactionRehomes,pruned_sessions:store.prunedCount??0}, genie_capabilities:capabilityStatus(), session_transplant:sessionTransplant.status(), genie_thinking:genieThinking(), serving_profiles:profiles, conversation_turns:conversationTurns(),conversation_turn_idle_ms:conversationTurnIdleMs, model_routes:routes?Object.fromEntries([...routes].map(([name,workers])=>[name,[...workers]])):null, agent_api_version:1, maintenance_lock_version:1,client_watch_version:1,client_watch:clientWatch.snapshot(), pi_client_version:1,pi_client:piClientForDisplay(piClientReports.snapshot()), model: config.model, context_length: contextLimit(), queue_timeout_ms:queueTimeoutMs(), request_timeout_ms:config.request_timeout_ms??14400000, direct_reserve:{enabled:directReserveEnabled(),release_ms:directReserveMs(),reserved:nodes.filter(n=>directReserved(n)).map(n=>n.id)},kv_gate_control:true, draining,startup:{...startup}, dataset:dataset.snapshot(), routing_shadow:shadow.snapshot(),routing_metrics:routingTelemetry?nodes.map(node=>{const metrics=routingTelemetry.snapshot(node.id);if(!metrics)return {id:node.id,url:node.url,metrics:null};const {request_rows,...display}=metrics;return {id:node.id,url:node.url,metrics:display};}):null,routing_time:{...routingObservations.snapshot(),margin_seconds:routingMargin()},routing_v2:{...laneSpeeds.status(nodes.map(n=>n.id)),decisions_enabled:routingV2Enabled,shadow:routingV2Shadow,last:routingV2Last},recovery:{...recovery.status(),pair_enrollment:pairEnrollment.status(),omlx_enrollment:omlxEnrollment.status()},protections:visionProtection.status(),
+  const stats = () => ({ version: 1, recipe_routing:{soft_decode_slots:recipeSoftDecodeSlots,prefix_affinity_enabled:prefixAffinityEnabled,prefix_cache_size:prefixAffinity.size(),system_prefix_cache_size:systemPrefixAffinity.size(),system_prefix_hits:systemPrefixHits,session_prompts_tracked:sessionPrompts.size(),warm_short_delta_fast_paths:warmShortDeltaFastPaths,compaction_rehomes:compactionRehomes,pruned_sessions:store.prunedCount??0}, genie_capabilities:capabilityStatus(), session_transplant:sessionTransplant.status(), genie_thinking:genieThinking(), serving_profiles:profiles, conversation_turns:conversationTurns(),conversation_turn_idle_ms:conversationTurnIdleMs, model_routes:routes?Object.fromEntries([...routes].map(([name,workers])=>[name,[...workers]])):null, agent_api_version:1, maintenance_lock_version:1,client_watch_version:1,client_watch:clientWatch.snapshot(), pi_client_version:1,pi_client:piClientForDisplay(piClientReports.snapshot()), model: config.model, context_length: contextLimit(), queue_timeout_ms:queueTimeoutMs(), request_timeout_ms:config.request_timeout_ms??14400000, direct_reserve:{enabled:directReserveEnabled(),release_ms:directReserveMs(),reserved:nodes.filter(n=>directReserved(n)).map(n=>n.id)},kv_gate_control:true, draining,startup:{...startup}, dataset:dataset.snapshot(), routing_shadow:shadow.snapshot(),routing_metrics:routingTelemetry?nodes.map(node=>{const metrics=routingTelemetry.snapshot(node.id);if(!metrics)return {id:node.id,url:node.url,metrics:null};const {request_rows,...display}=metrics;return {id:node.id,url:node.url,metrics:display};}):null,routing_time:{...routingObservations.snapshot(),margin_seconds:routingMargin()},routing_v2:{...laneSpeeds.status(nodes.map(n=>n.id)),decisions_enabled:routingV2Enabled,shadow:routingV2Shadow,last:routingV2Last},recovery:{...recovery.status(),pair_enrollment:pairEnrollment.status(),omlx_enrollment:omlxEnrollment.status()},protections:visionProtection.status(),
     genie_admission_version:1,genie_flexible_assignment:true,placement_policy:timeRouting?(routingV2Enabled?'completion_time_v2':'completion_time_v1'):'live_load_v1',capacity_basis:'configured_gateway_admissions',continuity:{schema:1,recent_rejections:rejections.slice(0,20),safe_retry_contract:true,queued_relocation:true,automatic_relocation:true,automatic_relocation_scope:automaticRelocationScope,automatic_affinity_rebalance_min_wait_ms:automaticAffinityWait,patient_wait:true,
       relocation:{completed:relocation.completed,rejected:relocation.rejected,offers:relocationOffers().length,genie_enabled:rebalanceEnabled(),genie_offers:genieRelocationOffers(),diagnostics:relocationDiagnostics(),last:relocation.last},
       waiting:waiting.length,oldest_wait_seconds:waiting.length?Math.max(0,(performance.now()-oldestQueued(waiting).createdMono)/1000):null,
@@ -1281,6 +1283,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     job.dispatched = Date.now();
     job.dispatchedMono=performance.now();
     if(prefixAffinityEnabled&&!job.key&&job.prefixFingerprint)prefixAffinity.set(job.prefixFingerprint,node.id);
+    if(prefixAffinityEnabled&&job.systemPrefixFingerprint)systemPrefixAffinity.set(job.systemPrefixFingerprint,node.id);
     job.startConcurrency=activeCount(node); // the crowd this request joined (v2 measurement input)
     if(routingObservations.enabled)routingObservations.started({job,worker:routingWorker(node),fleet:nodes.map(routingWorker),concurrency:activeCount(node)});
     if(routingObservations.enabled)node.routingWorkRevision=(node.routingWorkRevision??0)+1;
@@ -1962,15 +1965,34 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
                 }
               }
             }
-            if(prefixAffinityEnabled&&!job.key){
-              job.prefixFingerprint=extractPrefixFingerprint(body);
-              // If the keyless job is still parked awaiting body inspection,
-              // refine its target worker using prefix warmth + prompt size.
-              if(!job.cancelled&&!job.dispatched&&!job.upstream&&!job.recordedDecision&&job.fixedHome){
-                const preferredNodeId=job.prefixFingerprint?prefixAffinity.get(job.prefixFingerprint):null;
-                const candidates=nodes.filter(n=>n.healthy&&!n.drained&&!n.quarantine&&!n.recovering&&!n.removed&&allowsWorker(job.modelRoute,n));
-                const refined=placementChoice(candidates,{preferredNodeId,incomingPromptTokens:job.promptTokensEstimate,isColdPrompt:!preferredNodeId});
-                if(refined&&refined!==job.fixedHome)job.fixedHome=refined;
+            if(prefixAffinityEnabled){
+              job.systemPrefixFingerprint=extractSystemToolsFingerprint(body);
+              if(!job.key){
+                job.prefixFingerprint=extractPrefixFingerprint(body);
+                // If the keyless job is still parked awaiting body inspection,
+                // refine its target worker using Level-1 conversation prefix
+                // or Level-2 shared system+tools harness warmth.
+                if(!job.cancelled&&!job.dispatched&&!job.upstream&&!job.recordedDecision&&job.fixedHome){
+                  const convPref=job.prefixFingerprint?prefixAffinity.get(job.prefixFingerprint):null;
+                  const sysPref=!convPref&&job.systemPrefixFingerprint?systemPrefixAffinity.get(job.systemPrefixFingerprint):null;
+                  const preferredNodeId=convPref??sysPref;
+                  const candidates=nodes.filter(n=>n.healthy&&!n.drained&&!n.quarantine&&!n.recovering&&!n.removed&&allowsWorker(job.modelRoute,n));
+                  const refined=placementChoice(candidates,{preferredNodeId,incomingPromptTokens:job.promptTokensEstimate,isColdPrompt:!preferredNodeId});
+                  if(sysPref&&refined?.id===sysPref)systemPrefixHits++;
+                  if(refined&&refined!==job.fixedHome)job.fixedHome=refined;
+                }
+              }else if(job.affinity==='new'&&job.systemPrefixFingerprint&&!job.cancelled&&!job.dispatched&&!job.upstream&&!job.recordedDecision&&job.fixedHome&&!sessionWork(nodes,job.key)){
+                // Brand-new keyed session: prefer a fast-decode-zone ring that
+                // already holds this workspace's system+tools prefix warm in KV.
+                const sysPref=systemPrefixAffinity.get(job.systemPrefixFingerprint);
+                if(sysPref){
+                  const candidates=nodes.filter(n=>n.healthy&&!n.drained&&!n.quarantine&&!n.recovering&&!n.removed&&allowsWorker(job.modelRoute,n));
+                  const refined=placementChoice(candidates,{preferredNodeId:sysPref,incomingPromptTokens:job.promptTokensEstimate,isColdPrompt:false});
+                  if(refined?.id===sysPref){
+                    systemPrefixHits++;
+                    if(refined!==job.fixedHome)job.fixedHome=refined;
+                  }
+                }
               }
             }
           }

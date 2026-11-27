@@ -72,10 +72,12 @@ decode speed and prefix reuse without breaking the contract:
   stacking additional streams onto a ring above the MoE bandwidth cliff, and
   avoids colliding active prefills (`max_parallel_prefills = 1`) or landing
   large cold prefills on an actively decoding ring while an idle peer exists.
-- `prefix_affinity_enabled`: hashes the stable conversation prefix (system plus
-  first user turn, in memory only with a 30-minute TTL) for keyless requests so
-  multi-turn clients without session headers reuse warm prefixes while still
-  spilling to a peer before crossing `recipe_soft_decode_slots`.
+- `prefix_affinity_enabled`: keeps two bounded in-memory SHA-256 hint caches
+  (30-minute TTL, zero text retained): a Level-1 conversation prefix (system
+  plus first user turn) for keyless multi-turn clients, and a Level-2 harness
+  prefix (substantial system prompt plus tool definitions, `≥ 256` chars) so
+  brand-new agent sessions sharing the same workspace start with turn-1 prefix
+  reuse while still spilling to a peer before crossing `recipe_soft_decode_slots`.
 - `session_ttl_ms`: compacts untouched affinity entries older than the TTL
   (default 14 days) so durable state stays small and fast to commit.
 

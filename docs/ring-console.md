@@ -140,11 +140,15 @@ arrives after generation. It is labelled that way and is not the engine's
 prefill timer. A bucket at or near 100% cache has almost no computed tokens, so
 its rate approaches zero by construction; that is reuse, not a slow engine.
 
-Below the rates, one row per gateway admission slot shows prefill, decode, idle
-and unknown over the last fifteen minutes. The card then shows a compact line
-for active, queued, cache
-and assigned sessions. Last-hour totals, work share, KV headroom, long-chat
-occupancy, watchdog and alignment are behind **Ring details**.
+Below the card header, a **live activity strip** shows the current ring phase
+(`PREFILLING`, `DECODING`, `PREFILL + DECODE`, `IDLE`, or `PAUSED`), active
+slot phase counts, live interval rates when non-zero, and an inline KV occupancy
+bar. Below the rates, a compact four-cell strip shows active, queued, cache and
+assigned sessions, followed by the prompt-length strip and one row per gateway
+admission slot showing prefill, decode, idle and unknown over a selectable
+**`2m` or `15m`** window. Compact inline node pills sit above the action
+buttons; last-hour totals, work share, KV headroom, long-chat occupancy,
+watchdog and alignment remain behind **Ring details**.
 
 These are observed values, not a prediction. A ring with no measured work says
 **unknown** rather than implying zero load. A paused ring is not called stale;
@@ -164,13 +168,14 @@ the slot index, `active`/`idle`/`reserved`, and a phase:
 - **unknown** (hatched) for a non-streaming or unobserved request, or a gap in
   the sample stream.
 
-The dashboard samples the gateway every two seconds and keeps state transitions
-for fifteen minutes in memory. It does not interpolate across a gap and does not
-invent a phase. The history starts when the dashboard starts and does not
-backfill from request logs, so a freshly restarted dashboard shows an empty band
-until samples arrive. A dashboard restart clears the fifteen-minute history
-today. The gateway materializes admission slots as concurrency grows; a slot
-index it has not created yet is shown as idle, not unknown.
+The dashboard samples the gateway every second while visible and keeps state
+transitions for fifteen minutes in memory (zoomable to two minutes in the UI).
+It does not interpolate across a gap and does not invent a phase. The history
+starts when the dashboard starts and does not backfill from request logs, so a
+freshly restarted dashboard shows an empty band until samples arrive. A
+dashboard restart clears the fifteen-minute history today. The gateway
+materializes admission slots as concurrency grows; a slot index it has not
+created yet is shown as idle, not unknown.
 
 Slots are gateway admission slots. A client that talks directly to the engine is
 not in these bands; when the engine reports more running work than the gateway
