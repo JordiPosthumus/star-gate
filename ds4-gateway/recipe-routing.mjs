@@ -1,0 +1,251 @@
+// Recipe-aware placement primitives for Star Gate + spark-ds41f.
+//
+// Grounded in live Spark TP3 ring physics (DeepSeek-V4.1-Flash on GB10):
+//   - Concurrency 1-2 stays in the high-speed decode zone (~92-113 tok/s);
+//     concurrency >= 3 crosses the MoE bandwidth cliff (~35-44 tok/s).
+//   - spark-ds41f runs max_parallel_prefills=1 and chunked prefill (6144);
+//     colliding two large prefills or injecting a large cold prefill into two
+//     active decode streams degrades latency for every stream on that ring.
+//   - Keyless multi-turn traffic (affinity: "none") carries large reusable
+//     prefixes that benefit from soft prefix-fingerprint locality when the
+//     preferred ring is still inside the fast-decode zone.
+//
+// Pure functions and bounded in-memory caches only; zero disk I/O, zero
+// plaintext retention.
+import {createHash} from 'node:crypto';
+
+export const DEFAULT_PREFIX_TTL_MS = 30 * 60 * 1000;
+export const DEFAULT_PREFIX_MAX_ENTRIES = 1024;
+export const DEFAULT_COLD_PREFILL_TOKENS = 16000;
+const MAX_PREFIX_CHARS = 8192;
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function extractText(content, budget) {
+  if (budget.left <= 0 || content == null) return '';
+  if (typeof content === 'string') {
+    const slice = content.slice(0, budget.left);
+    budget.left -= slice.length;
+    return slice;
+  }
+  if (!Array.isArray(content)) return '';
+  const parts = [];
+  for (const part of content) {
+    if (budget.left <= 0) break;
+    if (!isObject(part)) continue;
+    // Skip raw base64 image payloads so fingerprints stay cheap and bounded.
+    if (part.type === 'image_url' || part.type === 'input_image' || part.type === 'image') {
+      parts.push('[image]');
+      budget.left -= 7;
+      continue;
+    }
+    if (typeof part.text === 'string' && part.text) {
+      const slice = part.text.slice(0, budget.left);
+      budget.left -= slice.length;
+      parts.push(slice);
+    }
+  }
+  return parts.join('\n');
+}
+
+// Compute a privacy-preserving SHA-256 fingerprint of a conversation's stable
+// prefix (system/developer instructions + first user turn). Returns null when
+// the body has no recognizable prefix text.
+export function extractPrefixFingerprint(body) {
+  if (!isObject(body)) return null;
+  const messages = Array.isArray(body.messages) ? body.messages : null;
+  if (!messages || !messages.length) return null;
+  const budget = {left: MAX_PREFIX_CHARS};
+  const pieces = [];
+  if (body.system !== undefined) {
+    const sys = typeof body.system === 'string' ? body.system : extractText(body.system, budget);
+    if (sys) {
+      const slice = typeof body.system === 'string' ? sys.slice(0, budget.left) : sys;
+      if (typeof body.system === 'string') budget.left -= slice.length;
+      pieces.push(`sys:${slice}`);
+    }
+  }
+  if (typeof body.developer === 'string' && body.developer && budget.left > 0) {
+    const slice = body.developer.slice(0, budget.left);
+    budget.left -= slice.length;
+    pieces.push(`dev:${slice}`);
+  }
+  let sawUser = false;
+  for (const msg of messages) {
+    if (!isObject(msg) || budget.left <= 0) continue;
+    const role = typeof msg.role === 'string' ? msg.role : '';
+    if (role === 'system' || role === 'developer') {
+      const text = extractText(msg.content, budget);
+      if (text) pieces.push(`${role}:${text}`);
+      continue;
+    }
+    if (role === 'user') {
+      const text = extractText(msg.content, budget);
+      if (text) pieces.push(`user:${text}`);
+      sawUser = true;
+      break;
+    }
+    // Stop if the conversation starts with an unusual role after system.
+    break;
+  }
+  if (!sawUser && !pieces.length) return null;
+  const joined = pieces.join('\0');
+  if (joined.length < 16) return null;
+  return createHash('sha256').update(joined).digest('hex');
+}
+
+// Bounded, TTL-evicting in-memory map: prefix SHA-256 -> {nodeId, updatedAt}.
+export class PrefixAffinityCache {
+  constructor({ttlMs = DEFAULT_PREFIX_TTL_MS, maxEntries = DEFAULT_PREFIX_MAX_ENTRIES, now = () => Date.now()} = {}) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+    this.now = now;
+    this.entries = new Map();
+  }
+
+  get(fingerprint, at = this.now()) {
+    if (typeof fingerprint !== 'string' || !fingerprint) return null;
+    const entry = this.entries.get(fingerprint);
+    if (!entry) return null;
+    if (at - entry.updatedAt > this.ttlMs) {
+      this.entries.delete(fingerprint);
+      return null;
+    }
+    // Refresh LRU order on read.
+    this.entries.delete(fingerprint);
+    this.entries.set(fingerprint, entry);
+    return entry.nodeId;
+  }
+
+  set(fingerprint, nodeId, at = this.now()) {
+    if (typeof fingerprint !== 'string' || !fingerprint || typeof nodeId !== 'string' || !nodeId) return;
+    this.entries.delete(fingerprint);
+    this.entries.set(fingerprint, {nodeId, updatedAt: at});
+    if (this.entries.size > this.maxEntries) {
+      for (const [key, entry] of this.entries) {
+        if (at - entry.updatedAt > this.ttlMs || this.entries.size > this.maxEntries) {
+          this.entries.delete(key);
+        }
+        if (this.entries.size <= this.maxEntries) break;
+      }
+    }
+  }
+
+  size() {
+    return this.entries.size;
+  }
+}
+
+// Estimate how many jobs on `node` are currently in the prefill phase.
+// Combines gateway-observed active jobs that have not emitted a first semantic
+// token yet with fresh vLLM engine phase counters when available.
+export function activePrefillCount(node, activeJobsList = [], native = null, now = Date.now()) {
+  let gatewayPrefills = 0;
+  for (const job of activeJobsList) {
+    if (!job || job.cancelled) continue;
+    const phase = job.observer?.phase;
+    if (phase === 'awaiting_content' || phase === undefined) gatewayPrefills++;
+  }
+  if (native && native.connected !== false && Number.isFinite(native.at) && now - native.at <= 5000) {
+    if (Number.isSafeInteger(native.running) && Number.isSafeInteger(native.decoding_requests)) {
+      const enginePrefills = Math.max(0, native.running - native.decoding_requests);
+      return Math.max(gatewayPrefills, enginePrefills);
+    }
+  }
+  return gatewayPrefills;
+}
+
+// Rank eligible workers with recipe-aware fast-decode-zone protection, soft
+// prefix-fingerprint affinity for keyless traffic, and prefill-decode
+// interference avoidance.
+//
+// When `softDecodeSlots` is null/disabled and no prefix/prefill hint applies,
+// ordering is identical to the gateway's original load + fair-rotation policy.
+export function chooseRecipePlacement(eligible, {
+  hasCapacity,
+  activeCount,
+  requestCapacity,
+  directReserved = () => false,
+  sessionCount = () => 0,
+  activeJobs = () => [],
+  nativeTelemetry = () => null,
+  softDecodeSlots = null,
+  preferredNodeId = null,
+  incomingPromptTokens = null,
+  isColdPrompt = false,
+  coldPrefillThreshold = DEFAULT_COLD_PREFILL_TOKENS,
+  now = Date.now(),
+} = {}) {
+  if (!Array.isArray(eligible) || !eligible.length) return undefined;
+  const preferredPool = eligible.filter(node => !directReserved(node));
+  const pool = preferredPool.length ? preferredPool : eligible;
+
+  const softCap = Number.isSafeInteger(softDecodeSlots) && softDecodeSlots >= 1 ? softDecodeSlots : null;
+  const largeCold = isColdPrompt === true && Number.isFinite(incomingPromptTokens) && incomingPromptTokens >= coldPrefillThreshold;
+
+  const meta = new Map();
+  let minBand = Infinity;
+  let minLoadCount = Infinity;
+  for (const node of pool) {
+    const active = activeCount(node);
+    const queued = node.queue?.length ?? 0;
+    const totalLoad = active + queued;
+    const cap = Math.max(1, requestCapacity(node));
+    const hasCap = hasCapacity(node);
+    // Band 0: joining keeps this ring inside the high-speed decode zone (c <= softCap).
+    // Band 1: joining crosses the MoE decode cliff (c > softCap).
+    const band = softCap !== null ? (totalLoad < softCap ? 0 : 1) : 0;
+    const prefills = activePrefillCount(node, activeJobs(node), nativeTelemetry(node), now);
+    meta.set(node.id, {active, queued, totalLoad, cap, ratio: totalLoad / cap, hasCap, band, prefills});
+    if (hasCap) {
+      if (band < minBand) minBand = band;
+      if (totalLoad < minLoadCount) minLoadCount = totalLoad;
+    }
+  }
+
+  // Soft prefix affinity applies only when the preferred ring has capacity,
+  // stays inside the best available decode band (never drags a request over
+  // the c=2->3 cliff when a peer is still in Band 0), and is not actively
+  // bogged down in a colliding prefill while a peer is prefill-free.
+  const preferredMeta = preferredNodeId ? meta.get(preferredNodeId) : null;
+  const minPrefillsInBestBand = Math.min(
+    ...pool.filter(n => meta.get(n.id).hasCap && meta.get(n.id).band === minBand).map(n => meta.get(n.id).prefills),
+    Infinity,
+  );
+  const honorPrefix = Boolean(
+    preferredMeta &&
+    preferredMeta.hasCap &&
+    preferredMeta.band <= minBand &&
+    (softCap !== null ? preferredMeta.totalLoad < softCap : preferredMeta.totalLoad <= minLoadCount) &&
+    preferredMeta.prefills <= minPrefillsInBestBand,
+  );
+
+  return [...pool].sort((a, b) => {
+    const ma = meta.get(a.id), mb = meta.get(b.id);
+    // 1. Hard dispatch capacity first.
+    if (ma.hasCap !== mb.hasCap) return Number(!ma.hasCap) - Number(!mb.hasCap);
+    // 2. Fast-decode-zone band protection (Band 0 < softDecodeSlots beats Band 1).
+    if (ma.band !== mb.band) return ma.band - mb.band;
+    // 3. Soft prefix affinity for keyless multi-turn conversations (within Band 0 / load tie).
+    if (honorPrefix) {
+      const aPref = a.id === preferredNodeId ? 0 : 1;
+      const bPref = b.id === preferredNodeId ? 0 : 1;
+      if (aPref !== bPref) return aPref - bPref;
+    }
+    // 4. For large cold prompts, avoid injecting a long prefill stall into an
+    //    actively decoding ring when a completely idle ring is available.
+    if (largeCold) {
+      const aIdle = ma.totalLoad === 0 ? 0 : 1;
+      const bIdle = mb.totalLoad === 0 ? 0 : 1;
+      if (aIdle !== bIdle) return aIdle - bIdle;
+    }
+    // 5. Avoid colliding prefills (spark-ds41f max_parallel_prefills = 1).
+    if (softCap !== null && ma.prefills !== mb.prefills) return ma.prefills - mb.prefills;
+    // 6. Standard normalized load ratio.
+    if (ma.ratio !== mb.ratio) return ma.ratio - mb.ratio;
+    // 7. Fair rotation, then session count, then deterministic worker ID.
+    return (a.placementSeq ?? 0) - (b.placementSeq ?? 0) ||
+      sessionCount(a.id) - sessionCount(b.id) ||
+      a.id.localeCompare(b.id);
+  })[0];
+}

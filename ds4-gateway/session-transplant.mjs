@@ -40,6 +40,8 @@ export const SESSION_TRANSPLANT_DEFAULTS = Object.freeze({
   maxWorkEntries: 4096,
   maxSessions: 5000,
   sessionTtlMs: 86400000,
+  concurrencyThreshold: null,
+  concurrencyTarget: null,
 });
 
 const WHOLE = (value, min = 0) => Number.isSafeInteger(value) && value >= min;
@@ -79,6 +81,10 @@ export function validateSessionTransplantConfig(config = {}) {
     throw new Error('session_transplant_cache_hit_floor must be a number from 0 to 1');
   if (config.session_transplant_service_regression_factor !== undefined && !NUM(config.session_transplant_service_regression_factor, 1))
     throw new Error('session_transplant_service_regression_factor must be a number >= 1');
+  if (config.session_transplant_concurrency_threshold !== undefined && config.session_transplant_concurrency_threshold !== null && !WHOLE(config.session_transplant_concurrency_threshold, 2))
+    throw new Error('session_transplant_concurrency_threshold must be a whole number >= 2 or null');
+  if (config.session_transplant_concurrency_target !== undefined && config.session_transplant_concurrency_target !== null && !WHOLE(config.session_transplant_concurrency_target, 0))
+    throw new Error('session_transplant_concurrency_target must be a non-negative whole number or null');
 }
 
 export function sessionTransplantOptions(config = {}) {
@@ -103,6 +109,8 @@ export function sessionTransplantOptions(config = {}) {
     maxWorkEntries: SESSION_TRANSPLANT_DEFAULTS.maxWorkEntries,
     maxSessions: SESSION_TRANSPLANT_DEFAULTS.maxSessions,
     sessionTtlMs: SESSION_TRANSPLANT_DEFAULTS.sessionTtlMs,
+    concurrencyThreshold: c.session_transplant_concurrency_threshold ?? SESSION_TRANSPLANT_DEFAULTS.concurrencyThreshold,
+    concurrencyTarget: c.session_transplant_concurrency_target ?? SESSION_TRANSPLANT_DEFAULTS.concurrencyTarget,
   };
 }
 
@@ -116,32 +124,54 @@ export function chooseTransplant(input) {
     !r.quarantine && !r.recovering && r.removed !== true);
   if (eligible.length < 2) return { reason: 'fewer_than_two_healthy_rings', candidate: null };
 
-  // With more than two rings, compare the busiest and the quietest. The
-  // configured feature is normally exactly two rings.
-  const byWork = [...eligible].sort((a, b) => (a.work?.tokens ?? 0) - (b.work?.tokens ?? 0));
-  const quiet = byWork[0];
-  const busy = byWork[byWork.length - 1];
-  if (quiet.id === busy.id) return { reason: 'no_distinct_rings', candidate: null };
+  // Real-time concurrency-imbalance fast path (optional, recipe-coupled):
+  // when one ring crosses the decode cliff (e.g. >= 3 active streams) while
+  // its twin is inside the fast-decode zone (e.g. <= 1 active), rebalance one
+  // small established conversation without waiting for an hour of token skew.
+  let source = null, destination = null, share = null, trigger = 'work_share';
+  if (WHOLE(cfg.concurrencyThreshold, 2)) {
+    const target = WHOLE(cfg.concurrencyTarget, 0) ? cfg.concurrencyTarget : Math.max(1, cfg.concurrencyThreshold - 2);
+    const byActive = [...eligible].sort((a, b) => (a.active?.length ?? 0) - (b.active?.length ?? 0) || (a.work?.tokens ?? 0) - (b.work?.tokens ?? 0));
+    const quietest = byActive[0];
+    const busiest = byActive[byActive.length - 1];
+    if (quietest.id !== busiest.id && (busiest.active?.length ?? 0) >= cfg.concurrencyThreshold && (quietest.active?.length ?? 0) <= target) {
+      source = busiest;
+      destination = quietest;
+      const bt = Number.isFinite(busiest.work?.tokens) ? busiest.work.tokens : 0;
+      const qt = Number.isFinite(quietest.work?.tokens) ? quietest.work.tokens : 0;
+      share = Math.max(bt, qt) > 0 ? Math.min(bt, qt) / Math.max(bt, qt) : 0;
+      trigger = 'concurrency_imbalance';
+    }
+  }
 
-  const busyWork = busy.work ?? {};
-  const quietWork = quiet.work ?? {};
-  if (!WHOLE(busyWork.completed) || busyWork.completed < cfg.minBusyFinishes)
-    return { reason: 'insufficient_source_work', candidate: null, busy: busy.id, quiet: quiet.id };
-  if (!WHOLE(busyWork.knownWork) || busyWork.knownWork < cfg.minBusyFinishes)
-    return { reason: 'source_usage_unknown', candidate: null, busy: busy.id, quiet: quiet.id };
-  if ((quietWork.completed ?? 0) > 0 && (quietWork.knownWork ?? 0) === 0)
-    return { reason: 'destination_usage_unknown', candidate: null, busy: busy.id, quiet: quiet.id };
+  if (!source) {
+    // With more than two rings, compare the busiest and the quietest. The
+    // configured feature is normally exactly two rings.
+    const byWork = [...eligible].sort((a, b) => (a.work?.tokens ?? 0) - (b.work?.tokens ?? 0));
+    const quiet = byWork[0];
+    const busy = byWork[byWork.length - 1];
+    if (quiet.id === busy.id) return { reason: 'no_distinct_rings', candidate: null };
 
-  const busyTokens = Number.isFinite(busyWork.tokens) && busyWork.tokens > 0 ? busyWork.tokens : 0;
-  const quietTokens = Number.isFinite(quietWork.tokens) && quietWork.tokens > 0 ? quietWork.tokens : 0;
-  const maxTokens = Math.max(busyTokens, quietTokens);
-  if (maxTokens <= 0) return { reason: 'no_measured_work', candidate: null, busy: busy.id, quiet: quiet.id };
-  const share = Math.min(busyTokens, quietTokens) / maxTokens;
-  if (share >= cfg.minShare)
-    return { reason: 'work_is_balanced', candidate: null, busy: busy.id, quiet: quiet.id, share };
+    const busyWork = busy.work ?? {};
+    const quietWork = quiet.work ?? {};
+    if (!WHOLE(busyWork.completed) || busyWork.completed < cfg.minBusyFinishes)
+      return { reason: 'insufficient_source_work', candidate: null, busy: busy.id, quiet: quiet.id };
+    if (!WHOLE(busyWork.knownWork) || busyWork.knownWork < cfg.minBusyFinishes)
+      return { reason: 'source_usage_unknown', candidate: null, busy: busy.id, quiet: quiet.id };
+    if ((quietWork.completed ?? 0) > 0 && (quietWork.knownWork ?? 0) === 0)
+      return { reason: 'destination_usage_unknown', candidate: null, busy: busy.id, quiet: quiet.id };
 
-  const source = busyTokens >= quietTokens ? busy : quiet;
-  const destination = busyTokens >= quietTokens ? quiet : busy;
+    const busyTokens = Number.isFinite(busyWork.tokens) && busyWork.tokens > 0 ? busyWork.tokens : 0;
+    const quietTokens = Number.isFinite(quietWork.tokens) && quietWork.tokens > 0 ? quietWork.tokens : 0;
+    const maxTokens = Math.max(busyTokens, quietTokens);
+    if (maxTokens <= 0) return { reason: 'no_measured_work', candidate: null, busy: busy.id, quiet: quiet.id };
+    share = Math.min(busyTokens, quietTokens) / maxTokens;
+    if (share >= cfg.minShare)
+      return { reason: 'work_is_balanced', candidate: null, busy: busy.id, quiet: quiet.id, share };
+
+    source = busyTokens >= quietTokens ? busy : quiet;
+    destination = busyTokens >= quietTokens ? quiet : busy;
+  }
 
   if (!WHOLE(destination.effectiveDispatch, 1))
     return { reason: 'destination_no_dispatch_capacity', candidate: null, source: source.id, destination: destination.id, share };
@@ -195,6 +225,7 @@ export function chooseTransplant(input) {
 
   return {
     reason: 'candidate',
+    trigger,
     candidate: {
       key: candidate.key,
       jobId: candidate.jobId ?? null,

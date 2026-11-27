@@ -381,6 +381,47 @@ test('/v1/messages conversations are eligible for transplant', () => {
   assert.equal(decision.candidate.route, '/v1/messages');
 });
 
+test('concurrency-imbalance fast path rebalances when source crosses c>=3 and twin is at c<=1', () => {
+  const KEY3 = keyOf(3);
+  const cfg = {...policyConfig, concurrencyThreshold: 3, concurrencyTarget: 1};
+  const decision = chooseTransplant(input({
+    config: cfg,
+    rings: [
+      // Zero historical work yet, but 3 active streams stacked on ring1 vs 1 on ring2.
+      ring('ring1', {tokens: 0, completed: 0, knownWork: 0, active: [
+        activeJob(KEY, 25000),
+        activeJob(KEY2, 9000),
+        activeJob(KEY3, 40000),
+      ]}),
+      ring('ring2', {tokens: 0, completed: 0, knownWork: 0, active: [activeJob(keyOf(4), 10000)]}),
+    ],
+    sessions: {
+      [KEY]: {home: 'ring1', moveCount: 0, turns: 4},
+      [KEY2]: {home: 'ring1', moveCount: 0, turns: 3},
+      [KEY3]: {home: 'ring1', moveCount: 0, turns: 6},
+    },
+  }));
+  assert.equal(decision.reason, 'candidate');
+  assert.equal(decision.trigger, 'concurrency_imbalance');
+  assert.equal(decision.source, 'ring1');
+  assert.equal(decision.destination, 'ring2');
+  assert.equal(decision.candidate.key, KEY2, 'picks the smallest-prompt active session to minimize re-prefill cost');
+
+  // Inside c<=2 fast zone (2 active on ring1, 0 on ring2) with balanced work: does NOT trigger.
+  const fastZone = chooseTransplant(input({
+    config: cfg,
+    rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [activeJob(KEY, 10000), activeJob(KEY2, 12000)]}),
+      ring('ring2', {tokens: 90000, completed: 30, knownWork: 30, active: []}),
+    ],
+    sessions: {
+      [KEY]: {home: 'ring1', moveCount: 0, turns: 4},
+      [KEY2]: {home: 'ring1', moveCount: 0, turns: 3},
+    },
+  }));
+  assert.equal(fastZone.reason, 'work_is_balanced');
+});
+
 test('a next turn on the source is a failure, not a silent success', () => {
   const env = fakeEnvironment();
   try {

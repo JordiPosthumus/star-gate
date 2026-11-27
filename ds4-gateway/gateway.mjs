@@ -13,7 +13,6 @@ import {inspectMediaJobInputs} from './media-input-placement.mjs';
 import {activeJobs,activeCount,requestCapacity,oldestActive} from './worker-activity.mjs';
 import {slotActivity} from './slot-activity.mjs';
 import {GENIE_KEY_HEADER,isGenieRequest,PRIORITY_HEADER,requestPriority,priorityRank,priorityIndex,priorityOrder} from './job-priority.mjs';
-import {outputShape} from './output-shape.mjs';
 import {upstreamAgentOptions} from './upstream-agent.mjs';
 import http from 'node:http';
 import {compose,PassThrough} from 'node:stream';
@@ -25,8 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
-import { spawn, execFileSync } from 'node:child_process';
-import { StringDecoder } from 'node:string_decoder';
+import { spawn } from 'node:child_process';
 import { RequestedThinkingObserver } from './requested-thinking.mjs';
 import {requestUserExcerpt} from './request-preview.mjs';
 import {QueuedBodyBudget,QueuedRequestBody,ROUTING_BODY_WAIT_MS} from './queued-request-body.mjs';
@@ -50,6 +48,10 @@ import {deadlineTimer,queueTimeout,queueTimeoutMessage} from './deadline.mjs';
 import {CALL_ID_HEADER,DISPATCH_HEADER,validCallId,unavailableReason,sessionWork,rejectionReceipt} from './continuity.mjs';
 import {JsonUsageObserver} from './json-usage.mjs';
 import {SessionTransplant,validateSessionTransplantConfig} from './session-transplant.mjs';
+import {AffinityStore} from './affinity-store.mjs';
+import {UsageObserver} from './usage-observer.mjs';
+import {PrefixAffinityCache,chooseRecipePlacement,extractPrefixFingerprint} from './recipe-routing.mjs';
+export {AffinityStore,UsageObserver};
 
 // Quarantine threshold: how many qualifying ENGINE failures a worker may
 // accumulate before it is pulled out of rotation. Deliberately generous: a
@@ -115,7 +117,6 @@ function piClientScriptTemplate(){
   }
   return piClientScriptCache;
 }
-const validOperatorAction=action=>action&&typeof action==='object'&&/^[a-f0-9-]{36}$/.test(action.id)&&['pause','resume'].includes(action.action)&&Array.isArray(action.workers)&&action.workers.length>0&&action.workers.length<=128&&action.workers.every(id=>typeof id==='string'&&/^[a-zA-Z0-9][\w-]{0,63}$/.test(id))&&typeof action.control_channel==='string'&&/^[a-z][a-z0-9_]{0,31}$/.test(action.control_channel)&&typeof action.time==='string'&&Number.isFinite(Date.parse(action.time));
 export const workerRegistrationTimeout=(config,node)=>config.registration_timeout_ms??Math.max(15000,sshTargets(node).length*15000);
 const log = (event, fields = {}) => process.stdout.write(JSON.stringify({ time: new Date().toISOString(), event, ...fields }) + '\n');
 const hopHeaders = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
@@ -130,275 +131,6 @@ function json(res, status, value) {
 }
 function error(res, status, code, message) { json(res, status, { error: { type: 'gateway_error', code, message:dsgReport(message) } }); }
 
-// PID alone is not an identity: after reboot it may belong to an unrelated process.
-const processStartedAt = pid => {
-  const value = execFileSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
-    encoding: 'utf8', timeout: 3000, env: {...process.env, LC_ALL: 'C', TZ: 'UTC'},
-    stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
-  if (!value) throw new Error(`Cannot establish state-lock owner identity for PID ${pid}`);
-  return value;
-};
-let ownProcessStartedAt;
-
-// Tiny durable metadata store. No prompts, model outputs, or KV data live here.
-// Atomic replace + fsync; an unreadable/corrupt store fails startup, never resets.
-export class AffinityStore {
-  constructor(filename) {
-    this.filename = filename;
-    fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
-    this.lock = `${filename}.lock`;
-    const startedAt = ownProcessStartedAt ??= processStartedAt(process.pid);
-    const acquire = () => fs.openSync(this.lock, 'wx', 0o600);
-    let fd;
-    try { fd = acquire(); } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      const old = JSON.parse(fs.readFileSync(this.lock, 'utf8'));
-      if (!Number.isInteger(old.pid) || old.pid <= 1) throw new Error('Invalid state lock; inspect manually');
-      if (old.process_started_at !== undefined && (typeof old.process_started_at !== 'string' || !old.process_started_at.trim())) throw new Error('Invalid state lock identity; inspect manually');
-      let alive = true;
-      try { process.kill(old.pid, 0); }
-      catch (probe) { if (probe.code !== 'ESRCH') throw probe; alive = false; }
-      // Legacy live-PID locks and unreadable identities remain protected.
-      if (alive && (!old.process_started_at || old.process_started_at === processStartedAt(old.pid))) throw new Error(`State already locked by PID ${old.pid}`);
-      fs.unlinkSync(this.lock);
-      fd = acquire();
-    }
-    fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, process_started_at: startedAt })); fs.fsyncSync(fd); fs.closeSync(fd);
-    try {
-      let data = { version: 1, sessions: {} };
-      if (fs.existsSync(filename)) data = JSON.parse(fs.readFileSync(filename, 'utf8'));
-      if (data.version !== 1 || !data.sessions || Array.isArray(data.sessions)) throw new Error('Invalid affinity store');
-      if (data.pool_context_length !== undefined && !validContext(data.pool_context_length)) throw new Error('Invalid saved pool context limit');
-      if(data.conversation_turns!==undefined&&(!Number.isSafeInteger(data.conversation_turns)||data.conversation_turns<1))throw new Error('Invalid saved conversation turn allowance');
-      if(data.queue_timeout_ms!==undefined){if(typeof data.queue_timeout_ms!=='number')throw new Error('Invalid saved queue allowance');queueTimeout(data.queue_timeout_ms);}
-      if(data.direct_reserve_enabled!==undefined&&typeof data.direct_reserve_enabled!=='boolean')throw new Error('Invalid saved direct-reserve toggle');
-      if(data.quarantined!==undefined && (!data.quarantined || typeof data.quarantined!=='object' || Array.isArray(data.quarantined)))throw new Error('Invalid saved quarantine state');
-      if(data.archived!==undefined && (!data.archived || typeof data.archived!=='object' || Array.isArray(data.archived) || Object.values(data.archived).some(v=>typeof v!=='boolean')))throw new Error('Invalid saved archived state');
-      if(data.protections!==undefined&&(!data.protections||typeof data.protections!=='object'||Array.isArray(data.protections)||Object.keys(data.protections).some(k=>k!=='vision_jpeg')||(data.protections.vision_jpeg!==undefined&&typeof data.protections.vision_jpeg!=='boolean')))throw new Error('Invalid saved protection state');
-      if(data.operator_actions!==undefined&&(!Array.isArray(data.operator_actions)||data.operator_actions.length>256||data.operator_actions.some(action=>!validOperatorAction(action))))throw new Error('Invalid saved operator action history');
-      if(data.operator_action_heads!==undefined&&(!data.operator_action_heads||typeof data.operator_action_heads!=='object'||Array.isArray(data.operator_action_heads)||Object.entries(data.operator_action_heads).some(([id,action])=>!validOperatorAction(action)||!action.workers.includes(id))))throw new Error('Invalid saved current operator actions');
-      for(const entry of Object.values(data.quarantined??{}))if(!entry || !['fatal_accelerator_error','accelerator_checkpoint_failure','repeated_inference_failures'].includes(entry.reason) || typeof entry.request_id!=='string' || !Number.isFinite(Date.parse(entry.at)))throw new Error('Invalid saved quarantine entry');
-      for (const [key, item] of Object.entries(data.sessions)) {
-        if (!/^[a-f0-9]{64}$/.test(key) || typeof item.node !== 'string') throw new Error('Invalid affinity entry');
-        if (item.move_count !== undefined && (!Number.isSafeInteger(item.move_count) || item.move_count < 1)) throw new Error('Invalid affinity move count');
-        if (item.moved_at !== undefined && (typeof item.moved_at !== 'string' || !Number.isFinite(Date.parse(item.moved_at)))) throw new Error('Invalid affinity move time');
-        if (item.moved_from !== undefined && typeof item.moved_from !== 'string') throw new Error('Invalid affinity move source');
-      }
-      data.genie_capabilities=validateGenieCapabilities(data.genie_capabilities);
-      this.data = data;
-    } catch (e) { this.close(); throw e; }
-  }
-  get(key) { return this.data.sessions[key]; }
-  count(node) { return Object.values(this.data.sessions).filter(s => s.node === node).length; }
-  set(key, node) {
-    const previous = this.data.sessions[key];
-    this.save({ ...this.data, sessions: { ...this.data.sessions, [key]: { ...(previous ?? {}), node, assigned_at: new Date().toISOString() } } });
-  }
-  // Change only the durable home of an existing conversation. This is the one
-  // mutation used by a conversation transplant: no request is moved, replayed,
-  // cancelled or delayed. The atomic save either records the new home or leaves
-  // the old one intact. move_count is the one-way guard the policy reads.
-  transplant(key, node, { moved_at, moved_from, move_count } = {}) {
-    if (!/^[a-f0-9]{64}$/.test(key) || typeof node !== 'string' || !node) throw new Error('Invalid transplant target');
-    if (!Number.isSafeInteger(move_count) || move_count < 1) throw new Error('Invalid transplant move count');
-    if (typeof moved_at !== 'string' || !Number.isFinite(Date.parse(moved_at))) throw new Error('Invalid transplant time');
-    if (typeof moved_from !== 'string' || !moved_from) throw new Error('Invalid transplant source');
-    const previous = this.data.sessions[key] ?? {};
-    this.save({ ...this.data, sessions: { ...this.data.sessions, [key]: { ...previous, node, assigned_at: new Date().toISOString(), moved_at, moved_from, move_count } } });
-  }
-  setDrained(ids, drained) {
-    const next = { ...this.data, drained: { ...this.data.drained } };
-    for (const id of ids) next.drained[id] = drained;
-    this.save(next);
-  }
-  // Archive is presentation-only: it keeps the registration (so sessions, scripts
-  // and history survive) and hides the worker from the main Fleet view. It never
-  // replaces draining — a worker must already be routing-paused to be archived.
-  setArchived(ids, archived) {
-    const next = { ...this.data, archived: { ...this.data.archived } };
-    for (const id of ids) { if (archived) next.archived[id] = true; else delete next.archived[id]; }
-    this.save(next);
-  }
-  setWorkers(workers, drained = this.data.drained ?? {}) {
-    this.save({ ...this.data, workers, drained });
-  }
-  save(next) {
-    const tmp = `${this.filename}.${randomUUID()}.tmp`;
-    const fd = fs.openSync(tmp, 'wx', 0o600);
-    try { fs.writeFileSync(fd, JSON.stringify(next)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    fs.renameSync(tmp, this.filename);
-    const dir = fs.openSync(path.dirname(this.filename), 'r');
-    try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
-    this.data = next;
-  }
-  close() { if (this.lock) { fs.unlinkSync(this.lock); this.lock = null; } }
-}
-
-// Buffers at most one SSE line to observe usage and semantic progress. Forwarded bytes are
-// never decoded/re-encoded. No answer/reasoning text is logged.
-export class UsageObserver {
-  phase='awaiting_content';semanticCharacters=0;lastSemanticAt=null;
-  thinkingCharacters=0;answerCharacters=0;toolCharacters=0;firstSemanticAt=null;
-  outputPresent=false;shapeComplete=true;
-  pending = ''; usage = undefined; done = false; finish_reason = null;
-  skipping = false; limited = false; failed = false; decoder = new StringDecoder('utf8');
-  eventBoundary = true; closed = false; afterCR = false;
-  singleChoiceFinish=false; reasonEofAmbiguous=false; reasonEventDataLines=0;
-  constructor(route='/v1/chat/completions',{loopObserver=null}={}){this.route=route;this.loopObserver=loopObserver;}
-  accept(chunk) {
-    if(this.closed)return;
-    // Bound transient decoding even if accept receives one enormous chunk.
-    // After overflow, discard through the actual newline, not just this chunk.
-    for(let i=0;i<chunk.length;i+=4096) {
-      let text=this.decoder.write(chunk.subarray(i,i+4096));
-      if(!text.length)continue;
-      // SSE accepts CR, LF and CRLF. A CR already ended the previous line;
-      // swallow its optional LF even across input/decoder chunk boundaries.
-      // Otherwise a split CRLF would invent a blank event boundary.
-      if(this.afterCR&&text.startsWith('\n'))text=text.slice(1);
-      this.afterCR=text.endsWith('\r');
-      for(const [j,part] of text.split(/\r\n|[\r\n]/).entries()) {
-        if(j) {
-          if(!this.skipping){const blank=this.pending.trim().length===0;this.line();this.eventBoundary=blank;}
-          else this.eventBoundary=false;
-          this.pending='';this.skipping=false;
-        }
-        if(!this.skipping) {
-          if(this.pending.length+part.length>1048576){this.pending='';this.skipping=true;this.limited=true;}
-          else this.pending+=part;
-        }
-      }
-    }
-  }
-  line() {
-    const line=this.pending.trim();
-    if(!line){
-      if(!/^\r?$/.test(this.pending))this.reasonEofAmbiguous=true;
-      this.reasonEventDataLines=0;
-    }
-    if(!line.startsWith('data:'))return;
-    if(!this.pending.startsWith('data:'))this.reasonEofAmbiguous=true;
-    if(++this.reasonEventDataLines>1)this.reasonEofAmbiguous=true;
-    const payload=line.slice(5).trim();
-    if(payload==='[DONE]'){
-      if(['/v1/chat/completions','/v1/completions'].includes(this.route))this.done=true;
-      return;
-    }
-    try {
-      const parsed=JSON.parse(payload),u=parsed.usage,reason=parsed.choices?.[0]?.finish_reason;
-      if(['/v1/chat/completions','/v1/completions'].includes(this.route)){
-        const choices=parsed.choices;
-        // A clean EOF after an explicit single-choice finish is accepted by Pi.
-        // Retain [DONE] separately. Never infer completion from partial events,
-        // multiple choices, malformed data, or more output after the finish.
-        if(Array.isArray(choices)&&choices.length===0&&u&&typeof u==='object'){}
-        else if(!Array.isArray(choices)||choices.length!==1||choices[0]?.index!==0||this.singleChoiceFinish)this.reasonEofAmbiguous=true;
-        else if(['stop','length','tool_calls','function_call','content_filter'].includes(reason))this.singleChoiceFinish=true;
-        else if(reason!=null)this.reasonEofAmbiguous=true;
-      }
-      const delta=parsed.choices?.[0]?.delta;
-      const progress=(text,phase)=>{if(typeof text==='string'&&text.length){this.semanticCharacters+=text.length;this.lastSemanticAt=performance.now();this.firstSemanticAt??=this.lastSemanticAt;this.phase=phase;if(phase==='thinking')this.thinkingCharacters+=text.length;else if(phase==='answering')this.answerCharacters+=text.length;else if(phase==='tool_output')this.toolCharacters+=text.length;}};
-      if(delta) {
-        // Loop detection reads reasoning text in flight and retains only line
-        // hashes; the text itself is never stored or reported.
-        if(this.loopObserver)this.observeReasoning(delta.reasoning_content??delta.reasoning??delta.reasoning_text);
-        const shape=outputShape(delta);
-        this.outputPresent ||= shape.output_present;
-        this.shapeComplete &&= shape.observation_complete;
-        // Use lengths directly: observed text is never retained for reporting.
-        for(const [key,phase] of [['thinking_characters','thinking'],['answer_characters','answering'],['tool_characters','tool_output']]){
-          const n=shape[key];if(!n)continue;
-          this.semanticCharacters+=n;this.lastSemanticAt=performance.now();this.firstSemanticAt??=this.lastSemanticAt;this.phase=phase;
-          if(phase==='thinking')this.thinkingCharacters+=n;else if(phase==='answering')this.answerCharacters+=n;else this.toolCharacters+=n;
-        }
-      } else if(parsed.type==='content_block_delta') {
-        const d=parsed.delta;if(d?.type==='thinking_delta')progress(d.thinking,'thinking');
-        else if(d?.type==='text_delta')progress(d.text,'answering');
-        else if(d?.type==='input_json_delta')progress(d.partial_json,'tool_output');
-      } else if(['response.output_text.delta','response.reasoning_summary_text.delta','response.reasoning_text.delta','response.function_call_arguments.delta'].includes(parsed.type)) {
-        progress(parsed.delta,parsed.type.includes('reasoning')?'thinking':parsed.type.includes('arguments')?'tool_output':'answering');
-      }
-      const count=x=>Number.isFinite(x)&&x>=0?x:undefined;
-      if(parsed.type==='error' || parsed.error)this.failed=true;
-      if(this.route==='/v1/messages') {
-        if(parsed.type==='message_start'&&parsed.message?.usage&&typeof parsed.message.usage==='object'){
-          const mu=parsed.message.usage;
-          const input=count(mu.input_tokens),cacheRead=count(mu.cache_read_input_tokens),cacheCreate=count(mu.cache_creation_input_tokens),output=count(mu.output_tokens);
-          const prompt=input!==undefined?input+(cacheRead??0)+(cacheCreate??0):undefined;
-          this.usage={prompt_tokens:prompt,completion_tokens:output,cached_tokens:cacheRead};
-        }
-        if(parsed.type==='message_delta'){
-          this.finish_reason=({end_turn:'stop',stop_sequence:'stop',tool_use:'tool_calls',max_tokens:'length'})[parsed.delta?.stop_reason]??null;
-          const du=parsed.usage;
-          if(du&&typeof du==='object'){
-            const output=count(du.output_tokens);
-            const input=count(du.input_tokens),cacheRead=count(du.cache_read_input_tokens),cacheCreate=count(du.cache_creation_input_tokens);
-            const prompt=input!==undefined?input+(cacheRead??0)+(cacheCreate??0):this.usage?.prompt_tokens;
-            this.usage={
-              prompt_tokens:prompt,
-              completion_tokens:output??this.usage?.completion_tokens,
-              cached_tokens:cacheRead??this.usage?.cached_tokens,
-            };
-          }
-        }
-        if(parsed.type==='message_stop')this.done=true;
-        return;
-      }
-      if(this.route==='/v1/responses') {
-        if(['response.completed','response.incomplete','response.failed'].includes(parsed.type)) {
-          const r=parsed.response;
-          if(!r || !['completed','incomplete','failed'].includes(r.status))return;
-          this.done=true;
-          if(parsed.type==='response.failed' || r.status==='failed' || r.error)this.failed=true;
-          else if(parsed.type==='response.completed' && r.status==='completed')this.finish_reason='stop';
-          else if(['max_tokens','max_output_tokens'].includes(r.incomplete_details?.reason))this.finish_reason='length';
-          else this.finish_reason=null;
-          if(r.usage)this.usage={prompt_tokens:count(r.usage.input_tokens),completion_tokens:count(r.usage.output_tokens),cached_tokens:count(r.usage.input_tokens_details?.cached_tokens)};
-        }
-        return;
-      }
-      if(['stop','length','tool_calls','function_call','content_filter'].includes(reason))this.finish_reason=reason;
-      if(u)this.usage={prompt_tokens:count(u.prompt_tokens),completion_tokens:count(u.completion_tokens),cached_tokens:count(u.prompt_tokens_details?.cached_tokens)};
-    } catch { this.reasonEofAmbiguous=true; /* A telemetry failure must not affect inference. */ }
-  }
-  // Reasoning text arrives as partial deltas; a line is only complete when a
-  // newline appears. Buffer the partial tail (bounded) and feed whole lines.
-  observeReasoning(text) {
-    if (typeof text !== 'string' || !text.length) return;
-    if (this.loopTail === undefined) this.loopTail = '';
-    this.loopTail += text;
-    if (this.loopTail.length > 65536) this.loopTail = this.loopTail.slice(-8192);
-    let index;
-    while ((index = this.loopTail.indexOf('\n')) !== -1) {
-      const line = this.loopTail.slice(0, index);
-      this.loopTail = this.loopTail.slice(index + 1);
-      this.loopObserver.acceptLine(line);
-      if (this.loopObserver.detected) return;
-    }
-  }
-  finishState({cleanEOF=true}={}) {    if(!this.closed){
-      const tail=this.decoder.end();this.closed=true;
-      if(tail&&!this.skipping){
-        if(this.pending.length+tail.length>1048576){this.pending='';this.skipping=true;this.limited=true;}
-        else this.pending+=tail;
-      }
-    }
-    if(this.failed)return 'engine_error';
-    if(this.done){
-      // [DONE] proves the marker arrived, not that a strict harness accepted
-      // the turn. Keep observation gaps distinct from a known absent reason.
-      if(['/v1/chat/completions','/v1/completions'].includes(this.route)&&!this.finish_reason)
-        return this.limited?'terminal_reason_unobserved':'terminal_without_finish_reason';
-      return 'terminal';
-    }
-    if(this.limited)return 'observation_limited';
-    if(this.skipping||this.pending.length>0||!this.eventBoundary)return 'partial_sse_event';
-    if(cleanEOF&&this.singleChoiceFinish&&!this.reasonEofAmbiguous)return 'terminal_without_done';
-    return 'clean_eof_no_terminal';
-  }
-}
-
 export function createGateway(config,{visionTranscode,tunnelFactory=superviseTunnel,routingFetcher}={}) {
   if (!validContext(config.context_length)) throw new Error('Invalid configured pool context limit');
   if (config.model_agnostic !== undefined && typeof config.model_agnostic !== 'boolean') throw new Error('model_agnostic must be a boolean');
@@ -408,6 +140,12 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   if(!Number.isSafeInteger(configuredConversationTurns)||configuredConversationTurns<1)throw new Error('conversation_turns must be a positive whole number');
   if(!Number.isSafeInteger(conversationTurnIdleMs)||conversationTurnIdleMs<0||conversationTurnIdleMs>2147483647)throw new Error('conversation_turn_idle_ms must be a whole millisecond count from 0 to 2147483647');
   if(config.routing_time_enabled!==undefined&&typeof config.routing_time_enabled!=='boolean')throw new Error('routing_time_enabled must be boolean');
+  if(config.recipe_soft_decode_slots!==undefined&&config.recipe_soft_decode_slots!==null&&(!Number.isSafeInteger(config.recipe_soft_decode_slots)||config.recipe_soft_decode_slots<1))throw new Error('recipe_soft_decode_slots must be a positive whole number or null');
+  if(config.prefix_affinity_enabled!==undefined&&typeof config.prefix_affinity_enabled!=='boolean')throw new Error('prefix_affinity_enabled must be boolean');
+  if(config.session_ttl_ms!==undefined&&(!Number.isFinite(config.session_ttl_ms)||config.session_ttl_ms<=0))throw new Error('session_ttl_ms must be a positive number');
+  const recipeSoftDecodeSlots=config.recipe_soft_decode_slots??null;
+  const prefixAffinityEnabled=config.prefix_affinity_enabled===true;
+  const prefixAffinity=new PrefixAffinityCache();
   validateSessionTransplantConfig(config);
   const timeRouting=config.routing_time_enabled===true;
   // Bounded clocks for work the gateway owns. These are intentionally shorter
@@ -434,7 +172,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     throw new Error('routing_fast_workers must be an array of unique worker IDs');
   const initial = workerConfigs(config.nodes);
   if(config.media_jobs!==undefined&&(!config.media_jobs||typeof config.media_jobs!=='object'||typeof config.media_jobs.enabled!=='boolean'))throw new Error('media_jobs.enabled must be a boolean');
-  const store = new AffinityStore(config.state_file);
+  const store = new AffinityStore(config.state_file, config.session_ttl_ms !== undefined ? {sessionTtlMs: config.session_ttl_ms} : {});
   let mediaJobs;
   try{if(config.media_jobs?.enabled)mediaJobs=new MediaJobs(path.join(path.dirname(config.state_file),'media-jobs.json'),{inputLimits:config.media_jobs});}catch(e){store.close();throw e;}
   const conversationTurns=()=>store.data.conversation_turns??configuredConversationTurns;
@@ -754,7 +492,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const mediaSetup=mediaJobs?createMediaSetup(serviceConfig,store,{directory:path.join(path.dirname(config.state_file),'media-setup'),workers:()=>nodes.map(definition),binding:(id,c)=>{const n=nodes.find(n=>n.id===id);return !!n&&recovery.binding(n,c);},isEnabled:()=>!draining&&capabilityStatus().media,isInspectionEnabled:()=>capabilityStatus().inspection,isAllowed:mediaHosts.allowed}):null;
   const rebalanceEnabled=()=>capabilityStatus().rebalance;
   const allocationStatus=slot=>slot.turnAllocation?{turns_used:slot.turnAllocation.used,remaining:Math.max(0,conversationTurns()-slot.turnAllocation.used),waiting_for_next_turn:!slot.active&&slot.turnAllocation.until>performance.now(),idle_remaining_ms:Math.max(0,Math.ceil(slot.turnAllocation.until-performance.now()))}:null;
-  const stats = () => ({ version: 1, genie_capabilities:capabilityStatus(), session_transplant:sessionTransplant.status(), genie_thinking:genieThinking(), serving_profiles:profiles, conversation_turns:conversationTurns(),conversation_turn_idle_ms:conversationTurnIdleMs, model_routes:routes?Object.fromEntries([...routes].map(([name,workers])=>[name,[...workers]])):null, agent_api_version:1, maintenance_lock_version:1,client_watch_version:1,client_watch:clientWatch.snapshot(), pi_client_version:1,pi_client:piClientForDisplay(piClientReports.snapshot()), model: config.model, context_length: contextLimit(), queue_timeout_ms:queueTimeoutMs(), request_timeout_ms:config.request_timeout_ms??14400000, direct_reserve:{enabled:directReserveEnabled(),release_ms:directReserveMs(),reserved:nodes.filter(n=>directReserved(n)).map(n=>n.id)},kv_gate_control:true, draining,startup:{...startup}, dataset:dataset.snapshot(), routing_shadow:shadow.snapshot(),routing_metrics:routingTelemetry?nodes.map(node=>{const metrics=routingTelemetry.snapshot(node.id);if(!metrics)return {id:node.id,url:node.url,metrics:null};const {request_rows,...display}=metrics;return {id:node.id,url:node.url,metrics:display};}):null,routing_time:{...routingObservations.snapshot(),margin_seconds:routingMargin()},routing_v2:{...laneSpeeds.status(nodes.map(n=>n.id)),decisions_enabled:routingV2Enabled,shadow:routingV2Shadow,last:routingV2Last},recovery:{...recovery.status(),pair_enrollment:pairEnrollment.status(),omlx_enrollment:omlxEnrollment.status()},protections:visionProtection.status(),
+  const stats = () => ({ version: 1, recipe_routing:{soft_decode_slots:recipeSoftDecodeSlots,prefix_affinity_enabled:prefixAffinityEnabled,prefix_cache_size:prefixAffinity.size(),pruned_sessions:store.prunedCount??0}, genie_capabilities:capabilityStatus(), session_transplant:sessionTransplant.status(), genie_thinking:genieThinking(), serving_profiles:profiles, conversation_turns:conversationTurns(),conversation_turn_idle_ms:conversationTurnIdleMs, model_routes:routes?Object.fromEntries([...routes].map(([name,workers])=>[name,[...workers]])):null, agent_api_version:1, maintenance_lock_version:1,client_watch_version:1,client_watch:clientWatch.snapshot(), pi_client_version:1,pi_client:piClientForDisplay(piClientReports.snapshot()), model: config.model, context_length: contextLimit(), queue_timeout_ms:queueTimeoutMs(), request_timeout_ms:config.request_timeout_ms??14400000, direct_reserve:{enabled:directReserveEnabled(),release_ms:directReserveMs(),reserved:nodes.filter(n=>directReserved(n)).map(n=>n.id)},kv_gate_control:true, draining,startup:{...startup}, dataset:dataset.snapshot(), routing_shadow:shadow.snapshot(),routing_metrics:routingTelemetry?nodes.map(node=>{const metrics=routingTelemetry.snapshot(node.id);if(!metrics)return {id:node.id,url:node.url,metrics:null};const {request_rows,...display}=metrics;return {id:node.id,url:node.url,metrics:display};}):null,routing_time:{...routingObservations.snapshot(),margin_seconds:routingMargin()},routing_v2:{...laneSpeeds.status(nodes.map(n=>n.id)),decisions_enabled:routingV2Enabled,shadow:routingV2Shadow,last:routingV2Last},recovery:{...recovery.status(),pair_enrollment:pairEnrollment.status(),omlx_enrollment:omlxEnrollment.status()},protections:visionProtection.status(),
     genie_admission_version:1,genie_flexible_assignment:true,placement_policy:timeRouting?(routingV2Enabled?'completion_time_v2':'completion_time_v1'):'live_load_v1',capacity_basis:'configured_gateway_admissions',continuity:{schema:1,recent_rejections:rejections.slice(0,20),safe_retry_contract:true,queued_relocation:true,automatic_relocation:true,automatic_relocation_scope:automaticRelocationScope,automatic_affinity_rebalance_min_wait_ms:automaticAffinityWait,patient_wait:true,
       relocation:{completed:relocation.completed,rejected:relocation.rejected,offers:relocationOffers().length,genie_enabled:rebalanceEnabled(),genie_offers:genieRelocationOffers(),diagnostics:relocationDiagnostics(),last:relocation.last},
       waiting:waiting.length,oldest_wait_seconds:waiting.length?Math.max(0,(performance.now()-oldestQueued(waiting).createdMono)/1000):null,
@@ -1108,22 +846,20 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   function pick(exclude,modelRoute) {
     return placementChoice(nodes.filter(n => n.healthy && !n.drained && n.id !== exclude && allowsWorker(modelRoute,n)));
   }
-  function placementChoice(eligible) {
-    // Share ranking, not eligibility: flexible Genie must still pass its
-    // immediate-start/turn checks, while ordinary placement may enqueue.
-    // Capacity comes from the worker registry, never a model or machine name.
-    // Direct-reserve is soft: a worker in active owner use is deprioritized, not
-    // excluded. If every eligible worker is reserved, the pool still serves.
-    const preferred=eligible.filter(n=>!directReserved(n));
-    // Current load comes first. On a tie, rotate: the worker least recently
-    // chosen for an admission sorts first. Lifetime session counts are only a
-    // last-resort tiebreak before the stable id order; they used to decide the
-    // tie directly, which pinned keyless traffic to one worker for days.
-    return (preferred.length?preferred:eligible).sort((a, b) =>
-      Number(!hasCapacity(a))-Number(!hasCapacity(b)) ||
-      (activeCount(a)+a.queue.length)/requestCapacity(a)-(activeCount(b)+b.queue.length)/requestCapacity(b) ||
-      (a.placementSeq??0) - (b.placementSeq??0) ||
-      store.count(a.id) - store.count(b.id) || a.id.localeCompare(b.id))[0];
+  function placementChoice(eligible, context = {}) {
+    return chooseRecipePlacement(eligible, {
+      hasCapacity,
+      activeCount,
+      requestCapacity,
+      directReserved,
+      sessionCount: id => store.count(id),
+      activeJobs,
+      nativeTelemetry: node => routingTelemetry?.snapshot(node.id) ?? null,
+      softDecodeSlots: recipeSoftDecodeSlots,
+      preferredNodeId: context.preferredNodeId ?? null,
+      incomingPromptTokens: context.incomingPromptTokens ?? null,
+      isColdPrompt: context.isColdPrompt === true,
+    });
   }
   // A worker whose engine reports active work while the gate has no dispatched
   // job on it is in direct owner use (pi, curl, any client bypassing the gate).
@@ -1538,6 +1274,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     if(!timeRouting)evaluateRoutingTime(node,job,'before_dispatch');
     job.dispatched = Date.now();
     job.dispatchedMono=performance.now();
+    if(prefixAffinityEnabled&&!job.key&&job.prefixFingerprint)prefixAffinity.set(job.prefixFingerprint,node.id);
     job.startConcurrency=activeCount(node); // the crowd this request joined (v2 measurement input)
     if(routingObservations.enabled)routingObservations.started({job,worker:routingWorker(node),fleet:nodes.map(routingWorker),concurrency:activeCount(node)});
     if(routingObservations.enabled)node.routingWorkRevision=(node.routingWorkRevision??0)+1;
@@ -2162,7 +1899,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       dataset.record('queue_timeout',{request_id:job.id,node:owner?.id??null,total_ms:performance.now()-job.createdMono});
       job.cleanup(); req.resume();pumpWaiting();
     }, job.queueTimeoutMs);
-    if((job.previewFromRequest||routingObservations.enabled||nodes.some(kvGateEnabled)||nodes.some(longChatEnabled))&&(!req.headers['content-encoding']||req.headers['content-encoding']==='identity')){
+    if((job.previewFromRequest||routingObservations.enabled||prefixAffinityEnabled||nodes.some(kvGateEnabled)||nodes.some(longChatEnabled))&&(!req.headers['content-encoding']||req.headers['content-encoding']==='identity')){
       const bodySettled=()=>{
         job.kvBodySettled=true;job.kvBodyPending=false;
         // Only the gate needs this retry; ordinary dispatch timing is unchanged.
@@ -2189,6 +1926,17 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
           if(pathOnly==='/v1/chat/completions'||pathOnly==='/v1/messages'){
             job.promptTokensEstimate=promptTokensFromBody(body).tokens;
             job.promptEstimateFromBody=true;
+            if(prefixAffinityEnabled&&!job.key){
+              job.prefixFingerprint=extractPrefixFingerprint(body);
+              // If the keyless job is still parked awaiting body inspection,
+              // refine its target worker using prefix warmth + prompt size.
+              if(!job.cancelled&&!job.dispatched&&!job.upstream&&!job.recordedDecision&&job.fixedHome){
+                const preferredNodeId=job.prefixFingerprint?prefixAffinity.get(job.prefixFingerprint):null;
+                const candidates=nodes.filter(n=>n.healthy&&!n.drained&&!n.quarantine&&!n.recovering&&!n.removed&&allowsWorker(job.modelRoute,n));
+                const refined=placementChoice(candidates,{preferredNodeId,incomingPromptTokens:job.promptTokensEstimate,isColdPrompt:!preferredNodeId});
+                if(refined&&refined!==job.fixedHome)job.fixedHome=refined;
+              }
+            }
           }
           if(Number.isSafeInteger(body.max_tokens))job.requestedMaxTokens=body.max_tokens;
         }
