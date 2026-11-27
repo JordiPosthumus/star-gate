@@ -60,10 +60,24 @@ and operational receipts are retained separately from published documentation.
 ## Load balancing
 
 New conversations use the eligible worker with the smallest number of active
-plus queued requests. Ties go to the worker with fewer assigned conversations,
-then stable worker-ID order. Eligibility includes the existing model/context,
-health, pause and ownership safeguards. This counts requests; it does not predict
-how much compute each request will take.
+plus queued requests. Ties go to fair rotation, then fewer assigned
+conversations, then stable worker-ID order. Eligibility includes the existing
+model/context, health, pause and ownership safeguards.
+
+When paired with `spark-ds41f` rings, three opt-in recipe-aware settings improve
+decode speed and prefix reuse without breaking the contract:
+
+- `recipe_soft_decode_slots` (for example `2` on TP3 GB10 triangles): prefers
+  workers whose active plus queued load is below the fast-decode ceiling before
+  stacking additional streams onto a ring above the MoE bandwidth cliff, and
+  avoids colliding active prefills (`max_parallel_prefills = 1`) or landing
+  large cold prefills on an actively decoding ring while an idle peer exists.
+- `prefix_affinity_enabled`: hashes the stable conversation prefix (system plus
+  first user turn, in memory only with a 30-minute TTL) for keyless requests so
+  multi-turn clients without session headers reuse warm prefixes while still
+  spilling to a peer before crossing `recipe_soft_decode_slots`.
+- `session_ttl_ms`: compacts untouched affinity entries older than the TTL
+  (default 14 days) so durable state stays small and fast to commit.
 
 Existing conversations prefer their assigned worker for cache locality. Requests
 run in ordinary FIFO order. If a worker becomes unavailable, the existing

@@ -78,7 +78,11 @@ events. The same numbers appear in the operator status payload and the dashboard
 
 Requests that are held are **not** rejected and **not** answered partially.
 `request_long_chat_held` and `request_long_chat_resumed` events in the gateway
-log mark the transitions, including how long a request waited.
+log mark the transitions, including how long a request waited. Only admitted
+requests at or above `min_prompt_tokens` occupy a long-chat slot; short prompts
+never consume long-chat slots. Keyless and brand-new long chats spill
+immediately to an eligible peer ring that has free long-chat slots, and held
+keyed requests can spill once the automatic affinity wait threshold elapses.
 
 ## Choosing a slot count
 

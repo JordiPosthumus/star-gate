@@ -23,10 +23,15 @@ All of these must be true before a move is proposed:
   other requests, but it has no queued or parked work, no turn reservation and no
   direct-reserve hold;
 - the quiet ring's token work is below `min_share` of the busy ring's token
-  work over the same hour;
+  work over the same hour — **or**, when `session_transplant_concurrency_threshold`
+  is set (for example `3` on `spark-ds41f` TP3 rings), the busy ring has at
+  least that many active streams while the quiet ring has at most
+  `session_transplant_concurrency_target` (default `max(1, threshold - 2)`),
+  allowing real-time rebalancing off the decode cliff without waiting an hour;
 - the candidate conversation has a request **currently in flight** on the busy
-  ring, at least `min_previous_turns` completed turns of history, and a known
-  active prompt no larger than `max_prompt_tokens`;
+  ring on `/v1/chat/completions`, `/v1/completions`, or `/v1/messages`, at least
+  `min_previous_turns` completed turns of history, and a known active prompt no
+  larger than `max_prompt_tokens`;
 - the candidate has no other active request, no queued or parked work, and no
   same-conversation work anywhere else;
 - the destination's model route allows the candidate;
@@ -120,8 +125,10 @@ huge prompts is not mistaken for an idle ring.
   the receipt ledger survive; the last-hour work counters do not.
 - The gateway does not inspect the destination's engine cache or exact prefix
   equality. The second-turn cache hit is the observable proxy.
-- Per-token service time includes queueing and is a coarse comparison, not a
-  controlled benchmark. The cache-hit floor is the primary regression signal.
+- Per-token service time normalizes compute work (`completion + uncached_prompt / 50`
+  when cache usage is known) so a warm-cache turn with a long answer is not
+  falsely flagged against a short-answer baseline. The cache-hit floor remains
+  the primary regression signal.
 - A conversation is moved at most once, ever. This prevents flip-flop but can
   leave a conversation on the quiet ring after the load pattern reverses.
 - If the engine does not report cached tokens, the cache light is `unknown`, not
