@@ -34,6 +34,16 @@ comparison under identical conditions. Missing history contributes neither
 zero speed nor idle time. A measured zero-token prefill displays **0**, while
 missing measurements display **—**. Empty gauges have no colored zero-dot.
 
+Finish rows also carry the prompt length, the cached prefix and the
+dispatch-to-first-byte interval. The reader keeps those on the same record, so
+completed streaming requests can be bucketed by prompt length without touching
+the engine histogram, which publishes only per-request totals. That bucketed
+rate is client-observed — it includes engine queueing, cache lookup and
+transport — and is never mixed into the engine-basis gauges. Non-streaming
+responses are excluded: their first byte arrives after generation, so it is not
+a first-token timestamp. Buckets cover the rolling six hours and start empty
+after a restart until the reader's bounded tail scan finds matching rows.
+
 Endpoint measurements are appended as numeric `endpoint_phase` rows to the
 existing daily metric files. History survives dashboard restarts, without
 replaying old completions or importing lifetime averages into a shorter window.

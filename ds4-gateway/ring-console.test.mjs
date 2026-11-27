@@ -329,3 +329,25 @@ test('ring console exposes measured decode history without a comparison verdict'
   assert.equal(single.rings[0].rates.decode_history.mean_tps, 100);
   assert.equal(single.rings[1].rates.decode_history, null);
 });
+
+test('ring console carries a bounded prompt-length prefill profile and drops unknown buckets', () => {
+  const gateway = {workers: [
+    {id: 'ring1', is_healthy: true, drained: false, load: 1, queued: 0, assigned_sessions: 1, context_length: 1048576, max_concurrent_requests: 8},
+    {id: 'ring2', is_healthy: true, drained: false, load: 1, queued: 0, assigned_sessions: 1, context_length: 1048576, max_concurrent_requests: 8},
+  ]};
+  const profile = {
+    window_ms: 21600000, requests: 2, basis: 'dispatch_to_first_response_byte',
+    computed_tps: 25000, cache_pct: 50, median_ttft_ms: 4000, partial_history: false,
+    buckets: [{id: '128-256k', label: '128-256k', n: 2, cache_known: 2, computed_tps: 25000, cache_pct: 50, median_ttft_ms: 4000}],
+  };
+  const value = ringConsoleForDisplay({metadata, gateway, hardwareMachines: [], watchdog: null, now: 1000, prefill: id => id === 'ring1' ? profile : null});
+  assert.equal(value.rings[0].prefill_profile.requests, 2);
+  assert.equal(value.rings[0].prefill_profile.buckets[0].computed_tps, 25000);
+  assert.equal(value.rings[0].prefill_profile.buckets[0].cache_pct, 50);
+  assert.equal(value.rings[1].prefill_profile, null);
+
+  const rejected = ringConsoleForDisplay({metadata, gateway, hardwareMachines: [], watchdog: null, now: 1000,
+    prefill: () => ({window_ms: 21600000, requests: 3, buckets: [{id: 'unreviewed', label: 'unreviewed', n: 3}, {id: 'lt8k', label: '< 8k', n: 0}]})});
+  assert.equal(rejected.rings[0].prefill_profile, null, 'unknown or empty buckets cannot cross the display boundary');
+  assert.equal('prefill_profile' in rejected, false);
+});

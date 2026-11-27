@@ -459,6 +459,7 @@ function telemetryFor(ring, worker, cache, workShare, gatewayReady, production) 
 }
 
 const TRENDS=new Set(['up','down','steady','insufficient']);
+const PREFILL_BUCKET_IDS=new Set(['lt8k','8-32k','32-64k','64-128k','128-256k','gte256k']);
 function rateHistoryFor(raw){
   if(!isObject(raw))return null;
   const mean=number(raw.mean_tps),solo=number(raw.solo_tps);
@@ -473,6 +474,21 @@ function rateHistoryFor(raw){
     previous_mean_tps:number(raw.previous_mean_tps),change_pct:number(raw.change_pct),
     trend:TRENDS.has(raw.trend)?raw.trend:'insufficient',partial_history:raw.partial_history===true,status:text(raw.status,16)??'unknown',
   };
+}
+// Prompt-length prefill profile from the gateway's completed-request finish
+// rows. It is a client-observed first-token speed, kept separate from the
+// engine's own prefill histogram; the two are never mixed in one number.
+function prefillProfileFor(raw){
+  if(!isObject(raw))return null;
+  const buckets=(Array.isArray(raw.buckets)?raw.buckets:[]).slice(0,8).map(bucket=>({
+    id:text(bucket?.id,16),label:text(bucket?.label,16),n:integer(bucket?.n)??0,
+    cache_known:integer(bucket?.cache_known)??0,
+    computed_tps:number(bucket?.computed_tps),cache_pct:number(bucket?.cache_pct),median_ttft_ms:number(bucket?.median_ttft_ms),
+  })).filter(bucket=>PREFILL_BUCKET_IDS.has(bucket.id)&&bucket.label&&bucket.n>0);
+  if(!buckets.length)return null;
+  return {window_ms:integer(raw.window_ms),requests:buckets.reduce((total,bucket)=>total+bucket.n,0),
+    basis:'dispatch_to_first_response_byte',computed_tps:number(raw.computed_tps),cache_pct:number(raw.cache_pct),
+    median_ttft_ms:number(raw.median_ttft_ms),partial_history:raw.partial_history===true,buckets};
 }
 // Engine session averages describe the whole engine process; live values are
 // one poll interval of throughput. Neither is a windowed decode measurement, so
@@ -494,7 +510,7 @@ function ratesFor(raw,history) {
     error: isObject(raw)?text(raw.error, 120):'No engine rate sample.',
   };
 }
-export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watchdog, devices, speed = null, clockCeiling = null, now = Date.now()}) {
+export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watchdog, devices, speed = null, prefill = null, clockCeiling = null, now = Date.now()}) {
   if (!metadata?.available) {
     return {available: false, read_only: true, generated_at: now, error: metadata?.error ?? 'Ring metadata is unavailable.'};
   }
@@ -607,6 +623,7 @@ export function ringConsoleForDisplay({metadata, gateway, hardwareMachines, watc
       production,
       telemetry,
       rates: ratesFor(deviceRates.get(ring.id), typeof speed === 'function' ? speed(ring.id) : null),
+      prefill_profile: prefillProfileFor(typeof prefill === 'function' ? prefill(ring.id) : null),
       watchdog: {
         ...ringWatchdog,
         supported_modes: supportedModes,

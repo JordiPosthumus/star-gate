@@ -43,3 +43,51 @@ test('reader rebuilds counters after file replacement and survives a dashboard-r
   fs.renameSync(file,path.join(dir,'old'));write(finish('b',now,{completion_tokens:200,prompt_tokens:300,cached_tokens:200}));reader.poll(now);assert.equal(reader.status,'rescanning');reader.poll(now);assert.equal(reader.snapshot(now).throughput.output_tokens_1h,200);
   assert.equal(new RequestHistoryReader(dir).snapshot(now).status,'disabled');
 });
+const stream=(id,at,prompt,cached,ttft)=>finish(id,at,{completion_tokens:1,prompt_tokens:prompt,cached_tokens:cached},{request_stream:true,first_body_byte_ms:ttft});
+test('prefill by prompt length weights computed tokens by first-token time, not by request count',()=>{
+  const f=new FleetThroughput();
+  f.accept(stream('short-a',now-3000,1000,500,1000));
+  f.accept(stream('short-b',now-2000,3000,1500,3000));
+  f.accept(stream('long',now-1000,200000,100000,4000));
+  const p=f.prefillByLength('worker-a',now);
+  assert.equal(p.requests,3);assert.equal(p.basis,'dispatch_to_first_response_byte');assert.equal(p.stream_only,true);
+  const small=p.buckets.find(b=>b.id==='lt8k'),large=p.buckets.find(b=>b.id==='128-256k');
+  assert.equal(small.n,2);assert.equal(small.computed_tps,500);assert.equal(small.cache_pct,50);assert.equal(small.median_ttft_ms,2000);
+  assert.equal(large.n,1);assert.equal(large.computed_tps,25000);
+  assert.equal(p.computed_tps,12750,'ratio of sums, not the 8,667 mean of the three request rates');
+  assert.equal(p.cache_pct,50);
+  assert.equal(f.prefillByLength('worker-a',now,0),null);
+  assert.equal(f.prefillByLength('worker-a',now,8*24*HOUR),null);
+  assert.equal(f.prefillByLength('other-worker',now),null);
+});
+test('prefill profile excludes non-streaming bodies and missing first-token timing, and never invents cache',()=>{
+  const f=new FleetThroughput();
+  f.accept(finish('no-stream',now,{prompt_tokens:5000,cached_tokens:0},{first_body_byte_ms:1000}));
+  f.accept(stream('no-first-byte',now,5000,0));
+  f.accept(stream('bad-cache',now,5000,6000,2000));
+  f.accept(stream('zero-prefix',now,0,0,1000));
+  const p=f.prefillByLength('worker-a',now);
+  assert.equal(p.requests,1);assert.equal(p.cache_known,0);
+  assert.equal(p.buckets.length,1);assert.equal(p.buckets[0].id,'lt8k');
+  assert.equal(p.buckets[0].computed_tps,null);assert.equal(p.buckets[0].cache_pct,null);assert.equal(p.buckets[0].median_ttft_ms,2000);
+  f.accept(stream('future',now+1,5000,0,1000));
+  assert.equal(f.prefillByLength('worker-a',now).requests,1);
+});
+test('the rolling prefill window clips at exactly six hours and leaves old requests unknown',()=>{
+  const f=new FleetThroughput();
+  f.accept(stream('edge-old',now-6*HOUR,4000,0,1000));
+  f.accept(stream('edge-in',now-6*HOUR+1,4000,0,2000));
+  const p=f.prefillByLength('worker-a',now);
+  assert.equal(p.window_ms,6*HOUR);assert.equal(p.requests,1);assert.equal(p.buckets[0].computed_tps,2000);
+  assert.equal(f.prefillByLength('worker-a',now+6*HOUR-2),null,'the retained request is now outside the window');
+});
+test('the reader exposes a completed-request prefill profile only while enabled',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dsg-prefill-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'routing-2000-01-01.jsonl');
+  fs.writeFileSync(file,JSON.stringify(stream('a',now-2000,100000,50000,4000))+'\n');
+  const reader=new RequestHistoryReader(dir,{enabled:true});reader.poll(now);reader.poll(now);
+  const p=reader.prefillProfile('worker-a',now);
+  assert.equal(p.buckets[0].id,'64-128k');assert.equal(p.buckets[0].n,1);assert.equal(p.computed_tps,12500);
+  assert.equal(p.partial_history,false);
+  assert.equal(new RequestHistoryReader(dir,{enabled:false}).prefillProfile('worker-a',now),null);
+});

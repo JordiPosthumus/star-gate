@@ -111,14 +111,34 @@ can be recorded under `media`:
 
 ## Recipe-aware telemetry
 
-Each card puts the engine's **decode** and **prefill** rates first. Decode is the
-completed-request mean over the last six hours: generation tokens divided by the
-engine's summed per-request decode seconds. It is a per-request speed, not
-aggregate throughput; a long request weighs more than a short one. Prefill uses
-the same six-hour completed-request basis when the engine reports it, and falls
-back to the engine's session average. The card shows only the number and its
-basis; the hover title carries the method. There is no cross-ring comparison
-strip.
+Each card puts the engine's **decode** and **prefill** rates first. Both are
+**windowed phase means** over the last six hours: summed tokens divided by
+summed engine phase seconds. That is a duration-weighted ratio of sums, not a
+mean of per-request speeds — a long request weighs more than a short one — and
+not aggregate throughput. Decode counts generation tokens over decode seconds.
+Prefill counts newly computed prompt tokens over prefill seconds, so cached
+prompt tokens are excluded; the hover title reports the cache reuse measured
+separately on the gateway's completed streaming requests, because a higher cache
+hit rate means a larger share of the work buys tokens the numerator does not
+count. Prefill falls back to the engine's session average when no
+completed-request history exists. The card shows the number, its basis and the
+sample count; there is no cross-ring comparison strip.
+
+The six-hour phase mean is available from `runtime/dashboard` metric rows; the
+prompt-length table below is computed separately from the gateway's completed
+finish rows and never merged with the engine histogram, whose per-request
+timings vLLM publishes only as totals.
+
+Behind **Ring details**, a prompt-length table shows completed streaming
+requests bucketed by total prompt tokens (`< 8k`, `8-32k`, `32-64k`, `64-128k`,
+`128-256k`, `256k+`). Each row carries the request count, newly computed tokens
+per second (prompt minus cached prefix, divided by dispatch-to-first-byte), the
+share of prompt tokens served from cache, and the median time to first byte.
+The rate is client-observed: it includes engine queueing, cache lookup and
+transport, and a non-streaming response is excluded because its first byte
+arrives after generation. It is labelled that way and is not the engine's
+prefill timer. A bucket at or near 100% cache has almost no computed tokens, so
+its rate approaches zero by construction; that is reuse, not a slow engine.
 
 Below the rates, one row per gateway admission slot shows prefill, decode, idle
 and unknown over the last fifteen minutes. The card then shows a compact line
