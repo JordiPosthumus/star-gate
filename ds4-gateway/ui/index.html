@@ -75,27 +75,41 @@
 <div id="media-queue" class="media-queue"></div>
 </section>
 <section id="view-video" class="workspace-view" role="tabpanel" aria-labelledby="tab-video" data-workspace-view="video" hidden>
-<div class="section-heading"><h2>Video</h2><p>MiniMax H3 on Ring 2. Generating switches the ring to media and puts the recipe back when the clip is saved.</p></div>
+<div class="section-heading"><h2>Video Studio</h2><p>Leased Ring Media Mode (MiniMax H3). Keeps the ring warm across multi-shot films for Hermes or the UI, then automatically reclaims it back to <code>spark-ds41f</code> when idle, released, or needed by LLM queues.</p></div>
+<div id="video-lease-bar" class="video-lease-bar">
+<div class="video-lease-info"><strong id="video-lease-state">Checking studio…</strong><span id="video-lease-meta" class="muted"></span></div>
+<div class="video-lease-actions">
+<button id="video-lease-acquire" class="button" type="button">Enter Media Mode</button>
+<button id="video-lease-extend" class="button" type="button" hidden>Keep warm (+20m)</button>
+<button id="video-lease-release" class="button" type="button" hidden>Reclaim for LLM</button>
+</div>
+</div>
 <div class="video-form">
 <label for="video-prompt">Prompt</label>
-<textarea id="video-prompt" maxlength="1500" placeholder="A paper boat floating on a calm pond at sunrise, gentle ripples, natural birdsong"></textarea>
+<textarea id="video-prompt" maxlength="2000" placeholder="A paper boat floating on a calm pond at sunrise, gentle ripples, natural birdsong"></textarea>
 <div class="video-row">
+<label for="video-mode">Mode</label><select id="video-mode"><option value="t2v" selected>Text to Video (FL2VA)</option><option value="i2v">Continue from Frame (I2V)</option><option value="ref2v">Reference Image (REF2VA)</option></select>
 <label for="video-preset">Preset</label><select id="video-preset"></select>
-<label for="video-duration">Duration</label><select id="video-duration"><option value="49">2 s</option><option value="96" selected>4 s</option><option value="121">5 s</option></select>
+<label for="video-duration">Length</label><select id="video-duration"><option value="124" selected>5.2 s (124f)</option><option value="158">6.6 s (158f)</option><option value="192">8.0 s (192f)</option><option value="243">10.1 s (243f)</option></select>
 <label for="video-steps">Steps</label><input id="video-steps" type="number" min="4" max="30" value="12">
 <button id="video-generate" class="button" type="button">Generate</button>
+</div>
+<div id="video-asset-row" class="video-asset-row" hidden>
+<label for="video-asset-select">Attached frame / reference</label><select id="video-asset-select"><option value="">None</option></select>
+<label for="video-asset-upload">Upload image</label><input id="video-asset-upload" type="file" accept="image/png,image/jpeg,image/webp">
 </div>
 <p id="video-status" class="video-status" role="status" aria-live="polite"></p>
 </div>
 <div class="section-heading"><h2>Latest</h2></div>
 <div id="video-latest" class="video-latest"><p class="muted">No clip yet.</p></div>
-<div class="section-heading"><h2>API</h2><p>Exactly what is exposed, ready to paste.</p></div>
+<div class="section-heading"><h2>History &amp; Stitch</h2><div class="video-stitch-bar"><button id="video-stitch-btn" class="button" type="button" disabled>Stitch selected → Movie</button></div></div>
+<div id="video-gallery" class="video-gallery"></div>
+<details class="video-api-details"><summary>Hermes / Agent REST API</summary>
 <div class="video-api">
 <button id="video-api-copy" class="button" type="button">Copy</button>
 <pre id="video-api">Loading…</pre>
 </div>
-<div class="section-heading"><h2>History</h2></div>
-<div id="video-gallery" class="video-gallery"></div>
+</details>
 </section>
 <section id="view-analytics" class="workspace-view" role="tabpanel" aria-labelledby="tab-analytics" data-workspace-view="analytics" hidden>
 <div class="section-heading"><h2>load balancing</h2><p id="lb-status" role="status">Reading routing observations…</p></div>
