@@ -68,6 +68,7 @@ deployment narratives and private experiment reports. Install the local
 pre-commit hook with `npm run hooks:install`; staged-content checks and CI are
 guardrails, not complete prose review or removal of previously published history.
 
-Upstream engine security issues belong with
-[Antirez's original DS4 project](https://github.com/antirez/ds4), subject to its
-reporting guidance. Defects introduced by this gateway are this project's responsibility.
+Upstream recipe and inference-engine security issues belong with
+[`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f)
+and the underlying engine project (such as vLLM), subject to their reporting
+guidance. Defects introduced by this gateway are this project's responsibility.

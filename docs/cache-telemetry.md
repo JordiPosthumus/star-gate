@@ -65,7 +65,7 @@ curl -s http://127.0.0.1:18091/v1/chat/completions \
 Gateway view:
 
 ```sh
-grep '"event":"request_finished"' runtime/gateway.log | tail -200 | grep ds41f-ring
+grep '"event":"request_finished"' runtime/gateway.log | tail -200 | grep <ring-id>
 ```
 
 A healthy record contains `"cached_tokens":<number>`; a broken one omits the key
@@ -75,7 +75,7 @@ Engine view:
 
 ```sh
 curl -s http://127.0.0.1:18091/metrics | grep prefix_cache
-ssh Spark6 "sudo docker logs --tail 30 dsv41-karmic-kraken 2>&1 | grep 'Prefix cache hit rate'"
+ssh <ring-head> "sudo docker logs --tail 30 <vllm-container> 2>&1 | grep 'Prefix cache hit rate'"
 ```
 
 Fleet check (read-only; exits 1 when a node caches but reports zero):

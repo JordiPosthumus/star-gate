@@ -300,7 +300,7 @@ test('dashboard reuses fresh core telemetry without duplicate polling and resume
 });
 
 test('core collector can inspect legacy tunnel registrations without changing their backend contract',async()=>{
- const w={id:'ring',url:'http://127.0.0.1:18091',ssh:'Spark6'};
+ const w={id:'ring',url:'http://127.0.0.1:18091',ssh:'node-a'};
  const t=new EndpointTelemetry({includeLegacy:true,now:()=>1000,fetcher:async()=>new Response(metrics().replace('vllm:num_requests_running{engine="0"}','vllm:num_requests_running{engine="0",model_name="deepseek-v4.1-flash"}'))});
  t.sync([w]);await t.sample(w);assert.equal(t.snapshot(w.id).source,'vllm');
  assert.deepEqual(t.snapshot(w.id).model_ids,['deepseek-v4.1-flash']);assert.equal(w.backend,undefined);t.close();

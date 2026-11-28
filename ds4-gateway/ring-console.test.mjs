@@ -16,13 +16,13 @@ const ring = (id, overrides = {}) => ({
   id,
   label: id === 'ring1' ? 'Ring 1' : 'Ring 2',
   shape: 'tp3-triangle',
-  head: 'Spark 6',
+  head: 'Node F',
   nodes: [
-    {name: 'Spark 4', recipe_name: 'gx10-6a4e', role: 'worker', hardware: 'spark4'},
-    {name: 'Spark 5', recipe_name: 'gx10-7000', role: 'worker', hardware: 'spark5'},
-    {name: 'Spark 6', recipe_name: 'gx10-4417', ssh: 'Spark6-lan', role: 'head', hardware: 'spark6'},
+    {name: 'Node D', recipe_name: 'node-d', role: 'worker', hardware: 'spark4'},
+    {name: 'Node E', recipe_name: 'node-e', role: 'worker', hardware: 'spark5'},
+    {name: 'Node F', recipe_name: 'node-f', ssh: 'node-f-lan', role: 'head', hardware: 'spark6'},
   ],
-  recipe: {checkout: 'spark-ds41f-c10', profile: 'config/site-c10-ring1.local.json', image: 'spark-ds41f:demo'},
+  recipe: {checkout: 'spark-ds41f', profile: 'config/site-ring-a.local.json', image: 'spark-ds41f:demo'},
   nominal: {
     context_length: 1048576,
     max_num_seqs: 8,
@@ -42,11 +42,11 @@ const metadata = sanitizeRingMetadata({
   watchdog: {launchd_label: 'com.example.ring-watchdog', state_dir: 'ring-watchdog', arm_file: 'ring-watchdog.armed', paused_file: 'ring-watchdog.armed.canary-paused', interval_ms: 120000, mode_aware: false, supported_modes: ['recipe']},
   rings: [
     ring('ring1'),
-    ring('ring2', {shape: 'tp4-ring', head: 'Spark 1', nodes: [
-      {name: 'Spark 1', recipe_name: 'spark1', ssh: 'Spark', role: 'head', hardware: 'spark1'},
-      {name: 'Spark 2', recipe_name: 'spark2', role: 'worker', hardware: 'spark2'},
-      {name: 'Spark 3', recipe_name: 'spark3', role: 'worker', hardware: 'spark3'},
-      {name: 'Spark 4', recipe_name: 'spark4', role: 'worker', hardware: 'spark4'},
+    ring('ring2', {shape: 'tp4-ring', head: 'Node A', nodes: [
+      {name: 'Node A', recipe_name: 'node-a', ssh: 'node-a-lan', role: 'head', hardware: 'spark1'},
+      {name: 'Node B', recipe_name: 'node-b', role: 'worker', hardware: 'spark2'},
+      {name: 'Node C', recipe_name: 'node-c', role: 'worker', hardware: 'spark3'},
+      {name: 'Node D', recipe_name: 'node-d', role: 'worker', hardware: 'spark4'},
     ]}),
     {id: '', label: 'Invalid'},
   ],
@@ -59,7 +59,7 @@ test('ring metadata keeps 3- and 4-node shapes and bounded values', () => {
   assert.equal(metadata.rings[1].nodes.length, 4);
   assert.equal(metadata.rings[1].shape, 'tp4-ring');
   assert.equal(metadata.rings[1].nominal.max_num_seqs, 8);
-  assert.equal(metadata.rings[1].head, 'spark1');
+  assert.equal(metadata.rings[1].head, 'node-a');
   assert.equal(sanitizeRingMetadata({schema: 2}).available, false);
   assert.equal(sanitizeRingMetadata({schema: 1, rings: 'not-an-array'}).rings.length, 0);
 });
@@ -69,28 +69,28 @@ test('node identity is the recipe name and ssh is transport', () => {
     schema: 1,
     rings: [{
       id: 'ring2',
-      head: 'spark1',
+      head: 'node-a',
       nodes: [
-        {name: 'spark1', ssh: 'Spark', role: 'head', hardware: 'spark1'},
-        {name: 'spark2', role: 'worker', hardware: 'spark2'},
+        {name: 'node-a', ssh: 'node-a-lan', role: 'head', hardware: 'spark1'},
+        {name: 'node-b', role: 'worker', hardware: 'spark2'},
       ],
     }],
   });
-  assert.equal(md.rings[0].head, 'spark1');
-  assert.equal(md.rings[0].nodes[0].name, 'spark1');
-  assert.equal(md.rings[0].nodes[0].ssh, 'Spark');
-  assert.equal(md.rings[0].nodes[1].name, 'spark2');
+  assert.equal(md.rings[0].head, 'node-a');
+  assert.equal(md.rings[0].nodes[0].name, 'node-a');
+  assert.equal(md.rings[0].nodes[0].ssh, 'node-a-lan');
+  assert.equal(md.rings[0].nodes[1].name, 'node-b');
   assert.equal(md.rings[0].nodes[1].ssh, null);
 });
 
 test('watchdog log parsing distinguishes probe, tunnel, restart and disarm events', () => {
   const log = [
-    '2026-10-30T07:35:35 ds41f-ring2: probe failed (1 consecutive)',
-    '2026-10-30T07:37:35 ds41f-ring2: confirmed container not running on 192.0.2.1 (state=\'absent\')',
-    '2026-10-30T07:37:35 ds41f-ring2: ring is dark and the watchdog is NOT armed; not restarting',
-    '2026-10-30T07:39:35 ds41f-ring: answering again after 2 failure(s)',
-    '2026-10-30T07:41:35 ds41f-ring: restart command succeeded',
-    '2026-10-30T07:43:35 ds41f-ring: restart command failed (rc=1); see restart.log',
+    '2026-10-30T07:35:35 ring-b: probe failed (1 consecutive)',
+    '2026-10-30T07:37:35 ring-b: confirmed container not running on 192.0.2.1 (state=\'absent\')',
+    '2026-10-30T07:37:35 ring-b: ring is dark and the watchdog is NOT armed; not restarting',
+    '2026-10-30T07:39:35 ring-a: answering again after 2 failure(s)',
+    '2026-10-30T07:41:35 ring-a: restart command succeeded',
+    '2026-10-30T07:43:35 ring-a: restart command failed (rc=1); see restart.log',
     'not a watchdog line',
   ].join('\n');
   const events = parseWatchdogLog(log);
@@ -171,12 +171,12 @@ test('ring console keeps production, maintenance and unknown states separate and
   assert.equal(console.rings[0].health.state, 'healthy');
   assert.equal(console.rings[0].production, true);
   assert.equal(console.rings[0].nodes.length, 3);
-  assert.equal(console.rings[0].head, 'gx10-4417');
-  assert.equal(console.rings[0].nodes.find(node => node.role === 'head').name, 'gx10-4417');
-  assert.equal(console.rings[0].nodes.find(node => node.role === 'head').ssh, 'Spark6-lan');
-  assert.equal(console.rings[1].head, 'spark1');
-  assert.equal(console.rings[1].nodes.find(node => node.role === 'head').name, 'spark1');
-  assert.equal(console.rings[1].nodes.find(node => node.role === 'head').ssh, 'Spark');
+  assert.equal(console.rings[0].head, 'node-f');
+  assert.equal(console.rings[0].nodes.find(node => node.role === 'head').name, 'node-f');
+  assert.equal(console.rings[0].nodes.find(node => node.role === 'head').ssh, 'node-f-lan');
+  assert.equal(console.rings[1].head, 'node-a');
+  assert.equal(console.rings[1].nodes.find(node => node.role === 'head').name, 'node-a');
+  assert.equal(console.rings[1].nodes.find(node => node.role === 'head').ssh, 'node-a-lan');
   assert.equal(console.rings[0].nodes[0].temperature_c, 70);
   assert.equal(console.rings[0].nodes[0].gpu_temperature_c, 70);
   assert.equal(console.rings[0].nodes[0].acpi_temperature_c, 103);

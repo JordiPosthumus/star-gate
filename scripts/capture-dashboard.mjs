@@ -125,7 +125,7 @@ try {
   assert.match(await page.locator('#genie-action-items').innerText(),/Pool selected before dispatch/);
   const enrollmentGuide=page.getByRole('link',{name:'Setup guide for your agent ↗'});
   assert.equal(await enrollmentGuide.count(),1);
-  assert.equal(await enrollmentGuide.getAttribute('href'),'https://github.com/JordiPosthumus/dwarf-star-gate/blob/main/docs/agent-recovery-enrollment.md');
+  assert.equal(await enrollmentGuide.getAttribute('href'),'https://github.com/JordiPosthumus/star-gate/blob/main/docs/agent-recovery-enrollment.md');
   assert.equal(await enrollmentGuide.getAttribute('rel'),'noopener noreferrer');
   assert.equal(await enrollmentGuide.evaluate(el=>getComputedStyle(el).textDecorationLine),'underline');
   assert.match(await enrollmentGuide.locator('..').innerText(),/does not grant restart permission/);

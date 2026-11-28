@@ -2,78 +2,51 @@
 
 ## Christopher Owen and `spark-ds41f`
 
-Star Gate is the continuity, routing and operations companion to
-**[Christopher Owen](https://github.com/christopherowen)'s
-[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f)** recipe. The
-recipe provides the DeepSeek-V4.1-Flash image, vLLM and kernel work, TP3/TP4
-topology, context and KV sizing, startup and stop procedure, site profiles and
-promotion benchmarks. Star Gate provides the client endpoint, durable affinity,
-admission, the Door, ring-level evidence and the dashboard.
+Star Gate exists to pair with **[Christopher Owen](https://github.com/christopherowen)'s
+[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f)** recipe for
+DeepSeek-V4.1-Flash on NVIDIA DGX Spark TP3 and TP4 rings.
 
-The recipe is licensed under the Apache License 2.0. Star Gate is an independent
-companion; this credit does not imply Christopher's endorsement. Read
-[docs/spark-ds41f.md](docs/spark-ds41f.md) for the ownership boundary and the
-development pattern both repositories share.
+The real inference performance — custom vLLM and CUDA/kernel builds, TP3
+triangle and TP4 ring topology, KV cache and context sizing, container startup
+and stop discipline, site profiles, and rigorous promotion benchmarks — is
+Christopher's work. Star Gate sits in front of those rings to add one stable
+endpoint, durable conversation affinity, recipe-aware routing, admission
+guards, the Continuity Door, and a ring-native dashboard.
 
-## Salvatore “antirez” Sanfilippo and the DwarfStar contributors
+If Star Gate helps you run `spark-ds41f` rings smoothly, please visit
+[`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f),
+read his benchmark and experiment records, and direct credit for the serving
+speed and engine engineering to his repository:
 
-Star Gate began around the work of **[Salvatore “antirez” Sanfilippo](https://github.com/antirez)**
-and **[DwarfStar, the original `antirez/ds4` project](https://github.com/antirez/ds4)**.
-That work shaped the original gateway. Star Gate now supports other
-OpenAI-compatible inference engines too.
+- [`spark-ds41f` repository & README](https://github.com/christopherowen/spark-ds41f)
+- [`spark-ds41f` working discipline (`AGENTS.md`)](https://github.com/christopherowen/spark-ds41f/blob/main/AGENTS.md)
+- [How Star Gate pairs with `spark-ds41f`](docs/spark-ds41f.md)
 
-The original project provides the native inference engine and its hardware
-backends, prompt handling, model-serving implementation and cache machinery.
-DSG sends requests to those servers and observes their results; it does
-not create the intelligence or implement their token-generation kernels.
-The performance numbers shown in our UI are measurements of the worker engine,
-not a claim that Star Gate invented that performance.
+`spark-ds41f` is licensed under the Apache License 2.0. Star Gate is an
+independent companion; linking to or crediting `spark-ds41f` does not imply
+Christopher's endorsement or that Star Gate is part of his repository.
 
-Thank you, Salvatore, for building and sharing the engine, for making its source
-available to study, and for encouraging people to understand and adapt their
-local systems. We want every reader of this repository to know where the real
-inference work lives. Please explore the original, give it a star if it helps
-you, and direct credit for its accomplishments to its authors.
+## Upstream inference engines and models
 
-## Upstream reading list
+- **[vLLM](https://github.com/vllm-project/vllm)** and its contributors provide
+  the serving engine, paged KV cache, prefix caching, and Prometheus telemetry
+  that `spark-ds41f` builds on and Star Gate observes.
+- **Model authors (DeepSeek and others)** create the underlying models and
+  weights. A gateway coordinates requests and observes metrics; it never claims
+  credit for model quality or engine kernels.
 
-- [Original DwarfStar / DS4 repository](https://github.com/antirez/ds4)
-- [Main README: supported models, installation and operation](https://github.com/antirez/ds4/blob/main/README.md)
-- [Model card](https://github.com/antirez/ds4/blob/main/MODEL_CARD.md)
-- [Native engine source](https://github.com/antirez/ds4/blob/main/ds4.c)
-- [HTTP serving and request handling](https://github.com/antirez/ds4/blob/main/ds4_server.c)
-- [Persistent KV store](https://github.com/antirez/ds4/blob/main/ds4_kvstore.c)
-- [NVIDIA CUDA backend](https://github.com/antirez/ds4/blob/main/ds4_cuda.cu)
-- [Apple Metal backend](https://github.com/antirez/ds4/blob/main/ds4_metal.m)
-- [ROCm backend](https://github.com/antirez/ds4/blob/main/ds4_rocm.cu)
-- [GGUF and quantization tooling](https://github.com/antirez/ds4/tree/main/gguf-tools)
-- [Speed benchmarks](https://github.com/antirez/ds4/tree/main/speed-bench)
-- [Tests](https://github.com/antirez/ds4/tree/main/tests)
-- [Contributor guide](https://github.com/antirez/ds4/blob/main/CONTRIBUTING.md)
-- [Release-quality checks](https://github.com/antirez/ds4/blob/main/QA_BEFORE_RELEASES.md)
-- [Upstream license and copyright notices](https://github.com/antirez/ds4/blob/main/LICENSE)
-- [Antirez's GitHub profile](https://github.com/antirez) and [personal writing](https://antirez.com/)
+## Historical origins: Salvatore “antirez” Sanfilippo and DwarfStar (`ds4`)
 
-These links point to upstream, not to a renamed copy of its work. Upstream evolves;
-a particular deployment can be pinned to an older revision or contain downstream
-patches. The gateway's tests do not certify every upstream version or model.
+Star Gate began as a gateway around
+**[Salvatore “antirez” Sanfilippo](https://github.com/antirez)**'s
+**[DwarfStar (`antirez/ds4`)](https://github.com/antirez/ds4)** project (which
+in turn credits **Georgi Gerganov, [llama.cpp](https://github.com/ggml-org/llama.cpp),
+and GGML**). That early work shaped Star Gate's zero-dependency philosophy,
+byte-exact forwarding contract, and respect for honest local measurement — and
+explains why the internal folder name is still `ds4-gateway/`.
 
-## Credit beyond this project
-
-Antirez's [own acknowledgements](https://github.com/antirez/ds4/blob/main/README.md)
-explicitly credit **Georgi Gerganov, llama.cpp, GGML and their contributors**.
-We echo that acknowledgement and encourage readers to visit
-[llama.cpp](https://github.com/ggml-org/llama.cpp) and read the original notices.
-The model families and weights are the work of their respective model authors;
-an inference engine and a gateway must not claim to have created them.
-
-The retired CPU encoder used [Sentence Transformers' all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2),
-with inference by [ONNX Runtime](https://onnxruntime.ai/) and tokenization by
-[Hugging Face Tokenizers](https://github.com/huggingface/tokenizers). The retired offline
-predictor used [XGBoost](https://xgboost.readthedocs.io/). These projects and their
-contributors deserve credit for that machinery; DSG supplied the bounded
-extraction, evidence collection and evaluation integration. Their dependencies
-and model artifacts retain their own upstream licenses and notices.
+Thank you, Salvatore, for building and sharing DS4 in the open and encouraging
+people to understand and adapt their local systems.
 
 ## What this repository contributes
 
@@ -81,14 +54,18 @@ Star Gate is created and maintained by
 [Jordi Posthumus](https://github.com/JordiPosthumus) and released under the
 [MIT License](LICENSE). Retain its copyright and license notice when reusing it.
 
-Star Gate contributes session-affinity routing, per-worker admission and
-drain controls, a dashboard with opt-in local routing controls, operational
-telemetry filtering, an optional observer, and tests
-for that gateway layer. Credit for the original inference engine remains with
-Antirez and the upstream contributors. Errors introduced in this gateway are our
-responsibility, not theirs; gateway-specific bugs belong in this repository.
+Star Gate contributes:
+- One stable client endpoint with the Continuity Door for zero-drop planned
+  gateway restarts.
+- Recipe-aware multi-ring placement (fast-decode `c < 2` protection, two-tier
+  prompt-prefix & system+tools soft affinity, warm short-delta LongChat fast
+  path, compaction re-homing, and conversation transplants).
+- Per-ring vLLM KV admission gating, FIFO queues, generation quarantine with
+  verified readmission, and scoped agent drains.
+- The loopback Rings console, live slot timeline, prompt-length prefill profile,
+  token ledger, and opt-in DGX Spark thermal/disk/clock telemetry.
 
-No affiliation or endorsement is claimed. DwarfStar's MIT license applies to
-that upstream project; this repository does not relicense it or its dependencies.
-Our separate artwork is replaceable branding, not an upstream logo or an official
-Antirez product mark.
+Credit for the serving recipe and inference kernels remains with Christopher
+Owen and the upstream engine contributors. Gateway bugs belong in this
+repository. No upstream affiliation or endorsement is claimed, and our separate
+artwork is replaceable branding, not an upstream mark.

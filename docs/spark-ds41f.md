@@ -62,6 +62,37 @@ The benefit is not just a nicer dashboard. It is fewer places to guess, fewer
 silent mismatches, and evidence that can be tied back to one recipe revision and
 one image.
 
+## How Star Gate builds on the recipe's serving behavior
+
+Because Star Gate knows the backend is `spark-ds41f`, placement and admission
+decisions are tuned directly to how DeepSeek-V4.1-Flash behaves on TP3/TP4
+DGX Spark rings:
+
+- **Fast-decode `c < 2` protection (`recipe-routing.mjs`).** A single active
+  stream on a ring runs near peak decode speed; stacking a second concurrent
+  turn onto the same ring while a peer ring is idle cuts per-stream decode speed
+  unnecessarily. New sessions and overflow prefer an idle ring first.
+- **Two-tier prompt-prefix soft affinity (`recipe-routing.mjs`).** Keyless
+  requests reuse prefix hints (Level 1), and brand-new coding sessions sharing
+  a workspace harness / system+tools prompt inherit the warmest ring (Level 2) —
+  always yielding to busy-ring protection when a ring is already active.
+- **KV admission gate (`kv-gate.mjs`).** Reads vLLM `/metrics`
+  `kv_cache_usage_perc` directly against the ring's configured KV pool budget so
+  prompts are queued rather than thrashing KV cache, while failing open if
+  metrics are absent.
+- **Warm short-delta LongChat fast path & compaction re-homing (`long-chat.mjs`, `recipe-routing.mjs`).**
+  Heavy cold prompts (`≥ 64K` tokens) are bounded by LongChat slots so they do
+  not pile up together, while warm follow-up turns on the same ring adding
+  `≤ 6,144` estimated tokens within 15 minutes bypass heavy slots completely.
+  When a coding harness compacts a long conversation (`< 85%` of a `≥ 16K`
+  prior prompt) on a busy ring, Star Gate can opportunistically re-home it onto
+  a quieter ring while the old prefix is already invalidated.
+- **Live 1-second ring telemetry & Spark host health (`ring-console.mjs`, `hardware-telemetry.mjs`).**
+  Tracks live decode/prefill phase pulses, zoomable 2m/15m per-slot activity
+  timelines, 6-hour prompt-length prefill profiles, real kernel ACPI trip-point
+  margins, GPU clock ceilings, and per-node root filesystem headroom over the
+  existing SSH channel.
+
 ## The contract
 
 Star Gate records the recipe identity in private runtime metadata:

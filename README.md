@@ -1,140 +1,154 @@
 # Star Gate
 
-**One stable endpoint for a local fleet of model servers.**
+**The continuity, routing, and operations companion for [Christopher Owen's `spark-ds41f`](https://github.com/christopherowen/spark-ds41f).**
 
-Star Gate (the repo and code still say **DSG**) is a small Node.js gateway that
-sits in front of several OpenAI-compatible inference servers — DGX Sparks, Macs,
-Linux boxes, or a mix — and gives your clients one address, one API key, and a
-dashboard that explains what the fleet is doing.
+[Christopher Owen's `spark-ds41f`](https://github.com/christopherowen/spark-ds41f)
+does the hard inference engineering: the custom vLLM and kernel build, TP3/TP4
+DGX Spark ring topologies, KV/context tuning, site profiles, and disciplined
+promotion benchmarks that make DeepSeek-V4.1-Flash fly on local Spark rings.
 
-It is built to pair with **Christopher Owen's
-[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f)** recipe. The
-recipe remains the source of truth for the model image, kernels, TP3/TP4
-topology, context/KV sizing and promotion benchmarks. Star Gate adds the stable
-client endpoint, durable conversation affinity, admission, the Continuity Door,
-the Rings console, watchdog integration and the media-mode transition.
+**Star Gate** (repo and code still use **DSG** internally) is a zero-dependency
+Node.js companion built specifically to sit in front of one or more `spark-ds41f`
+rings. It gives your coding agents and clients one stable OpenAI-compatible
+endpoint (`http://127.0.0.1:30000/v1`), recipe-aware placement across rings,
+zero-drop planned gateway restarts, and a live Rings console that understands a
+TP3 triangle or TP4 ring as one serving unit.
 
 <img src="ds4-gateway/ui/logo.svg" alt="Star Gate logo" width="200">
 
-[MIT licensed](LICENSE) · Created by [Jordi Posthumus](https://github.com/JordiPosthumus).
+[MIT licensed](LICENSE) · Created by [Jordi Posthumus](https://github.com/JordiPosthumus) · Built for [`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f) (Apache 2.0).
 
-> **Status: early, single-maintainer, and honest about it.** This started as one
-> person's home-fleet tool and is shared because it may be useful, not because it
-> is production-hardened. Read [Caveats](#caveats) before you rely on it.
+> **Status: early, single-maintainer, and honest about it.** This started as a
+> home-cluster tool for running multiple `spark-ds41f` rings side by side and is
+> shared because it may help others running Christopher's recipe. Read
+> [Caveats](#caveats) before you rely on it.
 
 ## Built to pair with `spark-ds41f`
 
-Star Gate is the **continuity, routing and operations companion** to
-[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f), not a second
-recipe. The recipe owns the image, kernels, topology, context/KV sizing and
-benchmarks. Star Gate owns the client contract, conversation affinity, queues,
-the Continuity Door, ring-level telemetry, watchdog integration and media mode.
+Star Gate is a **companion** to [`spark-ds41f`](https://github.com/christopherowen/spark-ds41f),
+never a fork or replacement. The ownership boundary is strict:
 
-Star Gate is dedicated to that pairing. It still supports other
-OpenAI-compatible backends, but `spark-ds41f` is the reference contract and the
-only recipe the Rings console claims to understand.
+| Repository | Owns |
+| --- | --- |
+| [`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f) | Model image, vLLM & kernel builds, TP3/TP4 ring topology, context/KV sizing, startup/stop procedures, site profiles, and promotion benchmarks. |
+| **Star Gate** | Stable client endpoint, durable conversation affinity, recipe-aware ring placement, KV & LongChat admission, the Continuity Door, live Rings console, watchdog visibility, and planned ring media transitions. |
 
-The tight pairing is deliberate: the gateway can reason about a ring as one
-serving unit, compare live decode/prefill/cache/KV behavior with the recipe's
-nominal values, treat maintenance as a real state, and show the kernel's actual
-thermal limit instead of guessing. The recipe stays authoritative; Star Gate does
-not silently change its image, context, kernel or service state.
+Because Star Gate assumes `spark-ds41f` rings on the backend rather than
+treating every server as an opaque black box, it can exploit the recipe's real
+serving behavior:
 
-Read [Star Gate and spark-ds41f](docs/spark-ds41f.md) for the ownership
-boundary, credits, benefits and the development discipline both repositories
-share.
+- **Fast-decode `c < 2` protection.** Routes fresh sessions and overflow onto an
+  idle ring before stacking a second concurrent turn onto a busy ring, keeping
+  active coding streams on the fast part of the decode curve.
+- **Two-tier prompt-prefix soft affinity.** Keyless requests and brand-new
+  coding sessions sharing a workspace harness/system+tools prefix land on the
+  ring with the warmest KV prefix cache — without overriding busy-ring
+  protection.
+- **vLLM KV gate + warm short-delta LongChat fast path.** Reads vLLM `/metrics`
+  KV occupancy directly, caps concurrent cold heavy prompts (`≥ 64K` tokens) per
+  ring, lets warm short-delta follow-up turns (`≤ 6,144` new tokens) bypass
+  heavy slots, and opportunistically re-homes compacted conversations onto a
+  quieter ring.
+- **Conversation transplants.** When load skews across rings over an hour,
+  safely moves eligible sticky sessions at turn boundaries and verifies
+  cache-hit / latency payback before continuing.
+- **Ring-native console.** Treats each TP3 triangle or TP4 ring as a single
+  serving unit: live 1-second decode/prefill pulse, zoomable 2m/15m admission
+  slot timelines, prompt-length prefill profiles, real DGX Spark ACPI trip-point
+  thermal margins, GPU clock ceilings, per-node root disk headroom, and
+  alignment against the recipe's nominal configuration.
 
-## What it does
+Star Gate never silently edits your `spark-ds41f` image, kernel, context, or
+service state. Read [Star Gate and spark-ds41f](docs/spark-ds41f.md) for the
+full contract, credits, and shared experiment discipline.
 
-- **One endpoint for many servers.** Clients talk to `http://127.0.0.1:30000/v1`;
-  the gateway places each request on a registered backend.
-- **Conversation affinity.** A stable session header keeps later turns on the
-  same server so the engine's KV/prefix cache can be reused.
-- **Queues that stay honest.** Per-server capacity, FIFO admission, explicit
-  priority classes, ordered conversation turns, a safe pre-dispatch handover
-  when another server becomes free, and an optional per-worker KV admission gate
-  for vLLM workers.
+## What else it does
+
+- **One stable endpoint (`http://127.0.0.1:30000/v1`).** Clients talk to one
+  address and one API key across all your rings.
 - **Continuity Door.** A tiny front proxy holds new requests while the gateway
-  core is restarted, then forwards each held request exactly once. It makes
-  planned gateway maintenance uneventful; it is not crash recovery.
-- **A dashboard** (loopback only) with per-server speed, queue state, request
-  history, quarantine state, optional hardware telemetry, and evidence views.
-  Click any machine for its 1/6/24-hour temperature history.
-- **Scoped agent access.** A versioned local API plus `agents.sh` lets a coding
-  agent drain a named server, do its work, and release only its own hold.
-- **Opt-in recovery, media jobs, and hardware telemetry** for specific platforms
-  (see [Feature status](#feature-status)).
+  core restarts, then forwards each held request exactly once — making planned
+  gateway upgrades uneventful without restarting your rings.
+- **Honest queues & zero silent replay.** Per-ring FIFO admission, explicit
+  priority classes, ordered conversation turns, safe pre-dispatch handovers, and
+  no automatic replay after ambiguous upstream failures.
+- **Scoped agent access.** A versioned local Unix-socket API plus `agents.sh`
+  lets a coding agent drain a named ring, do authorized work, and release only
+  its own hold.
+- **Standard OpenAI-compatible HTTP.** While `spark-ds41f` is the first-class
+  target (and the only recipe the Rings console models), Star Gate still
+  forwards cleanly to other OpenAI-compatible vLLM/SGLang servers if you add one
+  alongside your rings.
 
 ## What it does not do
 
-- It does not run models, ship weights, or patch your inference engine.
-- It does not move KV caches between machines or promise cache hits.
+- It does not ship model weights, build vLLM/kernels, or replace `spark-ds41f`.
+- It does not move KV caches between rings or promise cache hits.
 - It does not replay requests after an ambiguous upstream failure.
 - It is not a multi-tenant auth boundary, a scheduler for untrusted users, or a
   benchmark suite.
-- It does not make a slow or broken backend fast. It makes the fleet legible.
+- It does not make a slow or broken backend fast. It protects the recipe's speed
+  and makes the fleet legible.
 
 ## Caveats
 
-These are the things a reader deserves to know before investing time:
-
-1. **Single-operator origin.** The design assumes one trusted operator who owns
-   the machines, the SSH keys, and the config. There is no user model, no roles,
-   and no isolation between clients beyond the shared API key.
-2. **Narrow real-world testing.** The gateway is exercised mainly against the
-   DeepSeek-V4.1-Flash `spark-ds41f` recipe, plus vLLM, SGLang and oMLX on macOS
-   and Linux. Other OpenAI-compatible servers are best-effort; provider quirks
-   are common.
-3. **Tests are fixtures, not benchmarks.** The suite drives local HTTP servers
-   and temporary state. It proves protocol behavior, not throughput, GPU
-   stability, or long-run soak. No benchmark numbers are published here.
-4. **Hardware-specific features.** Recovery enrollment, hardware telemetry and
-   media jobs target macOS LaunchAgents, systemd-user on DGX Spark, and specific
-   engine APIs. They are opt-in and fail closed, but they are not universal.
-5. **Configuration is a JSON file, not a stable public API.** Field names have
-   changed between revisions. Pin a commit if you need reproducibility.
-6. **Documentation is uneven.** The `docs/` tree grew alongside the code. The
-   README and `docs/simplified-system.md` are the best current map; historical
-   pages are kept under [`docs/archive/`](docs/archive/README.md) and are not
-   current guidance.
+1. **Single-operator origin.** Assumes one trusted operator who owns the Sparks,
+   SSH keys, and config. There is no user model, no roles, and no isolation
+   between clients beyond the shared API key.
+2. **Built around `spark-ds41f`.** Tested primarily against DeepSeek-V4.1-Flash
+   TP3/TP4 rings running Christopher Owen's recipe. Other OpenAI-compatible
+   servers are best-effort.
+3. **Tests are fixtures, not benchmarks.** `npm test` drives local HTTP fixtures
+   and temporary state. It proves gateway protocol and routing behavior, not GPU
+   throughput or soak stability. Follow `spark-ds41f` for promotion benchmarks.
+4. **Configuration is private JSON, not a frozen public API.** Field names can
+   evolve between revisions. Pin a commit if you need reproducibility.
+5. **macOS service helpers; Linux works natively.** The gateway, door, and
+   dashboard run anywhere Node 22.22.2+ runs; the `launchd` convenience scripts
+   target macOS, while Linux hosts run under systemd or foreground processes.
+6. **Documentation is uneven.** This README,
+   [docs/spark-ds41f.md](docs/spark-ds41f.md), and
+   [docs/simplified-system.md](docs/simplified-system.md) are the best current
+   map; historical notes live in [`docs/archive/`](docs/archive/README.md).
 7. **No warranty.** MIT licensed, provided as-is. You are the operator.
 
 ## Requirements
 
-- **Node.js 22.22.2+** (the gateway, door and dashboard use only the standard
-  library; there is nothing to `npm install`).
-- At least one reachable OpenAI-compatible model server.
-- SSH access for remote workers (the gateway opens its own tunnels using your
-  existing, host-key-verified aliases).
-- macOS or Linux for the gateway host. The convenience service scripts are
-  macOS-only; Linux uses systemd or foreground processes.
+- **Node.js 22.22.2+** — zero runtime dependencies (Node standard library only;
+  nothing to `npm install`).
+- One or more running [`spark-ds41f`](https://github.com/christopherowen/spark-ds41f)
+  rings (or another OpenAI-compatible model server).
+- Host-key-verified SSH aliases to your Spark heads (used for tunnels, opt-in
+  hardware/thermal/disk telemetry, and opt-in GPU clock caps).
 
-## Quick start
+## Already running `spark-ds41f`? Quick start
 
 ```sh
 git clone https://github.com/JordiPosthumus/star-gate.git ~/DSG
 cd ~/DSG
 npm run setup -- --controls     # writes an ignored, mode-0600 config.local.json
 npm run hooks:install           # optional: staged-file privacy + identity hook
+cp examples/rings.example.json runtime/rings.json   # edit with your ring heads, SSH aliases & recipe nominals
 npm run doctor                  # read-only checks; no inference, no SSH
-npm start                       # gateway core
+npm start                       # gateway core (:30001)
 # in another terminal, same checkout:
-npm run door                    # Continuity Door on :30000
+npm run door                    # Continuity Door (:30000, client-facing)
 # and a third:
 npm run ui                      # dashboard on http://127.0.0.1:30010
 ```
 
-Then open the dashboard, expand **Manage servers**, add an existing backend and
-enable it after the compatibility check. Registration leaves a server **paused**
-until you explicitly enable it.
+Then open `http://127.0.0.1:30010`, expand **Manage servers** in **Servers**,
+register each ring's tunnel/endpoint, run the compatibility check, and enable
+routing. Newly registered rings stay **paused** until you explicitly enable
+them.
 
-No model server yet? The dashboard demo needs nothing else:
+Want to inspect the UI without connecting a fleet? Run the synthetic demo:
 
 ```sh
-npm run ui:demo                 # synthetic fleet on http://127.0.0.1:30011
+npm run ui:demo                 # synthetic dashboard on http://127.0.0.1:30011
 ```
 
-All screenshots below come from that demo, not from a real deployment.
+All screenshots below come from that synthetic demo, never a live cluster.
 
 ![Star Gate dashboard with synthetic telemetry](docs/images/dashboard-overview.png)
 
@@ -152,7 +166,7 @@ All screenshots below come from that demo, not from a real deployment.
 ## How it fits together
 
 ```text
-client ──▶ Continuity Door (:30000) ──▶ Gateway core (:30001) ──▶ model servers
+client ──▶ Continuity Door (:30000) ──▶ Gateway core (:30001) ──▶ spark-ds41f rings
                                           │
                                           ├─ private Unix socket ── operator CLI / agent API
                                           └─ dashboard (:30010) ── loopback, read-only by default
@@ -162,30 +176,29 @@ Three long-running Node processes:
 
 | Process | Entry point | Job |
 | --- | --- | --- |
-| Gateway core | `ds4-gateway/gateway.mjs` | Admission, affinity, queues, routing, health, quarantine, control socket |
+| Gateway core | `ds4-gateway/gateway.mjs` | Admission, affinity, recipe-aware placement, queues, health, quarantine, control socket |
 | Continuity Door | `ds4-gateway/door.mjs` | Stable client port; holds requests across a core restart |
-| Dashboard | `ds4-gateway/dashboard.mjs` | Local UI and JSON views; no inference calls of its own |
+| Dashboard | `ds4-gateway/dashboard.mjs` | Loopback Rings console and JSON views; no inference calls of its own |
 
 The operator surface is a private Unix socket, never a LAN admin port. The
 dashboard binds loopback and validates `Host`/`Origin`; server-management
-controls are off unless you set `ui_worker_management: true`.
+controls stay off unless `ui_worker_management: true`.
 
 ## Feature status
 
 | Area | State | Notes |
 | --- | --- | --- |
-| Request forwarding, SSE passthrough, affinity | Stable | The core path; fixtures cover byte preservation and cancellation |
-| Queueing, priority, conversation turns, handover | Stable | Explicit policy; no automatic replay |
-| Per-worker KV admission gate | Opt-in | Holds new work when vLLM KV usage plus the prompt estimate and requested-output reserve would exceed the worker pool; only an impossible request is refused; fails open without a fresh metric |
-| Continuity Door | Stable | Planned-restart continuity only |
-| Dashboard + evidence views | Stable | Read-only by default |
+| Request forwarding, SSE passthrough, durable affinity | Stable | Byte-exact forwarding; fixtures cover cancellation and streaming edge cases |
+| Recipe-aware placement (`c < 2`, prefix & system+tools affinity) | Stable | Protects `spark-ds41f` fast-decode concurrency and warm prefix reuse |
+| Per-ring KV admission gate & LongChat fast path | Stable | Reads vLLM `/metrics`; warm short-delta fast path and compaction re-homing |
+| Conversation transplants | Opt-in | Rebalances skewed sticky sessions across rings with payback verification |
+| Continuity Door | Stable | Planned zero-drop core restarts without touching running rings |
+| Rings console + live telemetry | Stable | 1s live pulse, 2m/15m slot timeline, ACPI thermal margins, clock caps, root disk space |
 | Agent API (`agents.sh`) | Stable | Scoped drains; local-account trust boundary |
-| Routing v2 measurement guards | New / experimental | Rejects implausible lane speeds; off unless `routing_v2_enabled` |
-| Generation quarantine + verified readmission | Stable | Requires a real generation check to return |
-| Service recovery (systemd-user / launchd) | Opt-in | Per-machine enrollment and canary required |
-| Hardware telemetry (RAM/GPU/power/temp) | Opt-in | DGX Spark SSH/NVIDIA adapter or local JSONL |
-| Ring media assignment | **Plan-only** | Rings UI and `/api/media` catalog; no ring media executor yet |
-| LAN sharing + Pi client sync | Opt-in | Advertises a fixed home-LAN key `none` |
+| Routing v2 measurement guards | Experimental | Rejects implausible lane speeds; flag-gated via `routing_v2_enabled` |
+| Generation quarantine + verified readmission | Stable | Requires a real generation probe before returning to service |
+| Ring media assignment | **Plan-only / Experimental** | Rings UI plan catalog + separate local `npm run studio` helper |
+| LAN sharing + Pi client sync | Opt-in | Optional home-LAN sharing helper |
 
 ## Configuration and private files
 
@@ -196,8 +209,9 @@ DSG/
   ds4-gateway/       source
   scripts/           setup, doctor, checks
   docs/              documentation
+  examples/          public config & rings.example.json shapes
   config.local.json  PRIVATE: key, endpoints, policy (mode 0600)
-  runtime/           PRIVATE: affinity state, sockets, logs, evidence
+  runtime/           PRIVATE: rings.json, affinity state, sockets, logs, evidence
 ```
 
 `config.local.json` is selected by, in order: an explicit CLI argument,
@@ -225,40 +239,31 @@ Read [SECURITY.md](SECURITY.md) and [docs/publication-policy.md](docs/publicatio
 
 Start here:
 
+- [Star Gate and spark-ds41f](docs/spark-ds41f.md) — the recipe pairing, credits, ownership boundary, recipe-aware routing, and shared development pattern.
 - [Simplified system overview](docs/simplified-system.md) — what each part does.
-- [Star Gate and spark-ds41f](docs/spark-ds41f.md) — the recipe pairing, credits, ownership boundary and shared development pattern.
+- [Ring console](docs/ring-console.md) — the Rings home view: live decode/prefill rates, 2m/15m slot timelines, prompt-length prefill profile, recipe alignment, watchdog coverage, and per-node ACPI/disk/clock evidence.
 - [Installation and private runtime](docs/installation.md) — config, paths, services.
-- [New backend onboarding](docs/server-setup-guide.md) — add an engine.
-- [OpenAI-compatible workers](docs/openai-endpoints.md) — other backends.
-- [Continuity Door contract](docs/continuity-door.md) — exactly what is held.
-- [Queued handover](docs/queued-handover.md) — when work may move.
-- [Conversation transplants](docs/conversation-transplants.md) — moving the durable home without moving the request.
-- [Per-worker KV admission](docs/kv-admission.md) — formula, fail-open choices, the one impossible-request refusal and control API.
-- [LongChat admission](docs/long-chat.md) — capping concurrent long prompts per worker, why the KV gate could not see this failure, and the one-call reversal.
+- [Continuity Door contract](docs/continuity-door.md) — exactly what is held across core restarts.
+- [Per-worker KV admission](docs/kv-admission.md) — formula, fail-open choices, and control API.
+- [LongChat admission](docs/long-chat.md) — capping cold long prompts, warm short-delta fast path, and compaction re-homing.
+- [Conversation transplants](docs/conversation-transplants.md) — moving the durable home without moving in-flight requests.
+- [Queued handover](docs/queued-handover.md) — when waiting work may move.
 - [Client continuity](docs/client-continuity.md) — waiting, errors, no replay.
-- [Agent API](docs/agent-api.md) and [Agent Watch](docs/agent-watch.md).
-- [Worker recovery](docs/worker-recovery.md) — opt-in, guarded.
-- [Hardware telemetry](docs/hardware-telemetry.md) — opt-in adapters, clock/power/activity cards, click-through temperature history and the opt-in GPU clock ceiling.
-- [Clock efficiency plan](docs/clock-efficiency.md) — how to measure tokens per joule, sweep a cap safely and constrain a future optimizer.
-- [Token ledger](docs/token-ledger.md) — observed generated and computed prompt tokens, coverage and exclusions.
-- [Ring console](docs/ring-console.md) — the Rings home view: per-ring decode and prefill rates, recipe identity, measured last-hour telemetry, mode/watchdog coverage, ring-coloured machine thermal evidence and checked gateway pause/readmit controls.
+- [Hardware telemetry](docs/hardware-telemetry.md) — Spark NVIDIA/ACPI/disk telemetry, temperature history, and opt-in GPU clock ceilings.
 - [Ring watchdog policy](docs/ring-watchdog-policy.md) — deterministic recipe/media/dev/paused restart rules and the last-recipe guard.
 - [Ring modes](docs/ring-modes.md) — the plan-only recipe/media/dev/paused transition contract and its guards.
+- [Token ledger](docs/token-ledger.md) — observed generated and computed prompt tokens, coverage and exclusions.
+- [Agent API](docs/agent-api.md) and [Agent Watch](docs/agent-watch.md).
+- [Clock efficiency plan](docs/clock-efficiency.md) — measuring tokens per joule and sweeping GPU clock caps.
+- [Worker recovery](docs/worker-recovery.md) and [New backend onboarding](docs/server-setup-guide.md).
 - [Roadmap](docs/roadmap.md) — direction, not promises.
 
-Platform notes: [Docker recovery](docs/docker-recovery.md),
-[LAN sharing](docs/lan-sharing.md), [Pi integration](docs/pi-integration-plan.md).
-Historical notes are in the [archive](docs/archive/README.md).
+Historical notes live in the [archive](docs/archive/README.md).
 
 ## For AI agents
 
-See [AGENTS.md](AGENTS.md) for a compact orientation: commands, repo map,
-invariants, test procedure, and the rules that keep private data out of Git.
-Two machine-oriented entry points also exist:
-
-- `docs/agent-machine-setup.md` — provision a new machine and register it.
-- `docs/agent-recovery-enrollment.md` — enroll one service for guarded recovery.
-- `agents.sh` — scoped drain/resume client for an existing fleet.
+See [AGENTS.md](AGENTS.md) for orientation: commands, repo map, invariants,
+`spark-ds41f` ownership rules, test procedure, and privacy rules.
 
 ## Development
 
@@ -267,35 +272,36 @@ npm run check          # syntax-check every .mjs and shell script
 npm test               # main Node test suite (local fixtures)
 npm run continuity:test
 npm run data:test
-npm run recovery:test  # also runs the optional Python adapters
+npm run recovery:test  # also runs optional Python recovery adapters
 npm run privacy-check  # tracked + working-copy privacy guard
 npm run privacy:test
 ```
 
-The suite needs no network, no GPU and no real model server. CI runs it on Linux
-and macOS. If you change behavior, add a fixture-based regression test; if you
-change a guarantee or a limitation, update this README.
+The suite needs no network, no GPU, and no real model server. CI runs it on
+Linux and macOS. If you change behavior, add a fixture-based regression test;
+if you change a guarantee or limitation, update this README.
 
-Contributions: read [CONTRIBUTING.md](CONTRIBUTING.md). Keep the privacy rules in
-[docs/publication-policy.md](docs/publication-policy.md).
+Contributions: read [CONTRIBUTING.md](CONTRIBUTING.md) and keep the privacy
+rules in [docs/publication-policy.md](docs/publication-policy.md).
 
 ## Credits
 
 - **[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f)** — the
-  DeepSeek-V4.1-Flash recipe, image, kernels, topology, baselines and benchmark
-  work — is by [Christopher Owen](https://github.com/christopherowen) and is
-  licensed under the Apache License 2.0. Star Gate is an independent companion;
-  the credit does not imply his endorsement.
-- **Star Gate** is by [Jordi Posthumus](https://github.com/JordiPosthumus) and is
-  licensed under the MIT License.
-- Star Gate coordinates engines; it does not replace them. It began around
-  [DwarfStar / DS4](https://github.com/antirez/ds4) by
-  [Salvatore “antirez” Sanfilippo](https://github.com/antirez) and its
-  contributors, and supports other OpenAI-compatible backends. Engine and model
-  projects keep their own licenses and authorship. See [CREDITS.md](CREDITS.md).
+  DeepSeek-V4.1-Flash recipe, custom vLLM/kernel work, TP3/TP4 ring topology,
+  KV/context tuning, baselines, and benchmark discipline — is by
+  **[Christopher Owen](https://github.com/christopherowen)** (Apache License 2.0).
+  Star Gate is an independent companion built to celebrate and pair cleanly with
+  his work; this credit does not imply his endorsement.
+- **Star Gate** is by [Jordi Posthumus](https://github.com/JordiPosthumus) (MIT
+  License).
+- Star Gate coordinates engines; it does not replace them. It grew out of an
+  earlier gateway for [DwarfStar / DS4](https://github.com/antirez/ds4) by
+  [Salvatore “antirez” Sanfilippo](https://github.com/antirez), and relies on
+  the upstream vLLM, DeepSeek, and open-source inference ecosystems. See
+  [CREDITS.md](CREDITS.md).
 
 ## License
 
-[MIT](LICENSE) © 2026 Jordi Posthumus. Model weights, engine binaries and
-upstream projects are licensed separately; this repository's license does not
+[MIT](LICENSE) © 2026 Jordi Posthumus. Model weights, engine binaries, and
+upstream projects keep their own licenses; this repository's license does not
 replace their terms.
