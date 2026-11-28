@@ -3,9 +3,11 @@
 **The continuity, routing, and operations companion for [Christopher Owen's `spark-ds41f`](https://github.com/christopherowen/spark-ds41f).**
 
 [Christopher Owen's `spark-ds41f`](https://github.com/christopherowen/spark-ds41f)
-does the hard inference engineering: the custom vLLM and kernel build, TP3/TP4
-DGX Spark ring topologies, KV/context tuning, site profiles, and disciplined
-promotion benchmarks that make DeepSeek-V4.1-Flash fly on local Spark rings.
+is the backend that empowers all of this: the custom vLLM and kernel build,
+TP3/TP4 DGX Spark ring topologies, KV/context tuning, site profiles, and
+disciplined promotion benchmarks that make DeepSeek-V4.1-Flash fly on local
+Spark rings. Star Gate does none of that engine work — it exists purely to make
+running Christopher's rings effortless day-to-day.
 
 **Star Gate** (repo and code still use **DSG** internally) is a zero-dependency
 Node.js companion built specifically to sit in front of one or more `spark-ds41f`
@@ -197,7 +199,7 @@ controls stay off unless `ui_worker_management: true`.
 | Agent API (`agents.sh`) | Stable | Scoped drains; local-account trust boundary |
 | Routing v2 measurement guards | Experimental | Rejects implausible lane speeds; flag-gated via `routing_v2_enabled` |
 | Generation quarantine + verified readmission | Stable | Requires a real generation probe before returning to service |
-| Ring media assignment | **Plan-only / Experimental** | Rings UI plan catalog + separate local `npm run studio` helper |
+| Leased Ring Media Mode (`npm run studio`) | Experimental | Keeps a media ring warm across multi-shot H3 films (T2V/I2V/REF2V + stitcher) and auto-reclaims to `spark-ds41f` on idle, release, or LLM queue pressure |
 | LAN sharing + Pi client sync | Opt-in | Optional home-LAN sharing helper |
 
 ## Configuration and private files
