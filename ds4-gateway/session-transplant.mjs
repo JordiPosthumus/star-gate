@@ -42,6 +42,7 @@ export const SESSION_TRANSPLANT_DEFAULTS = Object.freeze({
   sessionTtlMs: 86400000,
   concurrencyThreshold: null,
   concurrencyTarget: null,
+  concurrencyGap: 2,
 });
 
 const WHOLE = (value, min = 0) => Number.isSafeInteger(value) && value >= min;
@@ -85,6 +86,8 @@ export function validateSessionTransplantConfig(config = {}) {
     throw new Error('session_transplant_concurrency_threshold must be a whole number >= 2 or null');
   if (config.session_transplant_concurrency_target !== undefined && config.session_transplant_concurrency_target !== null && !WHOLE(config.session_transplant_concurrency_target, 0))
     throw new Error('session_transplant_concurrency_target must be a non-negative whole number or null');
+  if (config.session_transplant_concurrency_gap !== undefined && config.session_transplant_concurrency_gap !== null && !WHOLE(config.session_transplant_concurrency_gap, 2))
+    throw new Error('session_transplant_concurrency_gap must be a whole number >= 2 or null');
 }
 
 export function sessionTransplantOptions(config = {}) {
@@ -111,6 +114,7 @@ export function sessionTransplantOptions(config = {}) {
     sessionTtlMs: SESSION_TRANSPLANT_DEFAULTS.sessionTtlMs,
     concurrencyThreshold: c.session_transplant_concurrency_threshold ?? SESSION_TRANSPLANT_DEFAULTS.concurrencyThreshold,
     concurrencyTarget: c.session_transplant_concurrency_target ?? SESSION_TRANSPLANT_DEFAULTS.concurrencyTarget,
+    concurrencyGap: c.session_transplant_concurrency_gap ?? SESSION_TRANSPLANT_DEFAULTS.concurrencyGap,
   };
 }
 
@@ -126,15 +130,23 @@ export function chooseTransplant(input) {
 
   // Real-time concurrency-imbalance fast path (optional, recipe-coupled):
   // when one ring crosses the decode cliff (e.g. >= 3 active streams) while
-  // its twin is inside the fast-decode zone (e.g. <= 1 active), rebalance one
-  // small established conversation without waiting for an hour of token skew.
+  // its twin is either inside an explicit concurrencyTarget ceiling or at
+  // least concurrencyGap (default 2) streams quieter (e.g. 5 vs 2 or 4 vs 2),
+  // rebalance one small established conversation without waiting for an hour
+  // of token skew.
   let source = null, destination = null, share = null, trigger = 'work_share';
   if (WHOLE(cfg.concurrencyThreshold, 2)) {
-    const target = WHOLE(cfg.concurrencyTarget, 0) ? cfg.concurrencyTarget : Math.max(1, cfg.concurrencyThreshold - 2);
+    const hasExplicitTarget = WHOLE(cfg.concurrencyTarget, 0);
+    const gap = WHOLE(cfg.concurrencyGap, 2) ? cfg.concurrencyGap : SESSION_TRANSPLANT_DEFAULTS.concurrencyGap;
     const byActive = [...eligible].sort((a, b) => (a.active?.length ?? 0) - (b.active?.length ?? 0) || (a.work?.tokens ?? 0) - (b.work?.tokens ?? 0));
     const quietest = byActive[0];
     const busiest = byActive[byActive.length - 1];
-    if (quietest.id !== busiest.id && (busiest.active?.length ?? 0) >= cfg.concurrencyThreshold && (quietest.active?.length ?? 0) <= target) {
+    const busiestActive = busiest.active?.length ?? 0;
+    const quietestActive = quietest.active?.length ?? 0;
+    const skewed = hasExplicitTarget
+      ? quietestActive <= cfg.concurrencyTarget
+      : (busiestActive - quietestActive) >= gap;
+    if (quietest.id !== busiest.id && busiestActive >= cfg.concurrencyThreshold && skewed) {
       source = busiest;
       destination = quietest;
       const bt = Number.isFinite(busiest.work?.tokens) ? busiest.work.tokens : 0;
@@ -823,6 +835,9 @@ export class SessionTransplant {
         watchdog_ms: this.cfg.watchdogMs,
         cache_hit_floor: this.cfg.cacheHitFloor,
         service_regression_factor: this.cfg.serviceRegressionFactor,
+        concurrency_threshold: this.cfg.concurrencyThreshold,
+        concurrency_target: this.cfg.concurrencyTarget,
+        concurrency_gap: this.cfg.concurrencyGap,
       },
       last_evaluation: this.lastEvaluation,
       proposal: this.proposal ? {

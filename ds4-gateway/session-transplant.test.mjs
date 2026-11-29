@@ -422,6 +422,108 @@ test('concurrency-imbalance fast path rebalances when source crosses c>=3 and tw
   assert.equal(fastZone.reason, 'work_is_balanced');
 });
 
+test('concurrency-imbalance relative gap rebalances 5 vs 2 and 4 vs 2 when concurrencyTarget is unset', () => {
+  const keys = [keyOf(11), keyOf(12), keyOf(13), keyOf(14), keyOf(15)];
+  const quietKeys = [keyOf(21), keyOf(22)];
+  const sessions = Object.fromEntries(keys.map((k, idx) => [k, {home: 'ring1', moveCount: 0, turns: 3 + idx}]));
+  const cfg = {...policyConfig, concurrencyThreshold: 3};
+
+  // 5 active on ring1 vs 2 active on ring2 (gap 3 >= default 2), balanced 1h token work.
+  const fiveVsTwo = chooseTransplant(input({
+    config: cfg,
+    rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [
+        activeJob(keys[0], 35000),
+        activeJob(keys[1], 8000),
+        activeJob(keys[2], 22000),
+        activeJob(keys[3], 41000),
+        activeJob(keys[4], 15000),
+      ]}),
+      ring('ring2', {tokens: 95000, completed: 30, knownWork: 30, active: quietKeys.map(k => activeJob(k, 12000))}),
+    ],
+    sessions,
+  }));
+  assert.equal(fiveVsTwo.reason, 'candidate');
+  assert.equal(fiveVsTwo.trigger, 'concurrency_imbalance');
+  assert.equal(fiveVsTwo.source, 'ring1');
+  assert.equal(fiveVsTwo.destination, 'ring2');
+  assert.equal(fiveVsTwo.candidate.key, keys[1]);
+
+  // 4 vs 2 (gap 2 >= default 2) also triggers.
+  const fourVsTwo = chooseTransplant(input({
+    config: cfg,
+    rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [
+        activeJob(keys[0], 35000),
+        activeJob(keys[1], 8000),
+        activeJob(keys[2], 22000),
+        activeJob(keys[3], 41000),
+      ]}),
+      ring('ring2', {tokens: 95000, completed: 30, knownWork: 30, active: quietKeys.map(k => activeJob(k, 12000))}),
+    ],
+    sessions,
+  }));
+  assert.equal(fourVsTwo.reason, 'candidate');
+  assert.equal(fourVsTwo.trigger, 'concurrency_imbalance');
+
+  // 3 vs 2 (gap 1 < 2) does NOT trigger; avoids ping-pong.
+  const threeVsTwo = chooseTransplant(input({
+    config: cfg,
+    rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [
+        activeJob(keys[0], 35000),
+        activeJob(keys[1], 8000),
+        activeJob(keys[2], 22000),
+      ]}),
+      ring('ring2', {tokens: 95000, completed: 30, knownWork: 30, active: quietKeys.map(k => activeJob(k, 12000))}),
+    ],
+    sessions,
+  }));
+  assert.equal(threeVsTwo.reason, 'work_is_balanced');
+
+  // Explicit concurrencyTarget: 1 still enforces quietest <= 1 even on 5 vs 2.
+  const explicitTarget = chooseTransplant(input({
+    config: {...cfg, concurrencyTarget: 1},
+    rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: keys.map((k, i) => activeJob(k, 10000 + i * 1000))}),
+      ring('ring2', {tokens: 95000, completed: 30, knownWork: 30, active: quietKeys.map(k => activeJob(k, 12000))}),
+    ],
+    sessions,
+  }));
+  assert.equal(explicitTarget.reason, 'work_is_balanced');
+
+  // Custom concurrencyGap: 3 skips 4 vs 2 and fires on 5 vs 2.
+  const gapThree4v2 = chooseTransplant(input({
+    config: {...cfg, concurrencyGap: 3},
+    rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: keys.slice(0, 4).map(k => activeJob(k, 12000))}),
+      ring('ring2', {tokens: 95000, completed: 30, knownWork: 30, active: quietKeys.map(k => activeJob(k, 12000))}),
+    ],
+    sessions,
+  }));
+  assert.equal(gapThree4v2.reason, 'work_is_balanced');
+
+  const gapThree5v2 = chooseTransplant(input({
+    config: {...cfg, concurrencyGap: 3},
+    rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: keys.map(k => activeJob(k, 12000))}),
+      ring('ring2', {tokens: 95000, completed: 30, knownWork: 30, active: quietKeys.map(k => activeJob(k, 12000))}),
+    ],
+    sessions,
+  }));
+  assert.equal(gapThree5v2.reason, 'candidate');
+  assert.equal(gapThree5v2.trigger, 'concurrency_imbalance');
+});
+
+test('validateSessionTransplantConfig validates concurrency_gap', () => {
+  assert.doesNotThrow(() => validateSessionTransplantConfig({session_transplant_concurrency_gap: 2}));
+  assert.doesNotThrow(() => validateSessionTransplantConfig({session_transplant_concurrency_gap: 3}));
+  assert.doesNotThrow(() => validateSessionTransplantConfig({session_transplant_concurrency_gap: null}));
+  for (const bad of [0, 1, -2, 2.5, '2']) {
+    assert.throws(() => validateSessionTransplantConfig({session_transplant_concurrency_gap: bad}), /concurrency_gap/);
+  }
+});
+
 test('a next turn on the source is a failure, not a silent success', () => {
   const env = fakeEnvironment();
   try {

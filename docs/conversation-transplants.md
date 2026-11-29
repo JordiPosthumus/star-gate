@@ -25,9 +25,12 @@ All of these must be true before a move is proposed:
 - the quiet ring's token work is below `min_share` of the busy ring's token
   work over the same hour — **or**, when `session_transplant_concurrency_threshold`
   is set (for example `3` on `spark-ds41f` TP3 rings), the busy ring has at
-  least that many active streams while the quiet ring has at most
-  `session_transplant_concurrency_target` (default `max(1, threshold - 2)`),
-  allowing real-time rebalancing off the decode cliff without waiting an hour;
+  least that many active streams while the quiet ring is at least
+  `session_transplant_concurrency_gap` streams quieter (default `2`, so `3 vs 1`,
+  `4 vs 2`, and `5 vs 2` trigger while `3 vs 2` does not) — or, if
+  `session_transplant_concurrency_target` is explicitly set, has at most that
+  absolute active count — allowing real-time rebalancing off the decode cliff
+  without waiting an hour;
 - the candidate conversation has a request **currently in flight** on the busy
   ring on `/v1/chat/completions`, `/v1/completions`, or `/v1/messages`, at least
   `min_previous_turns` completed turns of history, and a known active prompt no
