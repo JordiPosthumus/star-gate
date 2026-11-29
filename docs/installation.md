@@ -251,8 +251,8 @@ fencing/launchd removal. These do not constitute a remote model-server performan
 ## Logs, upgrades and privacy
 
 Login services write gateway logs beside the state file and UI logs beneath
-`runtime/dashboard/`. `start-gateway.sh` also records foreground gateway output;
-`npm start` writes to its terminal. `gateway-logs.sh` follows the selected log.
+`runtime/dashboard/`. `scripts/start-gateway.sh` also records foreground gateway output;
+`npm start` writes to its terminal. `scripts/gateway-logs.sh` follows the selected log.
 Live diagnostics and request journals are private even without raw text.
 
 Before updating: inspect `git status`, back up private config/runtime and record

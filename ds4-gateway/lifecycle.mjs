@@ -191,7 +191,7 @@ if(isMain(import.meta.url)){
     // Errors from doctor may mention private paths, never echo config/key values.
     console.error(`DSG: ${error.stderr?.toString().trim()||error.message}`);
     if(error.message?.includes('Gateway is busy'))console.error('Wait for idle, or explicitly accept client failures with ./stop-dsg.sh --interrupt --confirm-interrupt.');
-    console.error('No automatic rollback or model-server restart was attempted. Inspect ./gateway-status.sh and the private runtime logs.');
+    console.error('No automatic rollback or model-server restart was attempted. Inspect ./scripts/gateway-status.sh and the private runtime logs.');
     process.exitCode=1;
   }
 }
