@@ -118,6 +118,10 @@ export function sessionTransplantOptions(config = {}) {
   };
 }
 
+const ringWeight = ring => Number.isFinite(ring?.weight) && ring.weight > 0
+  ? ring.weight
+  : (WHOLE(ring?.softDecodeSlots, 1) ? ring.softDecodeSlots : 1);
+
 // Pure policy. The gateway builds this snapshot from live state; tests build it
 // directly. The function never mutates its input and never performs I/O.
 export function chooseTransplant(input) {
@@ -129,37 +133,47 @@ export function chooseTransplant(input) {
   if (eligible.length < 2) return { reason: 'fewer_than_two_healthy_rings', candidate: null };
 
   // Real-time concurrency-imbalance fast path (optional, recipe-coupled):
-  // when one ring crosses the decode cliff (e.g. >= 3 active streams) while
-  // its twin is either inside an explicit concurrencyTarget ceiling or at
-  // least concurrencyGap (default 2) streams quieter (e.g. 5 vs 2 or 4 vs 2),
-  // rebalance one small established conversation without waiting for an hour
-  // of token skew.
+  // when one ring crosses its decode cliff while its peer has materially lower
+  // capacity-weighted load, rebalance one small established conversation
+  // without waiting for an hour of token skew.
   let source = null, destination = null, share = null, trigger = 'work_share';
   if (WHOLE(cfg.concurrencyThreshold, 2)) {
     const hasExplicitTarget = WHOLE(cfg.concurrencyTarget, 0);
     const gap = WHOLE(cfg.concurrencyGap, 2) ? cfg.concurrencyGap : SESSION_TRANSPLANT_DEFAULTS.concurrencyGap;
-    const byActive = [...eligible].sort((a, b) => (a.active?.length ?? 0) - (b.active?.length ?? 0) || (a.work?.tokens ?? 0) - (b.work?.tokens ?? 0));
+    const normLoad = r => (r.active?.length ?? 0) / ringWeight(r);
+    const normWork = r => (Number.isFinite(r.work?.tokens) && r.work.tokens > 0 ? r.work.tokens : 0) / ringWeight(r);
+    const byActive = [...eligible].sort((a, b) => normLoad(a) - normLoad(b) || (a.active?.length ?? 0) - (b.active?.length ?? 0) || normWork(a) - normWork(b));
     const quietest = byActive[0];
     const busiest = byActive[byActive.length - 1];
     const busiestActive = busiest.active?.length ?? 0;
     const quietestActive = quietest.active?.length ?? 0;
-    const skewed = hasExplicitTarget
+    const busiestThreshold = WHOLE(busiest.softDecodeSlots, 2)
+      ? Math.max(cfg.concurrencyThreshold, busiest.softDecodeSlots)
+      : cfg.concurrencyThreshold;
+    const loadDiff = normLoad(busiest) - normLoad(quietest);
+    const minWeight = Math.min(ringWeight(busiest), ringWeight(quietest));
+    const skewed = loadDiff > 0 && (hasExplicitTarget
       ? quietestActive <= cfg.concurrencyTarget
-      : (busiestActive - quietestActive) >= gap;
-    if (quietest.id !== busiest.id && busiestActive >= cfg.concurrencyThreshold && skewed) {
+      : (loadDiff * minWeight) >= gap - 1e-9);
+    if (quietest.id !== busiest.id && busiestActive >= busiestThreshold && skewed) {
       source = busiest;
       destination = quietest;
-      const bt = Number.isFinite(busiest.work?.tokens) ? busiest.work.tokens : 0;
-      const qt = Number.isFinite(quietest.work?.tokens) ? quietest.work.tokens : 0;
+      const bt = normWork(busiest);
+      const qt = normWork(quietest);
       share = Math.max(bt, qt) > 0 ? Math.min(bt, qt) / Math.max(bt, qt) : 0;
       trigger = 'concurrency_imbalance';
     }
   }
 
   if (!source) {
-    // With more than two rings, compare the busiest and the quietest. The
-    // configured feature is normally exactly two rings.
-    const byWork = [...eligible].sort((a, b) => (a.work?.tokens ?? 0) - (b.work?.tokens ?? 0));
+    // Compare busiest and quietest on capacity-normalized token work so an
+    // asymmetric TP4 ring (weight 4) serving 2x the tokens of a TP3 ring
+    // (weight 2) reads as balanced (share = 1.0) rather than skewed.
+    const normTokensOf = r => {
+      const raw = Number.isFinite(r.work?.tokens) && r.work.tokens > 0 ? r.work.tokens : 0;
+      return raw / ringWeight(r);
+    };
+    const byWork = [...eligible].sort((a, b) => normTokensOf(a) - normTokensOf(b));
     const quiet = byWork[0];
     const busy = byWork[byWork.length - 1];
     if (quiet.id === busy.id) return { reason: 'no_distinct_rings', candidate: null };
@@ -173,16 +187,16 @@ export function chooseTransplant(input) {
     if ((quietWork.completed ?? 0) > 0 && (quietWork.knownWork ?? 0) === 0)
       return { reason: 'destination_usage_unknown', candidate: null, busy: busy.id, quiet: quiet.id };
 
-    const busyTokens = Number.isFinite(busyWork.tokens) && busyWork.tokens > 0 ? busyWork.tokens : 0;
-    const quietTokens = Number.isFinite(quietWork.tokens) && quietWork.tokens > 0 ? quietWork.tokens : 0;
-    const maxTokens = Math.max(busyTokens, quietTokens);
-    if (maxTokens <= 0) return { reason: 'no_measured_work', candidate: null, busy: busy.id, quiet: quiet.id };
-    share = Math.min(busyTokens, quietTokens) / maxTokens;
+    const busyNorm = normTokensOf(busy);
+    const quietNorm = normTokensOf(quiet);
+    const maxNorm = Math.max(busyNorm, quietNorm);
+    if (maxNorm <= 0) return { reason: 'no_measured_work', candidate: null, busy: busy.id, quiet: quiet.id };
+    share = Math.min(busyNorm, quietNorm) / maxNorm;
     if (share >= cfg.minShare)
       return { reason: 'work_is_balanced', candidate: null, busy: busy.id, quiet: quiet.id, share };
 
-    source = busyTokens >= quietTokens ? busy : quiet;
-    destination = busyTokens >= quietTokens ? quiet : busy;
+    source = busyNorm >= quietNorm ? busy : quiet;
+    destination = busyNorm >= quietNorm ? quiet : busy;
   }
 
   if (!WHOLE(destination.effectiveDispatch, 1))
@@ -210,10 +224,17 @@ export function chooseTransplant(input) {
     ...eligible.flatMap(r => r.parkedKeys ?? []),
   ]);
 
+  const shrinkingKvPool = Number.isFinite(source.kvPoolTokens) && Number.isFinite(destination.kvPoolTokens) &&
+    destination.kvPoolTokens < source.kvPoolTokens;
+  const effectiveMaxPrompt = shrinkingKvPool
+    ? Math.min(cfg.maxPromptTokens, SESSION_TRANSPLANT_DEFAULTS.maxPromptTokens)
+    : cfg.maxPromptTokens;
+
   const candidates = [];
   for (const job of source.active ?? []) {
     if (!job?.key || job.promptKnown !== true || !WHOLE(job.promptTokens, 1)) continue;
-    if (job.promptTokens > cfg.maxPromptTokens) continue;
+    if (job.promptTokens > effectiveMaxPrompt) continue;
+    if (Number.isFinite(destination.kvHeadroomTokens) && job.promptTokens * 2 > destination.kvHeadroomTokens) continue;
     if (!['/v1/chat/completions', '/v1/completions', '/v1/messages'].includes(job.route)) continue;
     const session = input.sessions?.[job.key];
     if (!session || session.home !== source.id) continue;
@@ -301,7 +322,7 @@ const publicBaseline = baseline => baseline ? {
 } : null;
 
 export class SessionTransplant {
-  constructor({ config = {}, store, nodes, activeJobs, waiting, allowsWorker, directReserved, routingCapacity, log = () => {}, ledgerFile, now = () => Date.now() } = {}) {
+  constructor({ config = {}, store, nodes, activeJobs, waiting, allowsWorker, directReserved, routingCapacity, softDecodeSlots, kvStatus, log = () => {}, ledgerFile, now = () => Date.now() } = {}) {
     this.cfg = sessionTransplantOptions(config);
     this.proposalTtlMs = Math.max(120_000, this.cfg.intervalMs * 2);
     this.store = store;
@@ -311,6 +332,8 @@ export class SessionTransplant {
     this.allowsWorker = allowsWorker;
     this.directReserved = directReserved;
     this.routingCapacity = routingCapacity;
+    this.softDecodeSlots = softDecodeSlots;
+    this.kvStatus = kvStatus;
     this.log = log;
     this.now = now;
     this.ledgerFile = ledgerFile ?? path.join(path.dirname(config.state_file ?? 'runtime/state.json'), 'session-transplants.json');
@@ -572,6 +595,9 @@ export class SessionTransplant {
         })()),
       }));
       const parked = waiting.filter(job => job.fixedHome === node);
+      const effectiveDispatch = this.routingCapacity?.(node)?.effective_dispatch ?? null;
+      const softSlots = this.softDecodeSlots?.(node) ?? null;
+      const kv = this.kvStatus?.(node) ?? null;
       return [{
         id,
         healthy: node.healthy === true,
@@ -580,7 +606,11 @@ export class SessionTransplant {
         recovering: node.recovering === true,
         removed: node.removed === true,
         directReserved: this.directReserved?.(node) === true,
-        effectiveDispatch: this.routingCapacity?.(node)?.effective_dispatch ?? null,
+        effectiveDispatch,
+        softDecodeSlots: WHOLE(softSlots, 1) ? softSlots : null,
+        weight: WHOLE(softSlots, 1) ? softSlots : (WHOLE(effectiveDispatch, 1) ? effectiveDispatch : 1),
+        kvPoolTokens: Number.isFinite(kv?.kv_gate?.pool_tokens) ? kv.kv_gate.pool_tokens : null,
+        kvHeadroomTokens: Number.isFinite(kv?.headroom_tokens) ? kv.headroom_tokens : null,
         active,
         queuedCount: node.queue?.length ?? 0,
         parkedCount: parked.length,
@@ -773,6 +803,9 @@ export class SessionTransplant {
       const row = work.get(id) ?? { completed: 0, knownWork: 0, tokens: 0, promptTokens: 0, cachedTokens: 0, completionTokens: 0, cacheKnown: 0 };
       const cacheRatio = row.promptTokens > 0 && row.cacheKnown > 0 ? row.cachedTokens / row.promptTokens : null;
       const cacheLevel = cacheRatio === null ? 'unknown' : row.cacheKnown >= 5 ? (cacheRatio >= 0.5 ? 'green' : 'amber') : 'unknown';
+      const softSlots = node ? (this.softDecodeSlots?.(node) ?? null) : null;
+      const effDisp = node ? (this.routingCapacity?.(node)?.effective_dispatch ?? null) : null;
+      const weight = WHOLE(softSlots, 1) ? softSlots : (WHOLE(effDisp, 1) ? effDisp : 1);
       return {
         id,
         present: !!node,
@@ -780,6 +813,7 @@ export class SessionTransplant {
         drained: node?.drained === true,
         active: node ? (this.activeJobs?.(node) ?? []).length : 0,
         queued: node?.queue?.length ?? 0,
+        weight,
         work_last_hour: {
           completed: row.completed,
           known_work: row.knownWork,
@@ -793,7 +827,7 @@ export class SessionTransplant {
         },
       };
     });
-    const workTokens = rings.map(ring => ring.work_last_hour.tokens);
+    const workTokens = rings.map(ring => ring.work_last_hour.tokens / Math.max(1, ring.weight ?? 1));
     const maxWork = Math.max(...workTokens, 0);
     const share = maxWork > 0 ? Math.min(...workTokens) / maxWork : null;
     const ledger = this.ledger.slice(0, 32).map(entry => ({

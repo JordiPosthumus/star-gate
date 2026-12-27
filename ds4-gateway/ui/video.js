@@ -40,20 +40,24 @@ function renderSession(session) {
   const mode = session?.mode ?? 'llm';
   const dedicated = session?.dedicated === true;
   const standbyLabel = session?.standby_service ?? (dedicated ? 'standby media service' : 'spark-ds41f');
+  const lanesTotal = Number.isSafeInteger(session?.video_lanes_total) ? session.video_lanes_total : 1;
+  const lanesBusy = Number.isSafeInteger(session?.video_lanes_busy) ? session.video_lanes_busy : (session?.video_busy ? 1 : 0);
+  if ($('video-generate')) $('video-generate').disabled = lanesBusy >= lanesTotal || mode === 'reclaiming';
   document.body.dataset.ringInMedia = String(mode !== 'llm' && !dedicated);
   if (mode === 'media') {
     stateEl.textContent = dedicated
       ? `H3 Video Mode · warm (${session.ring_id})`
       : `Media Mode · warm (${session.ring_id})`;
-    const parts = [`owner: ${session.lease?.owner ?? 'studio'}`];
+    const parts = [`owner: ${session.lease?.owner ?? 'studio'}`, `H3 lanes: ${lanesBusy}/${lanesTotal} busy`];
+    if (session.music_busy) parts.push('ACE-Step: rendering');
     if (session.lease?.idle_remaining_s != null) parts.push(`auto-reclaim in ${fmtCountdown(session.lease.idle_remaining_s)}`);
-    if (session.lease?.jobs_completed) parts.push(`${session.lease.jobs_completed} shot(s)`);
+    if (session.lease?.jobs_completed) parts.push(`${session.lease.jobs_completed} job(s)`);
     if (session.peer_llm_queued > 0) parts.push(`peer LLM queue: ${session.peer_llm_queued}`);
     metaEl.textContent = parts.join(' · ');
     acquireBtn.hidden = true;
     extendBtn.hidden = false;
     releaseBtn.hidden = false;
-    releaseBtn.disabled = Boolean(session.active_job_id);
+    releaseBtn.disabled = Boolean(session.video_busy || session.music_busy);
   } else if (mode === 'entering' || mode === 'reclaiming') {
     stateEl.textContent = mode === 'entering'
       ? `Switching ${session.ring_id} to Media Mode…`
@@ -81,9 +85,9 @@ async function refreshSession() {
   try {
     const session = await request('/session');
     renderSession(session);
-    if (session.active_job_id && (!current || current.id !== session.active_job_id)) {
-      current = {id: session.active_job_id};
-      $('video-generate').disabled = true;
+    const activeVideo = session.active_video_jobs?.[0]?.id ?? (session.video_busy ? session.active_job_id : null);
+    if (activeVideo && (!current || current.id !== activeVideo)) {
+      current = {id: activeVideo};
       void poll();
     }
   } catch {}
@@ -195,11 +199,17 @@ async function poll() {
   try {
     current = await request(`/jobs/${encodeURIComponent(current.id)}`);
     if (current.session) renderSession(current.session);
-    status(`${current.state}${current.detail ? ` · ${current.detail}` : ''}`);
+    const laneTag = current.lane ? `lane ${current.lane} · ` : '';
+    status(`${laneTag}${current.state}${current.detail ? ` · ${current.detail}` : ''}`);
     if (['done', 'failed'].includes(current.state)) {
-      $('video-generate').disabled = false;
       if (current.state === 'failed') status(current.error ?? 'Generation failed', true);
-      else { status('clip ready (ring stays warm until released or idle)'); renderJob(current); void renderGallery(); }
+      else { status(`clip ready${current.lane ? ` on lane ${current.lane}` : ''} (ring stays warm until released or idle)`); renderJob(current); void renderGallery(); }
+      const nextRunning = current.session?.active_video_jobs?.find(j => j.id !== current.id);
+      if (nextRunning) {
+        current = {id: nextRunning.id};
+        timer = setTimeout(poll, 2000);
+        return;
+      }
       current = null;
       return;
     }
@@ -337,6 +347,7 @@ export function initVideo() {
         headers: {'content-type': 'application/json'},
         body: JSON.stringify(payload),
       });
+      await refreshSession();
       void poll();
     } catch (error) {
       status(error.message, true);

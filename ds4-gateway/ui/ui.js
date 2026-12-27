@@ -794,8 +794,9 @@ function renderRoutingMath(s,now){
     ?`Every queued request is priced on every eligible lane: <b>predicted finish = prompt ÷ prefill speed + expected output ÷ decode speed</b>, with the solo blend standing in where a phase class is not trusted yet. The warm home keeps the request unless another lane finishes it sooner by more than the cost of re-prefilling the conversation there; an armed unmeasured lane earns one bounded probe.`
     :`Placement is <b>${esc(g?.placement_policy??'live_load_v1')}</b>. Eligible workers are ranked by free capacity, then by current active + queued work per slot, then rotated so two equally loaded servers alternate instead of one keeping every keyless request. Durable conversations keep their home worker. Measured-speed (v2) decisions are disabled in this run, so the finish estimate below is not steering placement.`;
   const recipeRouting=g?.recipe_routing&&typeof g.recipe_routing==='object'?g.recipe_routing:null;
+  const softSlotsText=recipeRouting?(Number.isSafeInteger(recipeRouting.soft_decode_slots)&&recipeRouting.soft_decode_slots>0?`c ≤ ${fmt(recipeRouting.soft_decode_slots)}`:(recipeRouting.soft_decode_slots&&typeof recipeRouting.soft_decode_slots==='object'?Object.entries(recipeRouting.soft_decode_slots).map(([id,n])=>`${id} ≤ ${fmt(n)}`).join(' · ')||'off':'off')):'off';
   const recipeStats=recipeRouting?[
-    stat('Fast-decode ceiling',Number.isSafeInteger(recipeRouting.soft_decode_slots)&&recipeRouting.soft_decode_slots>0?`c ≤ ${fmt(recipeRouting.soft_decode_slots)}`:'off','Recipe-aware placement keeps each ring in its fast-decode concurrency band before spilling new work to peers.'),
+    stat('Fast-decode ceiling',softSlotsText,'Recipe-aware placement keeps each ring in its fast-decode concurrency band before spilling new work to peers.'),
     stat('Prefix affinity',recipeRouting.prefix_affinity_enabled?`on · ${fmt(recipeRouting.prefix_cache_size??0)} cached`:'off','Soft in-memory prompt-prefix hints for keyless requests; never overrides busy-ring protection.'),
   ]:[];
   $('lb-parameters').innerHTML=panel('Placement — the rule the router obeys now',
@@ -2446,41 +2447,114 @@ const ringMediaDialog=document.createElement('dialog');
 ringMediaDialog.className='performance-dialog ring-media-dialog';
 ringMediaDialog.setAttribute('aria-labelledby','ring-media-title');
 ringMediaDialog.setAttribute('aria-describedby','ring-media-status');
-ringMediaDialog.innerHTML='<form method="dialog"><button class="button" aria-label="Close media ring dialog">Close</button></form><h2 id="ring-media-title">Use a ring for media</h2><p id="ring-media-status" class="ring-media-status"></p><div class="ring-media-engines" role="group" aria-label="Media model"></div><div class="ring-media-result"></div><div class="ring-media-actions"><button type="button" class="button" id="ring-media-preview" disabled>Preview switch</button><span class="muted">Plan only. No ring is drained, stopped or switched here.</span></div>';
-let ringMediaTarget=null,ringMediaRing=null,ringMediaEngine=null,ringMediaRequest=0;
+ringMediaDialog.innerHTML='<form method="dialog"><button class="button" aria-label="Close media ring dialog">Close</button></form><h2 id="ring-media-title">Use a ring for media</h2><p id="ring-media-status" class="ring-media-status"></p><div class="ring-media-engines" role="group" aria-label="Media model"></div><div class="ring-media-result"></div><div class="ring-media-actions"><button type="button" class="button" id="ring-media-acquire" hidden>Enter Media Mode</button><button type="button" class="button" id="ring-media-release" hidden>Reclaim for LLM</button><button type="button" class="button" id="ring-media-open-studio" hidden>Open Video Studio</button><button type="button" class="button" id="ring-media-preview" disabled>Preview switch</button><span class="muted" id="ring-media-note">Plan only. No ring is drained, stopped or switched here.</span></div>';
+let ringMediaTarget=null,ringMediaRing=null,ringMediaStudio=null,ringMediaEngine=null,ringMediaRequest=0,ringMediaBusy=false;
 const ringMediaEngines=()=>ringMediaRing?.media?.engines??[];
-const setRingMediaEngine=id=>{ringMediaEngine=id;for(const button of ringMediaDialog.querySelectorAll('[data-ring-media-engine]'))button.setAttribute('aria-pressed',String(button.dataset.ringMediaEngine===id));const preview=ringMediaDialog.querySelector('#ring-media-preview');if(preview)preview.disabled=!id;};
+const setRingMediaEngine=id=>{ringMediaEngine=id;for(const button of ringMediaDialog.querySelectorAll('[data-ring-media-engine]'))button.setAttribute('aria-pressed',String(button.dataset.ringMediaEngine===id));const preview=ringMediaDialog.querySelector('#ring-media-preview');if(preview)preview.disabled=!id||ringMediaBusy;};
 function renderRingMediaDialog(){
   const status=ringMediaDialog.querySelector('#ring-media-status'),engines=ringMediaDialog.querySelector('.ring-media-engines'),result=ringMediaDialog.querySelector('.ring-media-result');
+  const acquireBtn=ringMediaDialog.querySelector('#ring-media-acquire'),releaseBtn=ringMediaDialog.querySelector('#ring-media-release'),openBtn=ringMediaDialog.querySelector('#ring-media-open-studio'),noteEl=ringMediaDialog.querySelector('#ring-media-note');
+  acquireBtn.hidden=true;releaseBtn.hidden=true;openBtn.hidden=true;
+  noteEl.textContent='Plan only. No ring is drained, stopped or switched here.';
   if(!ringMediaRing){status.textContent='This ring is not in the ring media catalog.';engines.replaceChildren();result.replaceChildren();return;}
-  status.textContent=`${ringMediaRing.label} · ${ringMediaRing.mode} · head ${ringMediaRing.head??'unknown'}.`;
+  const studioMatches=Boolean(ringMediaStudio&&ringMediaStudio.ring_id===ringMediaRing.id);
+  const studioElsewhere=Boolean(ringMediaStudio&&ringMediaStudio.ring_id&&ringMediaStudio.ring_id!==ringMediaRing.id);
+  const studioMode=studioMatches?(ringMediaStudio.mode??'llm'):null;
+  const videoLanesTotal=Number.isSafeInteger(ringMediaStudio?.video_lanes_total)?ringMediaStudio.video_lanes_total:2;
+  const videoLanesBusy=Number.isSafeInteger(ringMediaStudio?.video_lanes_busy)?ringMediaStudio.video_lanes_busy:0;
+  status.textContent=studioMatches
+    ?`${ringMediaRing.label} · ${studioMode==='media'?'Media Mode (warm)':studioMode==='entering'?'Switching to Media Mode…':studioMode==='reclaiming'?'Reclaiming to LLM…':'LLM Mode (Studio ready)'} · head ${ringMediaRing.head??'unknown'}.`
+    :`${ringMediaRing.label} · ${ringMediaRing.mode} · head ${ringMediaRing.head??'unknown'}.`;
   engines.replaceChildren(...ringMediaEngines().map(engine=>{
-    const button=document.createElement('button');button.type='button';button.className='ring-media-engine';button.dataset.ringMediaEngine=engine.id;button.setAttribute('aria-pressed',String(engine.id===ringMediaEngine));button.title=engine.reason??'';
-    const strong=document.createElement('strong');strong.textContent=engine.label;const kind=document.createElement('span');kind.textContent=engine.kind;const small=document.createElement('small');small.textContent=engine.configured?'Configured':'Not configured';button.append(strong,kind,small);return button;
+    const button=document.createElement('button');button.type='button';button.className='ring-media-engine';button.dataset.ringMediaEngine=engine.id;button.setAttribute('aria-pressed',String(engine.id===ringMediaEngine));
+    const enrolledInStudio=studioMatches&&(engine.id==='h3'||engine.id==='ace-step');
+    button.title=enrolledInStudio?(engine.id==='h3'?`${videoLanesTotal} parallel MiniMax H3 video lanes on ${ringMediaRing.label}`:`Classic ACE-Step 1.5 XL SFT + 5Hz-lm-4B music lane on ${ringMediaRing.label}`):(engine.reason??'');
+    const strong=document.createElement('strong');strong.textContent=engine.label;
+    const kind=document.createElement('span');kind.textContent=enrolledInStudio?(engine.id==='h3'?`${engine.kind} · ${videoLanesTotal} lanes`:`${engine.kind} · XL SFT`):engine.kind;
+    const small=document.createElement('small');small.textContent=enrolledInStudio?(studioMode==='media'?'Warm & ready':'Enrolled in Studio'):(engine.configured?'Configured':'Not configured');
+    button.append(strong,kind,small);return button;
   }));
-  const blockers=ringMediaRing.media?.switch_blockers??[];
   result.replaceChildren();
-  if(blockers.length){const list=document.createElement('ul');list.className='ring-media-blockers';for(const text of blockers.slice(0,4)){const item=document.createElement('li');item.textContent=text;list.append(item);}result.append(list);}
-  else result.append(Object.assign(document.createElement('p'),{textContent:'This ring is ready to plan a media switch. The executor is still plan-only.'}));
+  if(studioMatches){
+    openBtn.hidden=false;
+    noteEl.textContent='Managed by Star Gate Media Studio (auto-reclaims after idle timeout or peer LLM queue pressure).';
+    if(studioMode==='media'){
+      releaseBtn.hidden=false;
+      releaseBtn.disabled=ringMediaBusy||Boolean(ringMediaStudio.video_busy||ringMediaStudio.music_busy);
+      const idleMin=Number.isFinite(ringMediaStudio.lease?.idle_remaining_s)?` · auto-reclaim in ${Math.ceil(ringMediaStudio.lease.idle_remaining_s/60)}m`:'';
+      result.append(Object.assign(document.createElement('p'),{textContent:`Media Mode is warm on ${ringMediaRing.label}: ${videoLanesBusy}/${videoLanesTotal} MiniMax H3 video lanes busy · ${ringMediaStudio.music_busy?'ACE-Step rendering':'ACE-Step ready'}${idleMin}.`}));
+    }else if(studioMode==='entering'||studioMode==='reclaiming'){
+      result.append(Object.assign(document.createElement('p'),{textContent:ringMediaStudio.detail||`Transition in progress (${studioMode})…`}));
+    }else{
+      acquireBtn.hidden=false;
+      const canEnter=ringMediaStudio.can_enter?.ok!==false;
+      acquireBtn.disabled=ringMediaBusy||!canEnter;
+      if(!canEnter){
+        result.append(Object.assign(document.createElement('p'),{className:'media-ring-blocker',textContent:ringMediaStudio.can_enter?.reason||'Media Mode lease is currently blocked.'}));
+      }else{
+        result.append(Object.assign(document.createElement('p'),{textContent:`Studio 3-Spark Media Rack ready: ${videoLanesTotal}× MiniMax H3 parallel video lanes + 1× Classic ACE-Step 1.5 XL SFT music lane. Leasing drains ${ringMediaRing.label} safely while your primary TP4 ring keeps serving LLMs.`}));
+      }
+    }
+  }else if(studioElsewhere){
+    openBtn.hidden=false;
+    noteEl.textContent=`Media Studio leases ${ringMediaStudio.ring_id}; this ring stays dedicated to LLM serving.`;
+    result.append(Object.assign(document.createElement('p'),{textContent:`${ringMediaRing.label} is your primary LLM ring and stays online serving PoolModel. Use Ring 1 (${ringMediaStudio.ring_id}) or open Video Studio for 2× MiniMax H3 + ACE-Step 1.5 XL SFT media sessions.`}));
+  }else{
+    const blockers=ringMediaRing.media?.switch_blockers??[];
+    if(blockers.length){const list=document.createElement('ul');list.className='ring-media-blockers';for(const text of blockers.slice(0,4)){const item=document.createElement('li');item.textContent=text;list.append(item);}result.append(list);}
+    else result.append(Object.assign(document.createElement('p'),{textContent:'This ring is ready to plan a media switch. The executor is still plan-only.'}));
+  }
   setRingMediaEngine(ringMediaEngines().find(engine=>engine.configured)?.id??ringMediaEngines()[0]?.id??null);
 }
 async function openRingMedia(button){
   ringMediaTarget={button,id:button.dataset.ringMedia,label:button.dataset.ringMediaLabel||button.dataset.ringMedia};
-  ringMediaRing=null;ringMediaEngine=null;ringMediaRequest++;
+  ringMediaRing=null;ringMediaStudio=null;ringMediaEngine=null;ringMediaRequest++;
   ringMediaDialog.querySelector('h2').textContent=`${ringMediaTarget.label} · media`;
   ringMediaDialog.querySelector('#ring-media-status').textContent='Reading media status…';
   ringMediaDialog.querySelector('.ring-media-engines').replaceChildren();
   ringMediaDialog.querySelector('.ring-media-result').replaceChildren();
   ringMediaDialog.querySelector('#ring-media-preview').disabled=true;
+  ringMediaDialog.querySelector('#ring-media-acquire').hidden=true;
+  ringMediaDialog.querySelector('#ring-media-release').hidden=true;
+  ringMediaDialog.querySelector('#ring-media-open-studio').hidden=true;
   ringMediaDialog.showModal();
   const request=ringMediaRequest;
   try{
-    const response=await fetch('/api/media',{headers:{accept:'application/json'}}),body=await response.json().catch(()=>({}));
-    if(!response.ok)throw new Error(body.error||`Media status failed (${response.status})`);
+    const [mediaRes,studioRes]=await Promise.all([
+      fetch('/api/media',{headers:{accept:'application/json'}}),
+      fetch('/api/studio/session',{headers:{accept:'application/json'},cache:'no-store'}).catch(()=>null),
+    ]);
+    const body=await mediaRes.json().catch(()=>({}));
+    if(!mediaRes.ok)throw new Error(body.error||`Media status failed (${mediaRes.status})`);
+    const studioBody=studioRes&&studioRes.ok?await studioRes.json().catch(()=>null):null;
     if(request!==ringMediaRequest)return;
     ringMediaRing=body.ring_media?.rings?.find(ring=>ring.id===ringMediaTarget.id)??null;
+    ringMediaStudio=studioBody&&typeof studioBody==='object'&&typeof studioBody.ring_id==='string'?studioBody:null;
     renderRingMediaDialog();
   }catch(error){if(request===ringMediaRequest)ringMediaDialog.querySelector('#ring-media-status').textContent=`Media status unavailable: ${error.message}`;}
+}
+async function actRingMediaStudio(action){
+  if(ringMediaBusy||!ringMediaTarget)return;
+  ringMediaBusy=true;
+  const result=ringMediaDialog.querySelector('.ring-media-result');
+  renderRingMediaDialog();
+  result.replaceChildren(Object.assign(document.createElement('p'),{textContent:action==='acquire'?'Draining Ring 1 and starting 2× H3 + ACE-Step 1.5 XL SFT…':'Reclaiming Ring 1 back to spark-ds41f LLM service…'}));
+  try{
+    const route=action==='acquire'?'/api/studio/session/acquire':'/api/studio/session/release';
+    const payload=action==='acquire'?{owner:'dashboard',reason:'rings_dialog',idle_timeout_min:20}:{reason:'rings_dialog_release'};
+    const response=await fetch(route,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+    const next=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(next.error||`Studio action failed (${response.status})`);
+    ringMediaStudio=next;
+    renderRingMediaDialog();
+  }catch(error){
+    ringMediaBusy=false;
+    renderRingMediaDialog();
+    result.replaceChildren(Object.assign(document.createElement('p'),{className:'media-ring-blocker',textContent:error.message}));
+    return;
+  }
+  ringMediaBusy=false;
+  renderRingMediaDialog();
 }
 async function previewRingMedia(){
   if(!ringMediaTarget||!ringMediaEngine)return;
@@ -2500,6 +2574,9 @@ async function previewRingMedia(){
 ringMediaDialog.addEventListener('close',()=>{ringMediaTarget?.button?.focus({preventScroll:true});});
 ringMediaDialog.addEventListener('click',event=>{
   const engine=event.target.closest?.('[data-ring-media-engine]');if(engine){setRingMediaEngine(engine.dataset.ringMediaEngine);return;}
+  if(event.target.closest?.('#ring-media-acquire')){void actRingMediaStudio('acquire');return;}
+  if(event.target.closest?.('#ring-media-release')){void actRingMediaStudio('release');return;}
+  if(event.target.closest?.('#ring-media-open-studio')){ringMediaDialog.close();activateWorkspaceTab('video',{focus:true,updateHash:true});return;}
   if(event.target.closest?.('#ring-media-preview'))void previewRingMedia();
 });
 document.body.append(ringMediaDialog);

@@ -277,4 +277,22 @@ test('asymmetric TP4 primary + TP3 overflow prefers TP4 up to its wider soft zon
     chooseRecipePlacement([r1Idle, r2Four], helpers({softDecodeSlots: softMap, primaryNodeIds: primary})).id,
     'ds41f-ring',
   );
+
+  // Inside Band 1 (both above soft zone): TP4 Ring 2 at 5/16 (0.3125) vs TP3 Ring 1 at 2/8 (0.25)
+  // still prefers primary TP4 Ring 2 (within 0.15 ratio margin) so TP4 absorbs ~7/16 before pushing TP3 to 3/8.
+  const r1Two = makeNode('ds41f-ring', {active: 2, capacity: 8, placementSeq: 0});
+  const r2Five = makeNode('ds41f-ring2', {active: 5, capacity: 16, placementSeq: 10});
+  assert.equal(
+    chooseRecipePlacement([r1Two, r2Five], helpers({softDecodeSlots: softMap, primaryNodeIds: primary})).id,
+    'ds41f-ring2',
+  );
+
+  // And a transient prefill on lightly loaded TP4 (4/16 = 0.25, 1 prefill) must never dump work
+  // onto heavily loaded TP3 (6/8 = 0.75, 0 prefills).
+  const r1Six = makeNode('ds41f-ring', {active: 6, capacity: 8, prefills: 0});
+  const r2FourPrefill = makeNode('ds41f-ring2', {active: 4, capacity: 16, prefills: 1});
+  assert.equal(
+    chooseRecipePlacement([r1Six, r2FourPrefill], helpers({softDecodeSlots: softMap, primaryNodeIds: primary})).id,
+    'ds41f-ring2',
+  );
 });

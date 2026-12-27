@@ -562,6 +562,83 @@ test('2-vs-0 collision with threshold=2, target=0, maxPromptTokens=196608 rebala
   assert.equal(twoVsOne.reason, 'work_is_balanced');
 });
 
+test('asymmetric TP4 (weight 4, 16M KV) vs TP3 (weight 2, 5.3M KV) balances proportionally and protects smaller KV pool', () => {
+  const cfg = {
+    ...policyConfig,
+    maxPromptTokens: 196608,
+    concurrencyThreshold: 2,
+    concurrencyTarget: null,
+    concurrencyGap: 2,
+  };
+  // 1. Proportional 2:1 active load (TP4=4 active vs TP3=2 active) and 2:1 token work (200k vs 100k) is BALANCED, never moving TP4 -> TP3.
+  const proportional = chooseTransplant(input({
+    config: cfg,
+    rings: [
+      ring('ring-tp4', {
+        weight: 4, softDecodeSlots: 4, kvPoolTokens: 16_777_216, kvHeadroomTokens: 15_000_000,
+        tokens: 200_000, completed: 40, knownWork: 40,
+        active: [activeJob(KEY, 24000, {eligibleDestinations: ['ring-tp3']}), activeJob(keyOf(3), 30000), activeJob(keyOf(4), 30000), activeJob(keyOf(5), 30000)],
+      }),
+      ring('ring-tp3', {
+        weight: 2, softDecodeSlots: 2, kvPoolTokens: 5_373_952, kvHeadroomTokens: 4_000_000,
+        tokens: 100_000, completed: 25, knownWork: 25,
+        active: [activeJob(keyOf(6), 20000), activeJob(keyOf(7), 20000)],
+      }),
+    ],
+    sessions: {[KEY]: {home: 'ring-tp4', moveCount: 0, turns: 4}},
+  }));
+  assert.equal(proportional.reason, 'work_is_balanced');
+  assert.equal(proportional.share, 1);
+
+  // 2. Overloaded TP3 (6 active on weight 2 = 3.0x) vs TP4 (7 active on weight 4 = 1.75x) moves FROM TP3 TO TP4, including >64k sessions up to maxPromptTokens!
+  const overloadedTp3 = chooseTransplant(input({
+    config: cfg,
+    rings: [
+      ring('ring-tp3', {
+        weight: 2, softDecodeSlots: 2, kvPoolTokens: 5_373_952, kvHeadroomTokens: 4_000_000,
+        effectiveDispatch: 8, tokens: 150_000, completed: 30, knownWork: 30,
+        active: [
+          activeJob(KEY, 120_000, {eligibleDestinations: ['ring-tp4']}),
+          ...Array.from({length: 5}, (_, i) => activeJob(keyOf(20 + i), 150_000)),
+        ],
+      }),
+      ring('ring-tp4', {
+        weight: 4, softDecodeSlots: 4, kvPoolTokens: 16_777_216, kvHeadroomTokens: 15_600_000,
+        effectiveDispatch: 16, tokens: 220_000, completed: 40, knownWork: 40,
+        active: Array.from({length: 7}, (_, i) => activeJob(keyOf(30 + i), 140_000)),
+      }),
+    ],
+    sessions: {[KEY]: {home: 'ring-tp3', moveCount: 0, turns: 4}},
+  }));
+  assert.equal(overloadedTp3.reason, 'candidate');
+  assert.equal(overloadedTp3.trigger, 'concurrency_imbalance');
+  assert.equal(overloadedTp3.source, 'ring-tp3');
+  assert.equal(overloadedTp3.destination, 'ring-tp4');
+  assert.equal(overloadedTp3.candidate.promptTokens, 120_000);
+
+  // 3. Even when TP4 is genuinely overloaded (6 active vs 0 on TP3), a 190k mega-session is NOT moved onto TP3's smaller KV pool, while a <=64k session IS eligible.
+  const hugeBlocked = chooseTransplant(input({
+    config: cfg,
+    rings: [
+      ring('ring-tp4', {
+        weight: 4, softDecodeSlots: 4, kvPoolTokens: 16_777_216, kvHeadroomTokens: 12_000_000,
+        effectiveDispatch: 16, tokens: 300_000, completed: 40, knownWork: 40,
+        active: [
+          activeJob(KEY, 190_000, {eligibleDestinations: ['ring-tp3']}),
+          ...Array.from({length: 5}, (_, i) => activeJob(keyOf(40 + i), 180_000)),
+        ],
+      }),
+      ring('ring-tp3', {
+        weight: 2, softDecodeSlots: 2, kvPoolTokens: 5_373_952, kvHeadroomTokens: 4_800_000,
+        effectiveDispatch: 8, tokens: 20_000, completed: 10, knownWork: 10,
+        active: [],
+      }),
+    ],
+    sessions: {[KEY]: {home: 'ring-tp4', moveCount: 0, turns: 5}},
+  }));
+  assert.equal(hugeBlocked.reason, 'no_active_candidate');
+});
+
 test('a next turn on the source is a failure, not a silent success', () => {
   const env = fakeEnvironment();
   try {

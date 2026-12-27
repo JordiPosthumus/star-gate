@@ -146,6 +146,14 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   if(config.prefix_affinity_enabled!==undefined&&typeof config.prefix_affinity_enabled!=='boolean')throw new Error('prefix_affinity_enabled must be boolean');
   if(config.session_ttl_ms!==undefined&&(!Number.isFinite(config.session_ttl_ms)||config.session_ttl_ms<=0))throw new Error('session_ttl_ms must be a positive number');
   const recipeSoftDecodeSlots=(config.recipe_soft_decode_slots_by_worker&&typeof config.recipe_soft_decode_slots_by_worker==='object')?config.recipe_soft_decode_slots_by_worker:(config.recipe_soft_decode_slots??null);
+  const softDecodeSlotsFor=nodeId=>{
+    if(Number.isSafeInteger(recipeSoftDecodeSlots)&&recipeSoftDecodeSlots>=1)return recipeSoftDecodeSlots;
+    if(recipeSoftDecodeSlots&&typeof recipeSoftDecodeSlots==='object'){
+      const v=recipeSoftDecodeSlots[nodeId];
+      if(Number.isSafeInteger(v)&&v>=1)return v;
+    }
+    return null;
+  };
   const recipePrimaryWorkers=Array.isArray(config.recipe_primary_workers)?config.recipe_primary_workers:null;
   const prefixAffinityEnabled=config.prefix_affinity_enabled===true;
   const prefixAffinity=new PrefixAffinityCache();
@@ -349,7 +357,8 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   if(automaticAffinityWait!==null&&(!Number.isSafeInteger(automaticAffinityWait)||automaticAffinityWait<0))throw new Error('automatic_affinity_rebalance_min_wait_ms must be false or a non-negative whole millisecond count');
   const automaticRelocationScope=timeRouting?'completion_time_margin':automaticAffinityWait===null?'first_dsg_request_or_unaffined':'first_unaffined_or_affinity_wait_expired';
   const parkedFor=n=>waiting.filter(j=>j.fixedHome===n);
-  const sessionTransplant=new SessionTransplant({config,store,nodes:()=>nodes,activeJobs,waiting:()=>waiting,allowsWorker,directReserved,routingCapacity,log,
+  const sessionTransplant=new SessionTransplant({config,store,nodes:()=>nodes,activeJobs,waiting:()=>waiting,allowsWorker,directReserved,routingCapacity,
+    softDecodeSlots:node=>softDecodeSlotsFor(node.id),kvStatus:node=>kvGateStatus(node),log,
     ledgerFile:path.join(path.dirname(config.state_file),'session-transplants.json')});
   const safeTransplant=fn=>{try{return fn();}catch(e){log('session_transplant_internal_error',{message:String(e?.message??e).slice(0,240)});}};
   const rejections=[];
@@ -1969,7 +1978,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
               // on the home ring is already gone: opportunistically re-home to
               // a quieter peer ring when the home ring is busy and no other
               // turn for this session is currently active.
-              const homeBusy=activeCount(job.fixedHome)+job.fixedHome.queue.length>=(recipeSoftDecodeSlots??1);
+              const homeBusy=activeCount(job.fixedHome)+job.fixedHome.queue.length>=(softDecodeSlotsFor(job.fixedHome.id)??1);
               if(delta.compacted&&homeBusy&&!sessionWork(nodes,job.key)){
                 const candidates=nodes.filter(n=>n.healthy&&!n.drained&&!n.quarantine&&!n.recovering&&!n.removed&&allowsWorker(job.modelRoute,n)&&hasCapacity(n));
                 const refined=placementChoice(candidates,{incomingPromptTokens:job.promptTokensEstimate,isColdPrompt:true});

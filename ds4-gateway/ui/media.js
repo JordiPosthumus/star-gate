@@ -1,30 +1,88 @@
 const $=id=>document.getElementById(id);
 const el=(tag,value,cls)=>{const node=document.createElement(tag);if(value!==undefined)node.textContent=value;if(cls)node.className=cls;return node;};
-const engineNames={music:'ACE-Step',video:'MiniMax H3'};
-let state=null,selected='ace-step',busy=false,signature='',submitting=false,pendingVideo=null;
+const engineNames={music:'ACE-Step',video:'MiniMax H3',clip:'MiniMax H3',movie:'MiniMax H3 Movie'};
+let state=null,studioSession=null,studioJobs=[],selected='ace-step',busy=false,signature='',submitting=false,pendingVideo=null;
 try{const saved=JSON.parse(sessionStorage.getItem('sg-pending-video'));if(typeof saved?.prompt==='string'&&typeof saved?.key==='string'){pendingVideo=saved;$('media-video-prompt').value=saved.prompt;$('media-video-message').textContent='A previous submission was not confirmed. Retry this prompt to check the same job.';}}catch{}
+async function studioLeaseAction(route,body,pendingText){
+  busy=true;$('media-rings-note').textContent=pendingText;
+  try{
+    const res=await fetch(route,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+    const val=await res.json().catch(()=>({}));
+    if(!res.ok)throw new Error(val.error??`Studio request failed (${res.status})`);
+    studioSession=val;signature='';render();
+  }catch(error){$('media-rings-note').textContent=error.message;}
+  finally{busy=false;await refresh(true);}
+}
 function renderRingMedia(value){
   const host=$('media-rings'),note=$('media-rings-note');if(!host)return;
   const catalog=value?.ring_media;
   if(!catalog||!Array.isArray(catalog.rings)){host.replaceChildren(el('p','Ring media status is unavailable. The legacy host view is still below.','muted'));if(note)note.textContent='';return;}
-  const onMedia=catalog.rings.filter(ring=>ring.mode==='media');
+  const studioRingId=studioSession?.ring_id??null;
+  const onMedia=catalog.rings.filter(ring=>ring.mode==='media'||(ring.id===studioRingId&&studioSession?.mode==='media'));
   host.replaceChildren(...catalog.rings.map(ring=>{
-    const card=el('article',undefined,'media-ring-card');card.dataset.mode=ring.mode;
+    const isStudioRing=Boolean(studioRingId&&ring.id===studioRingId);
+    const sMode=isStudioRing?(studioSession.mode??'llm'):null;
+    const effectiveMode=isStudioRing?(sMode==='media'?'media':ring.mode):ring.mode;
+    const card=el('article',undefined,'media-ring-card');card.dataset.mode=effectiveMode;
     const head=el('div',undefined,'media-ring-head');head.append(el('h3',ring.label));
-    const badge=el('span',ring.mode==='media'?'On media':ring.mode==='recipe'?'Recipe':ring.mode,'media-ring-mode');badge.dataset.mode=ring.mode;head.append(badge);card.append(head);
+    const badgeLabel=isStudioRing&&sMode==='media'?'On media · warm':isStudioRing&&sMode==='entering'?'Entering media…':isStudioRing&&sMode==='reclaiming'?'Reclaiming…':effectiveMode==='media'?'On media':effectiveMode==='recipe'?'Recipe':effectiveMode;
+    const badge=el('span',badgeLabel,'media-ring-mode');badge.dataset.mode=effectiveMode;head.append(badge);card.append(head);
     card.append(el('p',`Head ${ring.head??'unknown'}`, 'muted'));
     const engines=el('div',undefined,'media-ring-engines');
+    if(isStudioRing){
+      const lanesTotal=Number.isSafeInteger(studioSession.video_lanes_total)?studioSession.video_lanes_total:2;
+      const lanesBusy=Number.isSafeInteger(studioSession.video_lanes_busy)?studioSession.video_lanes_busy:0;
+      const h3Chip=el('span',`MiniMax H3 · ${lanesTotal} video lanes`,'media-ring-engine');
+      h3Chip.dataset.state=sMode==='media'?'ready':'configured';
+      h3Chip.title=`${lanesBusy}/${lanesTotal} H3 lanes busy`;
+      const aceChip=el('span','ACE-Step 1.5 XL SFT · music','media-ring-engine');
+      aceChip.dataset.state=sMode==='media'?'ready':'configured';
+      aceChip.title=studioSession.music_busy?'Music render active':'Classic ACE-Step 1.5 XL SFT + 5Hz-lm-4B';
+      engines.append(h3Chip,aceChip);
+      card.append(engines);
+      if(sMode==='media'){
+        const idleS=studioSession.lease?.idle_remaining_s;
+        const countdown=Number.isFinite(idleS)?` · auto-reclaim in ${Math.ceil(idleS/60)}m`:'';
+        card.append(el('p',`Warm lease (${studioSession.lease?.owner??'studio'}): ${lanesBusy}/${lanesTotal} H3 video lanes busy · ${studioSession.music_busy?'ACE-Step rendering':'ACE-Step idle'}${countdown}.`));
+        const actions=el('p');
+        const extendBtn=el('button','Keep warm (+20m)','button');extendBtn.type='button';
+        extendBtn.addEventListener('click',()=>void studioLeaseAction('/api/studio/session/heartbeat',{owner:'dashboard',idle_timeout_min:20},'Extending Media Mode lease…'));
+        const releaseBtn=el('button','Reclaim for LLM','button');releaseBtn.type='button';
+        releaseBtn.disabled=Boolean(studioSession.video_busy||studioSession.music_busy);
+        releaseBtn.addEventListener('click',()=>void studioLeaseAction('/api/studio/session/release',{reason:'media_tab_release'},`Reclaiming ${ring.label} back to spark-ds41f…`));
+        const studioLink=el('a','Open Video Studio');studioLink.href='#video';studioLink.className='media-ring-link';
+        actions.append(extendBtn,document.createTextNode(' '),releaseBtn,document.createTextNode(' · '),studioLink);
+        card.append(actions);
+      }else if(sMode==='entering'||sMode==='reclaiming'){
+        card.append(el('p',studioSession.detail||`Transition in progress (${sMode})…`));
+      }else{
+        const canEnter=studioSession.can_enter?.ok!==false;
+        if(!canEnter)card.append(el('p',studioSession.can_enter?.reason||'Media Mode lease blocked.','media-ring-blocker'));
+        else card.append(el('p',`Studio 3-Spark Media Rack connected (${lanesTotal}× MiniMax H3 + 1× ACE-Step 1.5 XL SFT). Auto-reclaims after 20m idle.`,'muted'));
+        const actions=el('p');
+        const acquireBtn=el('button','Enter Media Mode','button');acquireBtn.type='button';acquireBtn.disabled=!canEnter;
+        acquireBtn.addEventListener('click',()=>void studioLeaseAction('/api/studio/session/acquire',{owner:'dashboard',reason:'media_tab',idle_timeout_min:20},`Draining ${ring.label} and booting 2× H3 + ACE-Step 1.5 XL SFT…`));
+        const studioLink=el('a','Open Video Studio');studioLink.href='#video';studioLink.className='media-ring-link';
+        actions.append(acquireBtn,document.createTextNode(' · '),studioLink);
+        card.append(actions);
+      }
+      return card;
+    }
     for(const engine of ring.media?.engines??[]){const chip=el('span',`${engine.label} · ${engine.kind}`,'media-ring-engine');chip.dataset.state=engine.ready?'ready':engine.configured?'configured':'available';chip.title=engine.reason??'';engines.append(chip);}
     card.append(engines);
     if(ring.media?.active_job)card.append(el('p',`Active: ${ring.media.active_job.kind} · ${ring.media.active_job.state}${ring.media.active_job.phase?' · '+ring.media.active_job.phase:''}`));
     if(ring.media?.queue?.length)card.append(el('p',`${ring.media.queue.length} queued media job${ring.media.queue.length===1?'':'s'}.`,'muted'));
-    const blockers=ring.media?.switch_blockers??[];
-    if(blockers.length)card.append(el('p',blockers.slice(0,2).join(' '),'media-ring-blocker'));
-    else card.append(el('p','This ring is ready to plan a media switch; the executor is still plan-only.','muted'));
+    if(studioRingId){
+      card.append(el('p',`Primary LLM ring — stays online serving PoolModel while ${studioRingId} leases for media.`,'muted'));
+    }else{
+      const blockers=ring.media?.switch_blockers??[];
+      if(blockers.length)card.append(el('p',blockers.slice(0,2).join(' '),'media-ring-blocker'));
+      else card.append(el('p','This ring is ready to plan a media switch; the executor is still plan-only.','muted'));
+    }
     const link=el('a','Choose this ring on Rings');link.href='#rings';link.className='media-ring-link';card.append(link);
     return card;
   }));
-  if(note)note.textContent=onMedia.length?`${onMedia.length} ring${onMedia.length===1?' is':'s are'} in media mode. Existing jobs are shown below.`:'No ring is in media mode. Use “Use for media” on a ring to plan a switch.';
+  if(note)note.textContent=onMedia.length?`${onMedia.length} ring${onMedia.length===1?' is':'s are'} in Media Mode. Jobs and outputs are shown below.`:studioRingId?`No ring is currently in Media Mode. Lease ${studioRingId} above or open Video Studio — jobs auto-acquire and auto-reclaim.`:'No ring is in media mode. Use “Use for media” on a ring to plan a switch.';
 }
 function render(){
   if(!state)return;
@@ -92,7 +150,25 @@ function render(){
       catch(error){$('media-message').textContent=error.message;}finally{busy=false;signature='';await refresh(true);}
     });return card;
   }):[el('p',state.configured?'No registered machines are available.':'Connect media services to see enrolled machines and queued jobs.','muted')]));
-  const jobs=engine.supported?(state.jobs??[]).filter(j=>j.kind===engine.kind):[];
+  const studioMapped=(studioJobs??[]).map(j=>{
+    const isMusic=j.kind==='music';
+    return {
+      id:j.id,
+      kind:isMusic?'music':'video',
+      state:j.state,
+      priority:j.owner??'studio',
+      worker:`${studioSession?.ring_id??'ds41f-ring'}${j.lane?` · lane ${j.lane}`:''}`,
+      detail:[j.caption??j.prompt,j.detail,j.error].filter(Boolean).join(' · '),
+      studioFiles:(j.files??[]).map(f=>({
+        name:f.name,
+        url:`/api/studio/clips/${encodeURIComponent(f.name)}`,
+        isAudio:/\.(flac|wav|mp3)$/i.test(f.name),
+        isVideo:/\.mp4$/i.test(f.name),
+      })),
+    };
+  });
+  const legacyJobs=engine.supported?(state.jobs??[]).filter(j=>j.kind===engine.kind):[];
+  const jobs=engine.supported?[...studioMapped.filter(j=>j.kind===engine.kind),...legacyJobs]:[];
   renderJobs(jobs,engine.supported);
 }
 const jobCards=new Map();
@@ -114,6 +190,11 @@ function renderJobs(jobs,supported){
     row.detail.textContent=[job.detail,job.next_step].filter(Boolean).join(' ');row.detail.hidden=!job.detail;
     row.machine.textContent=job.execution?`Machine: ${job.execution.phase}${job.execution.detail?' — '+job.execution.detail:''}`:'';row.machine.hidden=!job.execution;
     row.retention.textContent=job.outputs?.state==='failed'?`Result retention failed: ${job.outputs.detail??'Inspect this job'}`:'';row.retention.hidden=job.outputs?.state!=='failed';
+    for(const sFile of job.studioFiles??[]){
+      if(row.fileIds.has(sFile.name))continue;
+      if(sFile.isAudio||sFile.isVideo){const player=el(sFile.isAudio?'audio':'video');player.controls=true;player.preload='none';player.src=sFile.url;row.files.append(player);}
+      const link=el('a',`Download ${sFile.name}`);link.href=sFile.url;link.download=sFile.name;row.files.append(link);row.fileIds.add(sFile.name);
+    }
     for(const file of job.outputs?.state==='ready'?job.outputs.files??[]:[]){
       if(row.fileIds.has(file.id)||!/^[a-f0-9-]{36}$/.test(job.id)||!/^[a-f0-9-]{36}$/.test(file.id)||!engineNames[job.kind])continue;
       const url=`/api/media/${job.kind}/jobs/${job.id}/files/${file.id}`;
@@ -127,7 +208,21 @@ function renderJobs(jobs,supported){
 async function refresh(force=false){
   if(busy||(!force&&($('view-media').hidden||document.hidden)))return;
   busy=true;
-  try{const response=await fetch('/api/media');if(!response.ok)throw Error('Media status unavailable. Existing work may still be running.');const value=await response.json(),next=JSON.stringify(value);state=value;if(next!==signature){render();signature=next;}}
+  try{
+    const [response,studioRes,jobsRes]=await Promise.all([
+      fetch('/api/media'),
+      fetch('/api/studio/session',{cache:'no-store'}).catch(()=>null),
+      fetch('/api/studio/jobs',{cache:'no-store'}).catch(()=>null),
+    ]);
+    if(!response.ok)throw Error('Media status unavailable. Existing work may still be running.');
+    const value=await response.json();
+    const nextStudio=studioRes&&studioRes.ok?await studioRes.json().catch(()=>null):null;
+    const nextJobsBody=jobsRes&&jobsRes.ok?await jobsRes.json().catch(()=>null):null;
+    studioSession=nextStudio&&typeof nextStudio==='object'&&typeof nextStudio.ring_id==='string'?nextStudio:null;
+    studioJobs=Array.isArray(nextJobsBody?.jobs)?nextJobsBody.jobs:[];
+    const next=JSON.stringify({value,studioSession,studioJobs});
+    state=value;if(next!==signature){render();signature=next;}
+  }
   catch(error){$('media-status').textContent=error.message;for(const input of $('media-hosts').querySelectorAll('input'))input.disabled=true;signature='';}
   finally{busy=false;}
 }

@@ -83,11 +83,11 @@ POST   /assets                     Upload PNG/JPG/WEBP (JSON {filename, data_bas
 GET    /assets/{name}              Fetch an asset image
 POST   /jobs/{id}/last-frame       Extract the final frame of a finished clip as an asset for I2V chaining
 
-## 3. Generate Shots (auto-acquires lease and keeps ring warm!)
-GET    /config                     Presets, frame grid (17k+5, min 124f), encoder
-GET    /jobs                       Recent clips & stitched movies, newest first
-GET    /jobs/{id}                  One job: state, detail, files, duration_s, seed, error
-POST   /generate                   Start one shot (202); keeps ring warm by default (keep_warm: true)
+## 3. Generate Shots (2 parallel MiniMax H3 lanes; auto-acquires lease and keeps ring warm!)
+GET    /config                     Presets, frame grid (17k+5, min 124f), encoder, video_lanes_total
+GET    /jobs                       Recent clips, music & stitched movies, newest first
+GET    /jobs/{id}                  One job: state, lane, detail, files, duration_s, seed, error
+POST   /generate                   Start one shot on a free H3 lane (202; up to 2 concurrent shots + 1 music job!)
 DELETE /jobs/{id}                  Delete a finished job and its files (409 while running)
 GET    /clips/{name}               Stream/download .mp4 or .flac (supports HTTP Range 206)
 
@@ -155,12 +155,17 @@ fs.mkdirSync(OUT, {recursive: true});
 fs.mkdirSync(ASSETS_DIR, {recursive: true});
 
 const jobs = loadJobs();
-let activeJob = null;
+const activeJobs = new Map(); // host -> active H3 video job (up to H3_HOSTS.length concurrent lanes)
 let activeMusicJob = null;
 let lease = null; // null = ring is in LLM mode; object = entering | media | reclaiming
 let transitionPromise = null;
 let detail = '';
 let lastReclaim = null;
+
+const hasActiveVideo = () => activeJobs.size > 0;
+const firstActiveVideoJob = () => activeJobs.values().next().value ?? null;
+const activeVideoJobById = id => [...activeJobs.values()].find(j => j.id === id) ?? null;
+const pickFreeVideoHost = () => H3_HOSTS.find(h => !activeJobs.has(h)) ?? null;
 
 function loadJobs() {
   try {
@@ -200,13 +205,18 @@ async function fetchGatewayStatus() {
   }
 }
 
-async function isComfyReady() {
+async function isComfyReady(host = SPARK) {
   try {
-    await ssh(`curl -fsS --max-time 3 http://127.0.0.1:${H3_PORT}/system_stats >/dev/null`, 12000);
+    await sshHost(host, `curl -fsS --max-time 3 http://127.0.0.1:${H3_PORT}/system_stats >/dev/null`, 12000);
     return true;
   } catch {
     return false;
   }
+}
+
+async function anyComfyReady() {
+  const checks = await Promise.all(H3_HOSTS.map(h => isComfyReady(h)));
+  return checks.some(Boolean);
 }
 
 function syncLeaseMarker() {
@@ -219,23 +229,50 @@ function syncLeaseMarker() {
 
 function sessionSnapshot(now = Date.now(), peerQueued = 0) {
   const mode = lease?.state ?? 'llm';
+  const mediaBusy = hasActiveVideo() || Boolean(activeMusicJob);
   const evalResult = lease?.state === 'media'
-    ? evaluateReclaim(lease, {now, mediaBusy: Boolean(activeJob || activeMusicJob), peerQueued})
+    ? evaluateReclaim(lease, {now, mediaBusy, peerQueued})
     : {reclaim: false, reason: null, idle_remaining_ms: null, max_remaining_ms: null, pressure_remaining_ms: null};
+  const firstVideo = firstActiveVideoJob();
   return {
     ring_id: WORKER,
     dedicated: DEDICATED_MEDIA,
     standby_service: STANDBY_TARGET_LABEL,
     mode,
     warm: mode === 'media',
-    busy: Boolean(activeJob || activeMusicJob) || mode === 'entering' || mode === 'reclaiming',
-    video_busy: Boolean(activeJob),
+    busy: mediaBusy || mode === 'entering' || mode === 'reclaiming',
+    video_busy: hasActiveVideo(),
+    video_lanes_total: H3_HOSTS.length,
+    video_lanes_busy: activeJobs.size,
+    active_video_jobs: [...activeJobs.values()].map(j => ({
+      id: j.id,
+      lane: j.lane ?? 1,
+      state: j.state,
+      mode: j.mode,
+      detail: j.detail ?? '',
+    })),
     music_busy: Boolean(activeMusicJob),
-    active_job_id: activeJob?.id ?? activeMusicJob?.id ?? null,
+    active_job_id: firstVideo?.id ?? activeMusicJob?.id ?? null,
     active_music_job_id: activeMusicJob?.id ?? null,
     rack: [
-      ...H3_HOSTS.map((h, i) => ({slot: i + 1, host: h, engine: 'h3', port: H3_PORT, kind: 'video'})),
-      {slot: H3_HOSTS.length + 1, host: MUSIC_HOST, engine: 'ace-step-v15-xl-sft', port: ACE_PORT, kind: 'music'},
+      ...H3_HOSTS.map((h, i) => ({
+        slot: i + 1,
+        host: h,
+        engine: 'h3',
+        port: H3_PORT,
+        kind: 'video',
+        busy: activeJobs.has(h),
+        job_id: activeJobs.get(h)?.id ?? null,
+      })),
+      {
+        slot: H3_HOSTS.length + 1,
+        host: MUSIC_HOST,
+        engine: 'ace-step-v15-xl-sft',
+        port: ACE_PORT,
+        kind: 'music',
+        busy: Boolean(activeMusicJob),
+        job_id: activeMusicJob?.id ?? null,
+      },
     ],
     detail,
     lease: lease ? {
@@ -311,7 +348,7 @@ function acquireSession({owner = 'studio', reason = 'media session', idleTimeout
     } catch (error) {
       log(`failed to enter Media Mode: ${error.message}`);
       // Best-effort cleanup if we never reached Media Mode cleanly.
-      const comfyUp = await isComfyReady();
+      const comfyUp = await anyComfyReady();
       if (!comfyUp) {
         lease = null;
         syncLeaseMarker();
@@ -334,7 +371,7 @@ function releaseSession({reason = 'manual_release', force = false} = {}) {
   if (lease.state === 'reclaiming' && transitionPromise) {
     return {alreadyLlm: false, promise: transitionPromise};
   }
-  if ((activeJob || activeMusicJob) && !force) {
+  if ((hasActiveVideo() || activeMusicJob) && !force) {
     throw Object.assign(new Error('A media job is currently running; wait for it to finish or pass force: true.'), {status: 409});
   }
   if (lease.state === 'entering' && !force) {
@@ -399,7 +436,7 @@ setInterval(async () => {
   } else {
     lease.peer_queued_since = null;
   }
-  const decision = evaluateReclaim(lease, {now, mediaBusy: Boolean(activeJob || activeMusicJob), peerQueued});
+  const decision = evaluateReclaim(lease, {now, mediaBusy: hasActiveVideo() || Boolean(activeMusicJob), peerQueued});
   if (decision.reclaim) {
     log(`auto-reclaiming ${WORKER}: ${decision.reason}`);
     try {
@@ -410,7 +447,7 @@ setInterval(async () => {
   }
 }, 20000);
 
-async function uploadImageToComfy(assetFilename) {
+async function uploadImageToComfy(assetFilename, host = SPARK) {
   const safeName = path.basename(assetFilename);
   const localPath = path.join(ASSETS_DIR, safeName);
   if (!fs.existsSync(localPath)) throw new Error(`Unknown asset: ${safeName}`);
@@ -418,7 +455,7 @@ async function uploadImageToComfy(assetFilename) {
   const remoteTmp = `/tmp/dsg-upload-${randomUUID()}-${safeName.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
   const raw = await new Promise((resolve, reject) => {
     const cmd = `cat > ${remoteTmp} && curl -fsS --max-time 60 -F "image=@${remoteTmp};filename=${safeName.replace(/[^a-zA-Z0-9._-]/g, '_')}" -F "overwrite=true" http://127.0.0.1:${H3_PORT}/upload/image; rc=$?; rm -f ${remoteTmp}; exit $rc`;
-    const child = spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', SPARK, cmd]);
+    const child = spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, cmd]);
     let out = '', err = '';
     child.stdout.on('data', chunk => { out += chunk; });
     child.stderr.on('data', chunk => { err += chunk; });
@@ -431,9 +468,9 @@ async function uploadImageToComfy(assetFilename) {
   return parsed.name;
 }
 
-async function submitComfyWorkflow(payload) {
+async function submitComfyWorkflow(payload, host = SPARK) {
   const raw = await new Promise((resolve, reject) => {
-    const child = spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', SPARK, `curl -s --max-time 30 -X POST -H "content-type: application/json" -d @- http://127.0.0.1:${H3_PORT}/prompt`]);
+    const child = spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, `curl -s --max-time 30 -X POST -H "content-type: application/json" -d @- http://127.0.0.1:${H3_PORT}/prompt`]);
     let out = '', err = '';
     child.stdout.on('data', chunk => { out += chunk; });
     child.stderr.on('data', chunk => { err += chunk; });
@@ -449,13 +486,13 @@ async function submitComfyWorkflow(payload) {
   return value.prompt_id;
 }
 
-async function waitForComfy(promptId, job) {
+async function waitForComfy(promptId, job, host = SPARK) {
   const deadline = Date.now() + 45 * 60 * 1000;
   const startedAt = Date.now();
   while (Date.now() < deadline) {
     await sleep(4000);
     if (lease) lease.last_activity_at = Date.now();
-    const history = JSON.parse(await ssh(`curl -s --max-time 8 http://127.0.0.1:${H3_PORT}/history/${promptId}`) || '{}');
+    const history = JSON.parse(await sshHost(host, `curl -s --max-time 8 http://127.0.0.1:${H3_PORT}/history/${promptId}`) || '{}');
     const record = history[promptId];
     if (record) {
       if (record.status?.status_str === 'error') {
@@ -464,23 +501,25 @@ async function waitForComfy(promptId, job) {
       }
       return record;
     }
-    const queue = JSON.parse(await ssh(`curl -s --max-time 8 http://127.0.0.1:${H3_PORT}/queue`) || '{}');
+    const queue = JSON.parse(await sshHost(host, `curl -s --max-time 8 http://127.0.0.1:${H3_PORT}/queue`) || '{}');
     const running = (queue.queue_running ?? []).some(row => row[1] === promptId);
     const elapsedS = Math.round((Date.now() - startedAt) / 1000);
-    log(running ? `generating on ${SPARK} (${elapsedS}s)` : `waiting in ComfyUI queue (${elapsedS}s)`);
+    const msg = running ? `lane ${job.lane ?? 1} generating (${elapsedS}s)` : `lane ${job.lane ?? 1} waiting in ComfyUI queue (${elapsedS}s)`;
+    job.detail = msg;
+    log(msg);
     job.state = running ? 'generating' : 'queued';
   }
   throw new Error('Generation timed out after 45 minutes');
 }
 
-async function downloadComfyItem(item, destination) {
+async function downloadComfyItem(item, destination, host = SPARK) {
   const params = new URLSearchParams({
     filename: item.filename,
     subfolder: item.subfolder ?? '',
     type: item.type ?? 'output',
   });
   const remote = `curl -fsS --max-time 120 "http://127.0.0.1:${H3_PORT}/view?${params.toString()}"`;
-  const {stdout} = await exec('ssh', ['-o', 'BatchMode=yes', SPARK, remote], {timeout: 180000, maxBuffer: 128 * 1024 * 1024, encoding: 'buffer'});
+  const {stdout} = await exec('ssh', ['-o', 'BatchMode=yes', host, remote], {timeout: 180000, maxBuffer: 128 * 1024 * 1024, encoding: 'buffer'});
   if (!stdout.length) throw new Error(`empty download for ${item.filename}`);
   fs.writeFileSync(destination, stdout);
   return stdout.length;
@@ -630,11 +669,12 @@ async function stitchClips({title = 'stargate-movie', clipSpecs, normalizeAudio 
   return movieJob;
 }
 
-async function runGenerationJob(job) {
+async function runGenerationJob(job, host = SPARK) {
   const startedAt = Date.now();
   try {
     if (!lease || lease.state !== 'media') {
       job.state = 'switching';
+      job.detail = 'switching ring to Media Mode';
       saveJobs();
       const {promise} = acquireSession({
         owner: job.owner || 'studio',
@@ -648,25 +688,27 @@ async function runGenerationJob(job) {
     }
 
     job.state = 'uploading';
+    job.detail = `uploading assets to lane ${job.lane ?? 1}`;
     saveJobs();
     let uploadedFirst = null;
     let uploadedLast = null;
     const uploadedRefs = [];
     if (job.first_frame) {
-      log(`uploading first_frame ${job.first_frame} to ComfyUI`);
-      uploadedFirst = await uploadImageToComfy(job.first_frame);
+      log(`uploading first_frame ${job.first_frame} to ComfyUI lane ${job.lane ?? 1}`);
+      uploadedFirst = await uploadImageToComfy(job.first_frame, host);
     }
     if (job.last_frame) {
-      log(`uploading last_frame ${job.last_frame} to ComfyUI`);
-      uploadedLast = await uploadImageToComfy(job.last_frame);
+      log(`uploading last_frame ${job.last_frame} to ComfyUI lane ${job.lane ?? 1}`);
+      uploadedLast = await uploadImageToComfy(job.last_frame, host);
     }
     for (const ref of job.ref_images ?? []) {
-      log(`uploading reference image ${ref} to ComfyUI`);
-      uploadedRefs.push(await uploadImageToComfy(ref));
+      log(`uploading reference image ${ref} to ComfyUI lane ${job.lane ?? 1}`);
+      uploadedRefs.push(await uploadImageToComfy(ref, host));
     }
 
     job.state = 'generating';
-    log(`submitting H3 (${job.mode}) ${job.width}×${job.height} · ${job.frames}f · ${job.steps} steps`);
+    job.detail = `submitting to lane ${job.lane ?? 1}`;
+    log(`submitting H3 (${job.mode}) on lane ${job.lane ?? 1} · ${job.width}×${job.height} · ${job.frames}f · ${job.steps} steps`);
     saveJobs();
     const {workflow, meta} = buildH3Workflow({
       mode: job.mode,
@@ -688,11 +730,11 @@ async function runGenerationJob(job) {
     job.frames = meta.frames;
     job.unet = meta.unet;
 
-    const promptId = await submitComfyWorkflow({prompt: workflow, client_id: `studio-${job.id}`});
+    const promptId = await submitComfyWorkflow({prompt: workflow, client_id: `studio-${job.id}`}, host);
     job.prompt_id = promptId;
     saveJobs();
 
-    const record = await waitForComfy(promptId, job);
+    const record = await waitForComfy(promptId, job, host);
     const items = [];
     for (const output of Object.values(record.outputs ?? {})) {
       for (const entries of Object.values(output)) {
@@ -703,19 +745,26 @@ async function runGenerationJob(job) {
     }
 
     job.state = 'saving';
-    log('downloading rendered clip and audio');
+    job.detail = `downloading rendered clip from lane ${job.lane ?? 1}`;
+    log(`downloading rendered clip and audio from lane ${job.lane ?? 1}`);
     saveJobs();
     for (const item of items) {
       const localName = `${job.id.slice(0, 8)}-${path.basename(item.filename)}`;
       const destination = path.join(OUT, localName);
-      await downloadComfyItem(item, destination);
-      job.files.push({name: localName, path: destination, bytes: fs.statSync(destination).size});
+      await downloadComfyItem(item, destination, host);
+      job.files.push({
+        name: localName,
+        url: `/api/studio/clips/${encodeURIComponent(localName)}`,
+        path: destination,
+        bytes: fs.statSync(destination).size,
+      });
     }
     const mp4 = job.files.find(file => file.name.endsWith('.mp4'));
     if (!mp4) throw new Error('No video file was produced by ComfyUI');
     const probed = await probeMedia(mp4.path);
     job.duration_s = probed?.duration_s ?? null;
     job.render_s = Math.round((Date.now() - startedAt) / 1000);
+    job.detail = '';
     job.state = 'done';
     job.finished_at = new Date().toISOString();
     if (lease) {
@@ -723,16 +772,17 @@ async function runGenerationJob(job) {
       lease.last_activity_at = Date.now();
       syncLeaseMarker();
     }
-    log(`clip ready (${job.render_s}s, ${job.duration_s ? job.duration_s.toFixed(1) + 's video' : 'ok'})`);
+    log(`clip ready on lane ${job.lane ?? 1} (${job.render_s}s, ${job.duration_s ? job.duration_s.toFixed(1) + 's video' : 'ok'})`);
   } catch (error) {
     job.error = error.message;
+    job.detail = '';
     job.state = 'failed';
     job.finished_at = new Date().toISOString();
-    log(`job failed: ${error.message}`);
+    log(`job failed on lane ${job.lane ?? 1}: ${error.message}`);
   } finally {
-    activeJob = null;
+    activeJobs.delete(host);
     saveJobs();
-    if (job.keep_warm === false && lease?.state === 'media') {
+    if (job.keep_warm === false && !hasActiveVideo() && !activeMusicJob && lease?.state === 'media') {
       try {
         await releaseSession({reason: 'single_shot_complete'}).promise;
         job.restored = true;
@@ -911,7 +961,7 @@ async function runMusicGenerationJob(job) {
   } finally {
     activeMusicJob = null;
     saveJobs();
-    if (job.keep_warm === false && !activeJob && lease?.state === 'media') {
+    if (job.keep_warm === false && !hasActiveVideo() && lease?.state === 'media') {
       releaseSession({reason: 'single_music_job_complete'}).promise.catch(() => {});
     }
   }
@@ -948,6 +998,7 @@ const server = http.createServer(async (req, res) => {
         ring_id: WORKER,
         dedicated: DEDICATED_MEDIA,
         standby_service: STANDBY_TARGET_LABEL,
+        video_lanes_total: H3_HOSTS.length,
         presets: PRESETS,
         default_preset: 'draft',
         encoder: ENCODER,
@@ -1041,12 +1092,21 @@ const server = http.createServer(async (req, res) => {
       return json(res, 201, {filename, bytes: bytes.length, url: `/api/studio/assets/${encodeURIComponent(filename)}`});
     }
     if (req.method === 'GET' && url === '/api/jobs') {
-      return json(res, 200, {jobs: jobs.slice(0, 36), active: activeJob?.id ?? null, session: sessionSnapshot()});
+      const firstVideo = firstActiveVideoJob();
+      return json(res, 200, {
+        jobs: jobs.slice(0, 36),
+        active: firstVideo?.id ?? activeMusicJob?.id ?? null,
+        active_video_ids: [...activeJobs.values()].map(j => j.id),
+        active_music_id: activeMusicJob?.id ?? null,
+        session: sessionSnapshot(),
+      });
     }
     if (req.method === 'GET' && url.startsWith('/api/jobs/')) {
       const id = url.slice('/api/jobs/'.length);
       const job = jobs.find(row => row.id === id);
-      return job ? json(res, 200, {...job, detail: activeJob?.id === job.id ? detail : '', session: sessionSnapshot()}) : json(res, 404, {error: 'Unknown job'});
+      const runningVideo = activeVideoJobById(id);
+      const isRunning = Boolean(runningVideo || activeMusicJob?.id === id);
+      return job ? json(res, 200, {...job, detail: runningVideo?.detail || (isRunning ? detail : ''), session: sessionSnapshot()}) : json(res, 404, {error: 'Unknown job'});
     }
     if (req.method === 'POST' && /^\/api\/jobs\/[^/]+\/last-frame$/.test(url)) {
       const id = url.split('/')[3];
@@ -1066,7 +1126,7 @@ const server = http.createServer(async (req, res) => {
       const id = url.slice('/api/jobs/'.length);
       const job = jobs.find(row => row.id === id);
       if (!job) return json(res, 404, {error: 'Unknown job'});
-      if (activeJob?.id === id) return json(res, 409, {error: 'This job is still running'});
+      if (activeVideoJobById(id) || activeMusicJob?.id === id) return json(res, 409, {error: 'This job is still running'});
       for (const file of job.files ?? []) {
         try { fs.rmSync(file.path, {force: true}); } catch {}
       }
@@ -1101,7 +1161,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url === '/api/generate') {
       if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) return json(res, 403, {error: 'Same-origin only'});
-      if (activeJob) return json(res, 409, {error: 'A generation job is already running'});
+      const assignedHost = pickFreeVideoHost();
+      if (!assignedHost) return json(res, 409, {error: `All ${H3_HOSTS.length} H3 video lanes are currently busy`});
       if (lease?.state === 'reclaiming') return json(res, 409, {error: 'Ring is currently returning to LLM mode'});
       const input = JSON.parse((await readBody(req, 32768)).toString('utf8'));
       const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
@@ -1123,9 +1184,14 @@ const server = http.createServer(async (req, res) => {
         const guard = canEnterMediaMode(status, WORKER, {dedicatedMedia: DEDICATED_MEDIA});
         if (!guard.ok) return json(res, 409, {error: guard.reason});
       }
+      // Re-check host availability after any async status preflight to prevent races.
+      const finalHost = !activeJobs.has(assignedHost) ? assignedHost : pickFreeVideoHost();
+      if (!finalHost) return json(res, 409, {error: `All ${H3_HOSTS.length} H3 video lanes are currently busy`});
+      const lane = H3_HOSTS.indexOf(finalHost) + 1;
       const job = {
         id: randomUUID(),
         kind: 'clip',
+        lane,
         mode,
         prompt,
         preset: input.preset ?? 'draft',
@@ -1143,13 +1209,14 @@ const server = http.createServer(async (req, res) => {
         keep_warm: input.keep_warm !== false,
         idle_timeout_min: input.idle_timeout_min,
         state: lease?.state === 'media' ? 'uploading' : 'switching',
+        detail: '',
         files: [],
         created_at: new Date().toISOString(),
       };
       jobs.unshift(job);
-      activeJob = job;
+      activeJobs.set(finalHost, job);
       saveJobs();
-      void runGenerationJob(job);
+      void runGenerationJob(job, finalHost);
       return json(res, 202, job);
     }
     if (req.method === 'GET' && url === '/api/music/health') {
@@ -1272,15 +1339,17 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, '127.0.0.1', async () => {
   console.log(`Star Gate Media Studio on http://127.0.0.1:${PORT} (ring=${WORKER}, head=${SPARK}, dedicated=${DEDICATED_MEDIA})`);
   const savedLease = readLeaseMarker(LEASE_FILE);
-  const staleJob = jobs.find(job => !['done', 'failed'].includes(job.state));
-  if (staleJob) {
-    staleJob.state = 'failed';
-    staleJob.error = 'Studio restarted mid-job';
-    staleJob.finished_at = new Date().toISOString();
+  const staleJobs = jobs.filter(job => !['done', 'failed'].includes(job.state));
+  if (staleJobs.length) {
+    for (const staleJob of staleJobs) {
+      staleJob.state = 'failed';
+      staleJob.error = 'Studio restarted mid-job';
+      staleJob.finished_at = new Date().toISOString();
+    }
     saveJobs();
   }
   if (savedLease) {
-    const comfyUp = await isComfyReady();
+    const comfyUp = await anyComfyReady();
     if (comfyUp && savedLease.state === 'media') {
       lease = {
         ...createLease({ringId: WORKER, owner: savedLease.owner ?? 'recovered', reason: savedLease.reason ?? 'recovered lease'}),

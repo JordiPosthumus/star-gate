@@ -420,10 +420,19 @@ export function chooseRecipePlacement(eligible, {
       const bIdle = mb.totalLoad === 0 ? 0 : 1;
       if (aIdle !== bIdle) return aIdle - bIdle;
     }
-    // 5. Avoid colliding prefills (spark-ds41f max_parallel_prefills = 1).
-    if (anySoftCap && ma.prefills !== mb.prefills) return ma.prefills - mb.prefills;
-    // 5b. Asymmetric primary-ring preference inside Band 0 (e.g., TP4 Ring 2 before TP3 overflow/media Ring 1).
-    if (ma.band === 0 && mb.band === 0 && ma.pRank !== mb.pRank) return ma.pRank - mb.pRank;
+    // 5. Avoid colliding prefills (spark-ds41f max_parallel_prefills = 1),
+    //    unless doing so would invert severe Band-1 load skew (>25% ratio gap).
+    if (anySoftCap && ma.prefills !== mb.prefills && (ma.band === 0 || Math.abs(ma.ratio - mb.ratio) <= 0.25)) {
+      return ma.prefills - mb.prefills;
+    }
+    // 5b. Asymmetric primary-ring preference:
+    //     - Inside Band 0: always fill primary (TP4 Ring 2) up to its wider soft zone first.
+    //     - Inside Band 1: give primary a 0.15 capacity-ratio margin so its 4x KV pool
+    //       and faster loaded decode absorb proportionally more sessions before pushing
+    //       the smaller secondary/media ring past half capacity.
+    if (ma.pRank !== mb.pRank && ((ma.band === 0 && mb.band === 0) || Math.abs(ma.ratio - mb.ratio) <= 0.15)) {
+      return ma.pRank - mb.pRank;
+    }
     // 6. Standard normalized load ratio.
     if (ma.ratio !== mb.ratio) return ma.ratio - mb.ratio;
     // 7. Fair rotation, then session count, then deterministic worker ID.
