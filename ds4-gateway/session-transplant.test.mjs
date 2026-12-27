@@ -524,6 +524,44 @@ test('validateSessionTransplantConfig validates concurrency_gap', () => {
   }
 });
 
+test('2-vs-0 collision with threshold=2, target=0, maxPromptTokens=196608 rebalances 80k-180k coding sessions onto idle twin', () => {
+  const cfg = {...policyConfig, concurrencyThreshold: 2, concurrencyTarget: 0, maxPromptTokens: 196608};
+  const sessions = {
+    [KEY]: {home: 'ring1', moveCount: 0, turns: 12},
+    [KEY2]: {home: 'ring1', moveCount: 0, turns: 8},
+  };
+  const twoVsZero = chooseTransplant(input({
+    config: cfg,
+    rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [
+        activeJob(KEY, 165000),
+        activeJob(KEY2, 118000),
+      ]}),
+      ring('ring2', {tokens: 95000, completed: 30, knownWork: 30, active: []}),
+    ],
+    sessions,
+  }));
+  assert.equal(twoVsZero.reason, 'candidate');
+  assert.equal(twoVsZero.trigger, 'concurrency_imbalance');
+  assert.equal(twoVsZero.source, 'ring1');
+  assert.equal(twoVsZero.destination, 'ring2');
+  assert.equal(twoVsZero.candidate.key, KEY2);
+
+  // 2 vs 1 does NOT trigger when concurrencyTarget is 0 (no ping-pong).
+  const twoVsOne = chooseTransplant(input({
+    config: cfg,
+    rings: [
+      ring('ring1', {tokens: 100000, completed: 30, knownWork: 30, active: [
+        activeJob(KEY, 165000),
+        activeJob(KEY2, 118000),
+      ]}),
+      ring('ring2', {tokens: 95000, completed: 30, knownWork: 30, active: [activeJob(keyOf(9), 90000)]}),
+    ],
+    sessions,
+  }));
+  assert.equal(twoVsOne.reason, 'work_is_balanced');
+});
+
 test('a next turn on the source is a failure, not a silent success', () => {
   const env = fakeEnvironment();
   try {

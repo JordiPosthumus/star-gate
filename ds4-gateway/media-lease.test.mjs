@@ -63,6 +63,13 @@ test('canEnterMediaMode enforces the last-recipe guard', () => {
   };
   assert.equal(canEnterMediaMode(peerDrained, 'ring2').ok, false);
   assert.equal(canEnterMediaMode(bothHealthy, 'unknown-ring').ok, false);
+
+  // Dedicated media host (e.g. Spark7) never drains an LLM ring and is allowed
+  // even if targetWorkerId is not registered as an LLM gateway worker or gateway status is offline.
+  const dedicatedOk = canEnterMediaMode(peerDrained, 'spark7-media', {dedicatedMedia: true});
+  assert.equal(dedicatedOk.ok, true);
+  assert.equal(dedicatedOk.dedicated, true);
+  assert.equal(canEnterMediaMode(null, 'spark7-media', {dedicatedMedia: true}).ok, true);
 });
 
 test('evaluateReclaim triggers on idle timeout, max lease, and sustained peer LLM queue pressure, never while rendering', () => {
@@ -115,6 +122,7 @@ test('peerLlmQueueDepth sums queued work on active peer rings only', () => {
     },
   };
   assert.equal(peerLlmQueueDepth(snapshot, 'ring2'), 4);
+  assert.equal(peerLlmQueueDepth(snapshot, 'spark7-media', {dedicatedMedia: true}), 0);
   assert.equal(clampIdleTimeoutMs(1), 3 * 60 * 1000);
   assert.equal(clampIdleTimeoutMs(999), 120 * 60 * 1000);
 });

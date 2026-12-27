@@ -1496,3 +1496,80 @@ test('the ring clock panel renders one control per ring and shows a disabled par
   vm.runInContext(`renderClockControls(${JSON.stringify(off)})`,context);
   assert.equal(element('clock-controls').hidden,true);
 });
+
+test('rings cockpit and upgraded ring cards render fleet concurrency, aggregate and per-session speed, cache savings, live sessions and Spark health tiles',()=>{
+  const source=fs.readFileSync(new URL('./ui/ui.js',import.meta.url),'utf8').replace(/^import [^;]*;\n/gm,'').split('\npoll();')[0];
+  const nodes=new Map();
+  const element=id=>{if(!nodes.has(id))nodes.set(id,{id,innerHTML:'',textContent:'',hidden:false,dataset:{}});return nodes.get(id);};
+  const context=vm.createContext({document:{getElementById:element}});
+  vm.runInContext(source,context);
+  const now=1_000_000;
+  vm.runInContext(`ringsLiveJobs={available:true,observed_at:${now},jobs:[{request_id:'1db25625-bce5-4195-8466-263cc5a0a374',chat:'8ffddaa0f119',machine:'ring-b',state:'running',priority:'normal',waiting_ms:14,running_ms:7200,prompt_tokens_estimate:120000},{request_id:'7c1597c4-1f0f-4fa3-89f6-e6602421031e',chat:'5b171782a2b0',machine:'ring-b',state:'queued',priority:'high',waiting_ms:1500,running_ms:null,prompt_tokens_estimate:64000}]}`,context);
+  const makeRing=(id,label,shape,cap,act,liveDec,meanDec,soloDec,promptTok,cachedTok,outTok,headroom,nodeIds)=>({
+    id,label,shape,head:nodeIds[0],mode:'recipe',production:true,
+    health:{state:'healthy',label:'Healthy',reason:''},
+    nodes:nodeIds.map((nid,i)=>({name:nid,hardware:nid,role:i===0?'head':'worker',hardware_state:'connected',gpu_temperature_c:56+i,acpi_temperature_c:70+i,thermal_critical_c:104.8,thermal_margin_c:34.8-i,thermal_warning:false,clock_mhz:2190,power_watts:26.5,accelerator_activity_pct:96,disk_free_bytes:120*(1024**3)})),
+    recipe:{revision:'candidate-89',image:'spark-ds41f:c89',image_role:'candidate'},
+    nominal:{},media:{configured:false},
+    worker:{present:true,is_healthy:true,drained:false,load:act,queued:0,assigned_sessions:80,max_concurrent_requests:cap,admission:{kv_cache_usage:0.03,headroom_tokens:headroom,long_chat:{enabled:true,slots:4,in_flight:1}}},
+    telemetry:{serving:true,gateway_ready:true,completed:150,tokens:promptTok+outTok,prompt_tokens:promptTok,cached_tokens:cachedTok,completion_tokens:outTok,prefill_tokens:promptTok-cachedTok,decode_tokens:outTok,cache_hit:cachedTok/promptTok,cache_health:'green',work_share:0.5,active:act,queued:0,assigned_sessions:80,kv_cache_usage:0.03,headroom_tokens:headroom,long_chat_in_flight:1,long_chat_slots:4},
+    rates:{connected:true,phase:'decode',decode_live_tps:liveDec,prefill_live_tps:null,decode_tps:meanDec,prefill_tps:5400,decode_history:{window_ms:21600000,mean_tps:meanDec,solo_tps:soloDec,p90_tps:soloDec+35,samples:200},prefill_history:{window_ms:21600000,mean_tps:5400,solo_tps:6200,active_seconds:120,samples:200}},
+    prefill_profile:{window_ms:21600000,requests:100,cache_pct:97,median_ttft_ms:420,buckets:[{id:'64-128k',label:'64-128k',n:40,cache_known:40,computed_tps:5800,cache_pct:96,median_ttft_ms:450}]},
+    watchdog:{protection:'armed',armed:true,last_probe_at:now,stale:false,mode_aware:true},
+    alignment:[],alerts:[],
+  });
+  const snapshot={
+    time:now,
+    gateway:{queued:0},
+    continuity_door:{holding:false,held:0},
+    devices:[
+      {id:'ring-a',endpoint_metrics:{series:[{kind:'decode',time:now-40000,tps:70},{kind:'decode',time:now-10000,tps:77.3}]}},
+      {id:'ring-b',endpoint_metrics:{series:[{kind:'decode',time:now-40000,tps:120},{kind:'decode',time:now-10000,tps:129.8}]}},
+    ],
+    normalized_speed:[
+      {id:'ring-a',samples:120,buckets:[{id:'solo',label:'1 in flight',n:50,median_tps:92,p90_tps:121},{id:'mild',label:'2-3 in flight',n:40,median_tps:59,p90_tps:79},{id:'busy',label:'4+ in flight',n:30,median_tps:39,p90_tps:50}]},
+      {id:'ring-b',samples:180,buckets:[{id:'solo',label:'1 in flight',n:70,median_tps:109,p90_tps:146},{id:'mild',label:'2-3 in flight',n:50,median_tps:76,p90_tps:113},{id:'busy',label:'4+ in flight',n:60,median_tps:44,p90_tps:59}]},
+    ],
+    slot_history:{schema:1,window_ms:900000,generated_at:now,workers:[
+      {id:'ring-a',last_sample_at:now,stale:false,slots:[{slot:0,samples:[{at:now-5000,state:'active',phase:'decode'}]},{slot:1,samples:[{at:now-5000,state:'active',phase:'decode'}]},{slot:2,samples:[{at:now-5000,state:'active',phase:'decode'}]}]},
+      {id:'ring-b',last_sample_at:now,stale:false,slots:[{slot:0,samples:[{at:now-5000,state:'active',phase:'decode'}]},{slot:1,samples:[{at:now-5000,state:'active',phase:'decode'}]},{slot:2,samples:[{at:now-5000,state:'active',phase:'prefill'}]},{slot:3,samples:[{at:now-5000,state:'reserved',phase:null}]}]},
+    ]},
+    events:[{event:'request_finished',time:new Date(now-3000).toISOString(),node:'ring-b',session:'8ffddaa0f119',outcome:'complete',queue_ms:12,elapsed_ms:8000,usage:{prompt_tokens:100000,cached_tokens:98000,completion_tokens:400}}],
+    ring_console:{
+      available:true,read_only:true,
+      recipe:{name:'spark-ds41f',display_name:'DeepSeek-V4.1-Flash',served_model:'deepseek-v4.1-flash-ultra',topology:'tp4-ring + tp3-triangle'},
+      watchdog:{protection:'armed',mode_aware:true,last_probe_at:now},
+      counts:{total:2,production:2,paused:0,thermal:0},
+      notes:[],
+      rings:[
+        makeRing('ring-a','Ring 1','tp3-triangle',8,3,77.3,61.7,87.5,20000000,19500000,110000,4500000,['n1','n2','n3']),
+        makeRing('ring-b','Ring 2','tp4-ring',16,5,129.8,89.1,115.1,23000000,22400000,150000,16100000,['n4','n5','n6','n7']),
+      ],
+    },
+  };
+  vm.runInContext(`renderRings(${JSON.stringify(snapshot)},${now})`,context);
+  const cockpit=element('rings-cockpit').innerHTML;
+  const grid=element('rings-grid').innerHTML;
+  assert.match(cockpit,/Concurrency/);
+  assert.match(cockpit,/8 \/ 24<span>slots<\/span>/);
+  assert.match(cockpit,/Aggregate Speed · LIVE/);
+  assert.match(cockpit,/207\.1<span>t\/s<\/span>/);
+  assert.match(cockpit,/Session Speed/);
+  assert.match(cockpit,/~41\.4<span>t\/s<\/span>/);
+  assert.match(cockpit,/1× 109\/92 t\/s/);
+  assert.match(cockpit,/Cache · 1h/);
+  assert.match(cockpit,/97\.4%<span>reused<\/span>/);
+  assert.match(cockpit,/20\.6M free/);
+  assert.match(grid,/CACHE &amp; KV/);
+  assert.match(grid,/data-current-band="true"/);
+  assert.match(grid,/ring-session-ticker/);
+  assert.match(grid,/#8ffd/);
+  assert.match(grid,/120\.0k/);
+  assert.match(grid,/50 t\/s/);
+  assert.match(grid,/98% cache/);
+  assert.match(grid,/data-quiet="true"/);
+  assert.match(grid,/data-slot-expand="ring-b"/);
+  assert.match(grid,/data-machine-history="n4"/);
+  assert.match(grid,/2,190MHz/);
+  assert.doesNotMatch(cockpit+grid,/style=|undefined|NaN|\[object Object\]/);
+});

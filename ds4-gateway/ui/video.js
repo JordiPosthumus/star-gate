@@ -38,9 +38,13 @@ function renderSession(session) {
   if (!stateEl) return;
 
   const mode = session?.mode ?? 'llm';
-  document.body.dataset.ringInMedia = String(mode !== 'llm');
+  const dedicated = session?.dedicated === true;
+  const standbyLabel = session?.standby_service ?? (dedicated ? 'standby media service' : 'spark-ds41f');
+  document.body.dataset.ringInMedia = String(mode !== 'llm' && !dedicated);
   if (mode === 'media') {
-    stateEl.textContent = `Media Mode · warm (${session.ring_id})`;
+    stateEl.textContent = dedicated
+      ? `H3 Video Mode · warm (${session.ring_id})`
+      : `Media Mode · warm (${session.ring_id})`;
     const parts = [`owner: ${session.lease?.owner ?? 'studio'}`];
     if (session.lease?.idle_remaining_s != null) parts.push(`auto-reclaim in ${fmtCountdown(session.lease.idle_remaining_s)}`);
     if (session.lease?.jobs_completed) parts.push(`${session.lease.jobs_completed} shot(s)`);
@@ -51,14 +55,20 @@ function renderSession(session) {
     releaseBtn.hidden = false;
     releaseBtn.disabled = Boolean(session.active_job_id);
   } else if (mode === 'entering' || mode === 'reclaiming') {
-    stateEl.textContent = mode === 'entering' ? `Switching ${session.ring_id} to Media Mode…` : `Reclaiming ${session.ring_id} back to spark-ds41f…`;
+    stateEl.textContent = mode === 'entering'
+      ? `Switching ${session.ring_id} to Media Mode…`
+      : `Returning ${session.ring_id} to ${standbyLabel}…`;
     metaEl.textContent = session.detail || 'transition in progress';
     acquireBtn.hidden = true;
     extendBtn.hidden = true;
     releaseBtn.hidden = true;
   } else {
-    stateEl.textContent = `LLM Mode (${session.ring_id ?? 'Ring 2'})`;
-    const last = session.last_reclaim ? `Last reclaim: ${session.last_reclaim.reason} (${session.last_reclaim.ok ? 'restored' : 'failed'})` : 'Ready to lease for a warm media session';
+    stateEl.textContent = dedicated
+      ? `Standby (${session.ring_id ?? 'dedicated-media'})`
+      : `LLM Mode (${session.ring_id ?? 'Ring 2'})`;
+    const last = session.last_reclaim
+      ? `Last reclaim: ${session.last_reclaim.reason} (${session.last_reclaim.ok ? 'restored' : 'failed'})`
+      : (dedicated ? 'Dedicated media host ready (LLM rings stay 100% on recipe)' : 'Ready to lease for a warm media session');
     metaEl.textContent = session.can_enter?.ok === false ? `Blocked: ${session.can_enter.reason}` : last;
     acquireBtn.hidden = false;
     acquireBtn.disabled = session.can_enter?.ok === false;

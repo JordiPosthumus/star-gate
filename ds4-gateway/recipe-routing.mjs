@@ -331,7 +331,9 @@ export function chooseRecipePlacement(eligible, {
   activeJobs = () => [],
   nativeTelemetry = () => null,
   softDecodeSlots = null,
+  primaryNodeIds = null,
   preferredNodeId = null,
+  prefixScope = 'conversation',
   incomingPromptTokens = null,
   isColdPrompt = false,
   coldPrefillThreshold = DEFAULT_COLD_PREFILL_TOKENS,
@@ -341,7 +343,16 @@ export function chooseRecipePlacement(eligible, {
   const preferredPool = eligible.filter(node => !directReserved(node));
   const pool = preferredPool.length ? preferredPool : eligible;
 
-  const softCap = Number.isSafeInteger(softDecodeSlots) && softDecodeSlots >= 1 ? softDecodeSlots : null;
+  const softCapFor = nodeId => {
+    if (Number.isSafeInteger(softDecodeSlots) && softDecodeSlots >= 1) return softDecodeSlots;
+    if (softDecodeSlots && typeof softDecodeSlots === 'object') {
+      const v = softDecodeSlots[nodeId];
+      if (Number.isSafeInteger(v) && v >= 1) return v;
+    }
+    return null;
+  };
+  const anySoftCap = pool.some(n => softCapFor(n.id) !== null);
+  const primaryRank = new Map(Array.isArray(primaryNodeIds) ? primaryNodeIds.map((id, i) => [id, i]) : []);
   const largeCold = isColdPrompt === true && Number.isFinite(incomingPromptTokens) && incomingPromptTokens >= coldPrefillThreshold;
 
   const meta = new Map();
@@ -353,11 +364,13 @@ export function chooseRecipePlacement(eligible, {
     const totalLoad = active + queued;
     const cap = Math.max(1, requestCapacity(node));
     const hasCap = hasCapacity(node);
-    // Band 0: joining keeps this ring inside the high-speed decode zone (c <= softCap).
-    // Band 1: joining crosses the MoE decode cliff (c > softCap).
-    const band = softCap !== null ? (totalLoad < softCap ? 0 : 1) : 0;
+    const nodeSoftCap = softCapFor(node.id);
+    // Band 0: joining keeps this ring inside its high-speed decode zone (c <= nodeSoftCap).
+    // Band 1: joining crosses the MoE decode cliff (c > nodeSoftCap).
+    const band = nodeSoftCap !== null ? (totalLoad < nodeSoftCap ? 0 : 1) : 0;
+    const pRank = primaryRank.has(node.id) ? primaryRank.get(node.id) : primaryRank.size;
     const prefills = activePrefillCount(node, activeJobs(node), nativeTelemetry(node), now);
-    meta.set(node.id, {active, queued, totalLoad, cap, ratio: totalLoad / cap, hasCap, band, prefills});
+    meta.set(node.id, {active, queued, totalLoad, cap, ratio: totalLoad / cap, hasCap, band, nodeSoftCap, pRank, prefills});
     if (hasCap) {
       if (band < minBand) minBand = band;
       if (totalLoad < minLoadCount) minLoadCount = totalLoad;
@@ -368,16 +381,23 @@ export function chooseRecipePlacement(eligible, {
   // stays inside the best available decode band (never drags a request over
   // the c=2->3 cliff when a peer is still in Band 0), and is not actively
   // bogged down in a colliding prefill while a peer is prefill-free.
+  // Level-2 shared system+tools harness hints (`prefixScope === 'system'`)
+  // strictly break equal-load ties (totalLoad <= minLoadCount) and never pack
+  // load=1->2 onto a busy ring while a twin sits idle at load=0.
   const preferredMeta = preferredNodeId ? meta.get(preferredNodeId) : null;
   const minPrefillsInBestBand = Math.min(
     ...pool.filter(n => meta.get(n.id).hasCap && meta.get(n.id).band === minBand).map(n => meta.get(n.id).prefills),
     Infinity,
   );
+  const prefSoftCap = preferredMeta?.nodeSoftCap ?? null;
+  const withinPrefixLoadBudget = prefixScope === 'system'
+    ? (preferredMeta?.totalLoad <= minLoadCount && (prefSoftCap === null || preferredMeta?.totalLoad < prefSoftCap))
+    : (prefSoftCap !== null ? preferredMeta?.totalLoad < prefSoftCap : preferredMeta?.totalLoad <= minLoadCount);
   const honorPrefix = Boolean(
     preferredMeta &&
     preferredMeta.hasCap &&
     preferredMeta.band <= minBand &&
-    (softCap !== null ? preferredMeta.totalLoad < softCap : preferredMeta.totalLoad <= minLoadCount) &&
+    withinPrefixLoadBudget &&
     preferredMeta.prefills <= minPrefillsInBestBand,
   );
 
@@ -401,7 +421,9 @@ export function chooseRecipePlacement(eligible, {
       if (aIdle !== bIdle) return aIdle - bIdle;
     }
     // 5. Avoid colliding prefills (spark-ds41f max_parallel_prefills = 1).
-    if (softCap !== null && ma.prefills !== mb.prefills) return ma.prefills - mb.prefills;
+    if (anySoftCap && ma.prefills !== mb.prefills) return ma.prefills - mb.prefills;
+    // 5b. Asymmetric primary-ring preference inside Band 0 (e.g., TP4 Ring 2 before TP3 overflow/media Ring 1).
+    if (ma.band === 0 && mb.band === 0 && ma.pRank !== mb.pRank) return ma.pRank - mb.pRank;
     // 6. Standard normalized load ratio.
     if (ma.ratio !== mb.ratio) return ma.ratio - mb.ratio;
     // 7. Fair rotation, then session count, then deterministic worker ID.

@@ -5,6 +5,7 @@ import {requestAuthorized} from './request-auth.mjs';
 import {createMediaHosts} from './media-hosts.mjs';
 import {createMediaSetup} from './media-setup.mjs';
 import { ReasoningLoopObserver } from './reasoning-loop.mjs';
+import { classifyRequestShape, ThinkingTurnObserver, ThinkingAnomalyLedger } from './thinking-anomalies.mjs';
 import {genieCapabilityKeys,validateGenieCapabilities,genieCapabilities} from './fleet-feature-config.mjs';
 import {createMediaExecution} from './media-execution.mjs';
 import {sparkServiceBinding,validateServiceAddition,applyServiceAddition,restoreSparkServices} from './spark-services.mjs';
@@ -17,6 +18,7 @@ import {upstreamAgentOptions} from './upstream-agent.mjs';
 import http from 'node:http';
 import {compose,PassThrough} from 'node:stream';
 import {servingProfiles,servingProfileTransform} from './serving-profile.mjs';
+import {anthropicThinkingTransform} from './anthropic-thinking.mjs';
 import {modelAliasTransform} from './model-alias.mjs';
 import {MODEL_ROUTE_HEADER,modelRoutes,routeSelection,allowsWorker} from './model-routing.mjs';
 import https from 'node:https';
@@ -143,7 +145,8 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   if(config.recipe_soft_decode_slots!==undefined&&config.recipe_soft_decode_slots!==null&&(!Number.isSafeInteger(config.recipe_soft_decode_slots)||config.recipe_soft_decode_slots<1))throw new Error('recipe_soft_decode_slots must be a positive whole number or null');
   if(config.prefix_affinity_enabled!==undefined&&typeof config.prefix_affinity_enabled!=='boolean')throw new Error('prefix_affinity_enabled must be boolean');
   if(config.session_ttl_ms!==undefined&&(!Number.isFinite(config.session_ttl_ms)||config.session_ttl_ms<=0))throw new Error('session_ttl_ms must be a positive number');
-  const recipeSoftDecodeSlots=config.recipe_soft_decode_slots??null;
+  const recipeSoftDecodeSlots=(config.recipe_soft_decode_slots_by_worker&&typeof config.recipe_soft_decode_slots_by_worker==='object')?config.recipe_soft_decode_slots_by_worker:(config.recipe_soft_decode_slots??null);
+  const recipePrimaryWorkers=Array.isArray(config.recipe_primary_workers)?config.recipe_primary_workers:null;
   const prefixAffinityEnabled=config.prefix_affinity_enabled===true;
   const prefixAffinity=new PrefixAffinityCache();
   const systemPrefixAffinity=new PrefixAffinityCache();
@@ -178,6 +181,9 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
   const initial = workerConfigs(config.nodes);
   if(config.media_jobs!==undefined&&(!config.media_jobs||typeof config.media_jobs!=='object'||typeof config.media_jobs.enabled!=='boolean'))throw new Error('media_jobs.enabled must be a boolean');
   const store = new AffinityStore(config.state_file, config.session_ttl_ms !== undefined ? {sessionTtlMs: config.session_ttl_ms} : {});
+  const thinkingAnomalies = new ThinkingAnomalyLedger({
+    filePath: typeof config.state_file === 'string' && config.state_file ? path.join(path.dirname(config.state_file), 'state', 'thinking-anomalies.json') : null,
+  });
   let mediaJobs;
   try{if(config.media_jobs?.enabled)mediaJobs=new MediaJobs(path.join(path.dirname(config.state_file),'media-jobs.json'),{inputLimits:config.media_jobs});}catch(e){store.close();throw e;}
   const conversationTurns=()=>store.data.conversation_turns??configuredConversationTurns;
@@ -861,7 +867,9 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
       activeJobs,
       nativeTelemetry: node => routingTelemetry?.snapshot(node.id) ?? null,
       softDecodeSlots: recipeSoftDecodeSlots,
+      primaryNodeIds: recipePrimaryWorkers,
       preferredNodeId: context.preferredNodeId ?? null,
+      prefixScope: context.prefixScope ?? 'conversation',
       incomingPromptTokens: context.incomingPromptTokens ?? null,
       isColdPrompt: context.isColdPrompt === true,
     });
@@ -1260,10 +1268,12 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     const aliases=resolvedAliases&&Object.entries(resolvedAliases).some(([alias,id])=>alias!==id)?resolvedAliases:undefined;
     const { req, res } = job;
     const effortAliases=req.url==='/v1/chat/completions'?node.reasoningEffortAliases:undefined;
-    const rewriteRequired=aliases||profiles[node.id]||effortAliases;
+    const anthropicThinking=req.url.split('?')[0]==='/v1/messages';
+    const rewriteRequired=aliases||profiles[node.id]||effortAliases||anthropicThinking;
     const rewriteBody=()=>{
       const transforms=[];
       if(profiles[node.id])transforms.push(servingProfileTransform(profiles[node.id],req.headers['content-encoding'],req.url));
+      if(anthropicThinking)transforms.push(anthropicThinkingTransform(req.headers['content-encoding'],req.url));
       if(aliases)transforms.push(modelAliasTransform(aliases,req.headers['content-encoding']));
       if(effortAliases)transforms.push(modelAliasTransform(effortAliases,req.headers['content-encoding'],'reasoning_effort'));
       return transforms.length===1?transforms[0]:transforms.length?compose(...transforms):new PassThrough();
@@ -1315,11 +1325,13 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     headers['x-request-id'] = job.id;
     delete headers.expect;
     const loopObserver = new ReasoningLoopObserver(config.reasoning_loop);
-    const observer = new UsageObserver(req.url,{loopObserver});
+    const thinkingObserver = new ThinkingTurnObserver();
+    const observer = new UsageObserver(req.url,{loopObserver, thinkingObserver});
     job.observer = observer;
     job.thinking = new RequestedThinkingObserver(req.headers['content-encoding'],(body,thinking)=>{
       job.requestStream=typeof body?.stream==='boolean'?body.stream:null;
       job.requestedUsage=typeof body?.stream_options?.include_usage==='boolean'?body.stream_options.include_usage:null;
+      job.requestShape=classifyRequestShape(body);
       observeRoutingBody(job,body);
       if(job.previewFromRequest)observeJobPreview(job,requestUserExcerpt(body));
     },{route:req.url,model:node.backend === 'openai' ? undefined : node.probeModel ?? config.model,contextLength:node.contextLength});
@@ -1399,6 +1411,11 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         service_ms:performance.now()-job.dispatchedMono,total_ms:performance.now()-job.createdMono,first_body_byte_ms:firstBodyByte,
         request_bytes:requestBytes,usage:observer.usage,finish_reason:observer.finish_reason,stream_end:streamEnd,requested_thinking:job.thinking.result,
         generation:jsonMetadata?.generation??(responseFormat==='sse'&&!responseEncoded?{thinking_characters:observer.thinkingCharacters,answer_characters:observer.answerCharacters,tool_characters:observer.toolCharacters,output_present:observer.outputPresent,observation_complete:observer.shapeComplete&&!observer.limited&&!observer.reasonEofAmbiguous&&observer.singleChoiceFinish,first_semantic_ms:observer.firstSemanticAt===null?null:observer.firstSemanticAt-job.dispatchedMono}:null)});
+      observe(()=>thinkingAnomalies.record({
+        client:job.client,worker:node.id,session:job.key?.slice(0,12),shape:job.requestShape,
+        usage:observer.usage,thinkingChars:observer.thinkingCharacters,answerChars:observer.answerCharacters,toolChars:observer.toolCharacters,
+        turnSummary:thinkingObserver.summary(),outcome,finishReason:observer.finish_reason,
+      }));
       observe(()=>shadow.finished(node.id,job.key,{outcome,finish_reason:observer.finish_reason,
         service_ms:performance.now()-job.dispatchedMono,usage:observer.usage,route:req.url,traffic_class:job.trafficClass,remaining_active:activeCount(node)-1}));
       if(routingObservations.enabled)routingObservations.complete({job,worker:routingWorker(node),usage:observer.usage,outcome,finishReason:observer.finish_reason});
@@ -1562,20 +1579,20 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         const rejected=Buffer.concat(chunks,bytes);
         const rejection=visionRejectionKind(up.statusCode,rejected);
         if(!rejection){sendBuffered(up,rejected);return;}
-        if(rejection==='image_limit'&&!retry){
+        if((rejection==='image_limit'||rejection==='media_decode_limit')&&!retry){
           const original=await bodyReady;
           if(job.cancelled){finish('client_cancelled','CLIENT_CLOSED');return;}
           try{
-            const repaired=visionProtection.recoverImageLimit(original,req.url);
+            const repaired=visionProtection.recoverImageLimit(original,req.url,rejection==='media_decode_limit'?0:16);
             job.visionNormalized={images:repaired.removed,formats:['image_limit'],totalImages:repaired.retained,kind:'image_limit',stream:repaired.stream};firstBodyByte=null;
-            log('vision_image_limit_recovery',{request_id:job.id,node:node.id,withheld:repaired.removed,retained:repaired.retained});
+            log('vision_image_limit_recovery',{request_id:job.id,node:node.id,withheld:repaired.removed,retained:repaired.retained,rejection});
             issue(await rewriteBodyToBuffer(repaired.body),true);
           }catch{sendBuffered(up,rejected);}
           return;
         }
-        if(rejection==='image_limit'&&retry){
+        if((rejection==='image_limit'||rejection==='media_decode_limit')&&retry){
           if(job.visionNormalized?.kind==='image_limit')sendGuidance('image_limit_recovery_rejected',job.visionNormalized.stream,'image_limit');
-          else if(job.visionNormalized?.totalImages>16)sendGuidance('image_limit_exceeded',job.visionNormalized.stream,'image_limit');
+          else if(job.visionNormalized?.totalImages>(rejection==='media_decode_limit'?0:16))sendGuidance('image_limit_exceeded',job.visionNormalized.stream,'image_limit');
           else sendBuffered(up,rejected);
           return;
         }
@@ -1681,7 +1698,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     // A queued read-ahead prefix feeds the same observers and upstream once,
     // followed by the still-streaming original upload with backpressure.
     requestBody.on('data',observeBody);requestBody.once('end',bodyEnded);req.once('aborted',bodyAborted);requestBody.once('error',bodyAborted);
-    if(rewriteRequired&&!profiles[node.id]&&!effortAliases){
+    if(rewriteRequired&&!profiles[node.id]&&!effortAliases&&!anthropicThinking){
       // Exact-length streaming rewrite. Some engine HTTP frontends cannot decode
       // chunked request bodies (observed on TensorFold 0.6.5: an empty body, then
       // a double-framed 400). The alias rewrite substitutes only the top-level
@@ -1976,23 +1993,21 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
                   const convPref=job.prefixFingerprint?prefixAffinity.get(job.prefixFingerprint):null;
                   const sysPref=!convPref&&job.systemPrefixFingerprint?systemPrefixAffinity.get(job.systemPrefixFingerprint):null;
                   const preferredNodeId=convPref??sysPref;
+                  const prefixScope=convPref?'conversation':'system';
                   const candidates=nodes.filter(n=>n.healthy&&!n.drained&&!n.quarantine&&!n.recovering&&!n.removed&&allowsWorker(job.modelRoute,n));
-                  const refined=placementChoice(candidates,{preferredNodeId,incomingPromptTokens:job.promptTokensEstimate,isColdPrompt:!preferredNodeId});
+                  const refined=placementChoice(candidates,{preferredNodeId,prefixScope,incomingPromptTokens:job.promptTokensEstimate,isColdPrompt:!preferredNodeId});
                   if(sysPref&&refined?.id===sysPref)systemPrefixHits++;
                   if(refined&&refined!==job.fixedHome)job.fixedHome=refined;
                 }
-              }else if(job.affinity==='new'&&job.systemPrefixFingerprint&&!job.cancelled&&!job.dispatched&&!job.upstream&&!job.recordedDecision&&job.fixedHome&&!sessionWork(nodes,job.key)){
-                // Brand-new keyed session: prefer a fast-decode-zone ring that
-                // already holds this workspace's system+tools prefix warm in KV.
-                const sysPref=systemPrefixAffinity.get(job.systemPrefixFingerprint);
-                if(sysPref){
-                  const candidates=nodes.filter(n=>n.healthy&&!n.drained&&!n.quarantine&&!n.recovering&&!n.removed&&allowsWorker(job.modelRoute,n));
-                  const refined=placementChoice(candidates,{preferredNodeId:sysPref,incomingPromptTokens:job.promptTokensEstimate,isColdPrompt:false});
-                  if(refined?.id===sysPref){
-                    systemPrefixHits++;
-                    if(refined!==job.fixedHome)job.fixedHome=refined;
-                  }
-                }
+              }else if(job.affinity==='new'&&!job.cancelled&&!job.dispatched&&!job.upstream&&!job.recordedDecision&&job.fixedHome&&!sessionWork(nodes,job.key)){
+                // Brand-new keyed session: re-evaluate live load when body settles, and
+                // break equal-load ties toward a ring holding this workspace's system+tools
+                // prefix warm in KV (never packing load=1->2 over an idle load=0 twin).
+                const sysPref=job.systemPrefixFingerprint?systemPrefixAffinity.get(job.systemPrefixFingerprint):null;
+                const candidates=nodes.filter(n=>n.healthy&&!n.drained&&!n.quarantine&&!n.recovering&&!n.removed&&allowsWorker(job.modelRoute,n));
+                const refined=placementChoice(candidates,{preferredNodeId:sysPref,prefixScope:'system',incomingPromptTokens:job.promptTokensEstimate,isColdPrompt:!sysPref});
+                if(sysPref&&refined?.id===sysPref)systemPrefixHits++;
+                if(refined&&refined!==job.fixedHome)job.fixedHome=refined;
               }
             }
           }
@@ -2456,6 +2471,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
     if(req.method==='GET'&&req.url==='/agent/v1/status')return json(res,200,agents.status(actor));
     if(req.method==='GET'&&req.url==='/agents')return json(res,200,agents.adminStatus());
     if (req.method === 'GET' && req.url === '/current-jobs') return json(res,200,currentJobsStatus());
+    if (req.method === 'GET' && req.url === '/thinking-anomalies') return json(res,200,thinkingAnomalies.snapshot());
     if (req.method === 'GET' && req.url === '/workers') return json(res, 200, registry());
     if (req.method === 'POST' && req.url === '/direct-activity') {let body='';req.on('data',chunk=>{body+=chunk;if(Buffer.byteLength(body)>65536)req.destroy();});req.on('error',()=>{});req.on('end',()=>{try{const input=JSON.parse(body);return json(res,200,reportDirectActivity(input?.rows));}catch(e){return error(res,400,'invalid_direct_activity',e.message);}});return;}
     if(req.method==='GET'&&req.url==='/spark-services')return json(res,200,{schema:1,workers:Object.fromEntries(Object.entries(store.data.spark_services??{}).filter(([id])=>nodes.some(n=>n.id===id)).map(([id,row])=>[id,{inspection:row.inspection,recovery:true,media:Object.keys(row.media.engines)}]))});
@@ -2665,7 +2681,7 @@ export function createGateway(config,{visionTranscode,tunnelFactory=superviseTun
         server.close(done);
         server.closeIdleConnections?.();
       });
-      clearInterval(healthTimer); agent.destroy(); tlsAgent.destroy(); store.close();await dataset.close();await routingObservations.close();
+      clearInterval(healthTimer); agent.destroy(); tlsAgent.destroy(); thinkingAnomalies.flushSync(); store.close();await dataset.close();await routingObservations.close();
       nodes.forEach(n => { n.removed = true; n.stopTunnel?.(); });
     },
   };

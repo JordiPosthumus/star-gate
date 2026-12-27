@@ -76,8 +76,8 @@ decode speed and prefix reuse without breaking the contract:
   (30-minute TTL, zero text retained): a Level-1 conversation prefix (system
   plus first user turn) for keyless multi-turn clients, and a Level-2 harness
   prefix (substantial system prompt plus tool definitions, `≥ 256` chars) so
-  brand-new agent sessions sharing the same workspace start with turn-1 prefix
-  reuse while still spilling to a peer before crossing `recipe_soft_decode_slots`.
+  brand-new agent sessions sharing the same workspace break equal-load ties
+  toward a warm ring while always yielding to an idle or quieter peer.
 - `session_ttl_ms`: compacts untouched affinity entries older than the TTL
   (default 14 days) so durable state stays small and fast to commit.
 

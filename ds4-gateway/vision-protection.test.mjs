@@ -28,6 +28,8 @@ test('only the exact bounded DS4 JPEG validation rejection is rescue-eligible',(
   assert.equal(isRejectedJpeg(400,Buffer.from('not json')),false);
   assert.equal(visionRejectionKind(400,Buffer.from('{"error":{"message":"invalid JSON request","type":"invalid_request_error"}}')),'gif_candidate');
   assert.equal(visionRejectionKind(400,Buffer.from('{"message":"too many images; at most 16 are allowed","type":"invalid_request_error"}')),'image_limit');
+  assert.equal(visionRejectionKind(400,Buffer.from('{"message":"At most 67 image(s) may be provided in one prompt.","type":"BadRequestError","param":null,"code":400}')),'image_limit');
+  assert.equal(visionRejectionKind(400,Buffer.from('{"message":"Request decoded media exceeds VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES=715827880 (723706880 bytes).","type":"BadRequestError","param":null,"code":400}')),'media_decode_limit');
   assert.equal(visionRejectionKind(400,Buffer.from('{"error":{"message":"invalid JSON request","type":"other"}}')),null);
 });
 
@@ -91,6 +93,10 @@ test('image-limit recovery chooses no images and gives the agent a diagnostic tu
   const blocks=repaired.payload.messages.flatMap(message=>message.content),images=blocks.filter(block=>block.type==='image_url');
   assert.equal(images.length,0);assert.deepEqual(repaired.payload.messages.at(-1),{role:'user',content:[{type:'text',text:IMAGE_LIMIT_RECOVERY_NOTICE(18)}]});
   assert.equal(blocks.some(block=>block.text==='old context'),true);assert.equal(blocks.some(block=>block.text==='current task'),true);
+  const mediaBudgetPayload={stream:true,messages:[{role:'user',content:[image(0),image(1),{type:'text',text:'check screenshot'}]}]};
+  const mediaBudgetRepaired=recoverOpenAIImageLimit(structuredClone(mediaBudgetPayload),'/v1/chat/completions',0);
+  assert.equal(mediaBudgetRepaired.removed,2);assert.match(mediaBudgetRepaired.payload.messages.at(-1).content[0].text,/VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES/);
+  assert.throws(()=>recoverOpenAIImageLimit({messages:[{role:'user',content:[{type:'text',text:'no images'}]}]},'/v1/chat/completions',0),/image_limit_not_proven/);
   assert.throws(()=>recoverOpenAIImageLimit(structuredClone(payload),'/v1/responses'),/unsupported/);
 });
 

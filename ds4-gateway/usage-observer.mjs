@@ -14,9 +14,10 @@ export class UsageObserver {
   eventBoundary = true; closed = false; afterCR = false;
   singleChoiceFinish = false; reasonEofAmbiguous = false; reasonEventDataLines = 0;
 
-  constructor(route = '/v1/chat/completions', {loopObserver = null} = {}) {
+  constructor(route = '/v1/chat/completions', {loopObserver = null, thinkingObserver = null} = {}) {
     this.route = route;
     this.loopObserver = loopObserver;
+    this.thinkingObserver = thinkingObserver;
   }
 
   accept(chunk) {
@@ -81,9 +82,9 @@ export class UsageObserver {
         }
       };
       if (delta) {
-        // Loop detection reads reasoning text in flight and retains only line
-        // hashes; the text itself is never stored or reported.
-        if (this.loopObserver) this.observeReasoning(delta.reasoning_content ?? delta.reasoning ?? delta.reasoning_text);
+        // Loop & pathology observers read reasoning text in flight and retain
+        // only hashes/counters; the text itself is never stored or reported.
+        if (this.loopObserver || this.thinkingObserver) this.observeReasoning(delta.reasoning_content ?? delta.reasoning ?? delta.reasoning_text);
         const shape = outputShape(delta);
         this.outputPresent ||= shape.output_present;
         this.shapeComplete &&= shape.observation_complete;
@@ -95,7 +96,7 @@ export class UsageObserver {
         }
       } else if (parsed.type === 'content_block_delta') {
         const d = parsed.delta;
-        if (d?.type === 'thinking_delta') progress(d.thinking, 'thinking');
+        if (d?.type === 'thinking_delta') { progress(d.thinking, 'thinking'); if (this.thinkingObserver) this.observeReasoning(d.thinking); }
         else if (d?.type === 'text_delta') progress(d.text, 'answering');
         else if (d?.type === 'input_json_delta') progress(d.partial_json, 'tool_output');
       } else if (['response.output_text.delta', 'response.reasoning_summary_text.delta', 'response.reasoning_text.delta', 'response.function_call_arguments.delta'].includes(parsed.type)) {
@@ -156,8 +157,11 @@ export class UsageObserver {
     while ((index = this.loopTail.indexOf('\n')) !== -1) {
       const line = this.loopTail.slice(0, index);
       this.loopTail = this.loopTail.slice(index + 1);
-      this.loopObserver.acceptLine(line);
-      if (this.loopObserver.detected) return;
+      this.thinkingObserver?.acceptLine(line);
+      if (this.loopObserver) {
+        this.loopObserver.acceptLine(line);
+        if (this.loopObserver.detected) return;
+      }
     }
   }
 
@@ -167,6 +171,10 @@ export class UsageObserver {
       if (tail && !this.skipping) {
         if (this.pending.length + tail.length > 1048576) { this.pending = ''; this.skipping = true; this.limited = true; }
         else this.pending += tail;
+      }
+      if (this.loopTail && this.thinkingObserver) {
+        this.thinkingObserver.acceptLine(this.loopTail);
+        this.loopTail = '';
       }
     }
     if (this.failed) return 'engine_error';

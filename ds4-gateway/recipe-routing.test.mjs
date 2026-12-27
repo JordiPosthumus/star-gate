@@ -209,3 +209,72 @@ test('extractSystemToolsFingerprint matches distinct sessions sharing the same h
   // Short generic system prompt without substantial tools returns null.
   assert.equal(extractSystemToolsFingerprint({messages: [{role: 'system', content: 'You are helpful.'}, {role: 'user', content: 'Hi'}]}), null);
 });
+
+test('Level-2 system prefix affinity breaks equal-load ties only and never packs load=1->2 over an idle twin', () => {
+  // 1 vs 0: Level-2 system prefix MUST yield to idle ds41f-ring2 instead of packing ds41f-ring to load=2.
+  const r1Busy = makeNode('ds41f-ring', {active: 1, placementSeq: 1});
+  const r2Idle = makeNode('ds41f-ring2', {active: 0, placementSeq: 2});
+  const unpacked = chooseRecipePlacement([r1Busy, r2Idle], helpers({
+    softDecodeSlots: 2,
+    preferredNodeId: 'ds41f-ring',
+    prefixScope: 'system',
+  }));
+  assert.equal(unpacked.id, 'ds41f-ring2', 'Level-2 system prefix must never pack load=1->2 over an idle load=0 twin');
+
+  // 0 vs 0 tie: Level-2 system prefix breaks the idle tie toward the warm ring (even if placementSeq favors ring1).
+  const r1Idle = makeNode('ds41f-ring', {active: 0, placementSeq: 1});
+  const r2WarmIdle = makeNode('ds41f-ring2', {active: 0, placementSeq: 10});
+  const tieZero = chooseRecipePlacement([r1Idle, r2WarmIdle], helpers({
+    softDecodeSlots: 2,
+    preferredNodeId: 'ds41f-ring2',
+    prefixScope: 'system',
+  }));
+  assert.equal(tieZero.id, 'ds41f-ring2', 'Level-2 system prefix breaks 0-vs-0 ties toward warm harness ring');
+
+  // 1 vs 1 tie (no prefills): Level-2 system prefix breaks the 1-vs-1 tie inside Band 0.
+  const r1One = makeNode('ds41f-ring', {active: 1, placementSeq: 1});
+  const r2WarmOne = makeNode('ds41f-ring2', {active: 1, placementSeq: 10});
+  const tieOne = chooseRecipePlacement([r1One, r2WarmOne], helpers({
+    softDecodeSlots: 2,
+    preferredNodeId: 'ds41f-ring2',
+    prefixScope: 'system',
+  }));
+  assert.equal(tieOne.id, 'ds41f-ring2', 'Level-2 system prefix breaks 1-vs-1 ties inside Band 0');
+
+  // 2 vs 2 tie (at/above softDecodeSlots=2): yields to fair rotation / session count.
+  const r1Two = makeNode('ds41f-ring', {active: 2, placementSeq: 10});
+  const r2Two = makeNode('ds41f-ring2', {active: 2, placementSeq: 1});
+  const tieTwo = chooseRecipePlacement([r1Two, r2Two], helpers({
+    softDecodeSlots: 2,
+    preferredNodeId: 'ds41f-ring',
+    prefixScope: 'system',
+  }));
+  assert.equal(tieTwo.id, 'ds41f-ring2', 'above softDecodeSlots, fair rotation wins over system prefix');
+});
+
+test('asymmetric TP4 primary + TP3 overflow prefers TP4 up to its wider soft zone before spilling to TP3', () => {
+  const softMap = {'ds41f-ring2': 4, 'ds41f-ring': 2};
+  const primary = ['ds41f-ring2'];
+
+  // Both idle (0 active): TP4 Ring 2 wins even if placementSeq is higher on Ring 2!
+  const r1Idle = makeNode('ds41f-ring', {active: 0, capacity: 8, placementSeq: 0});
+  const r2Idle = makeNode('ds41f-ring2', {active: 0, capacity: 16, placementSeq: 10});
+  assert.equal(
+    chooseRecipePlacement([r1Idle, r2Idle], helpers({softDecodeSlots: softMap, primaryNodeIds: primary})).id,
+    'ds41f-ring2',
+  );
+
+  // TP4 Ring 2 at 3 active (still < 4 Band 0, 0 prefills) still beats idle TP3 Ring 1, keeping Ring 1 free for Media Mode!
+  const r2Three = makeNode('ds41f-ring2', {active: 3, capacity: 16, placementSeq: 10, prefills: 0});
+  assert.equal(
+    chooseRecipePlacement([r1Idle, r2Three], helpers({softDecodeSlots: softMap, primaryNodeIds: primary})).id,
+    'ds41f-ring2',
+  );
+
+  // Once TP4 Ring 2 reaches 4 active (Band 1), traffic spills cleanly onto TP3 Ring 1 (Band 0)!
+  const r2Four = makeNode('ds41f-ring2', {active: 4, capacity: 16, placementSeq: 0});
+  assert.equal(
+    chooseRecipePlacement([r1Idle, r2Four], helpers({softDecodeSlots: softMap, primaryNodeIds: primary})).id,
+    'ds41f-ring',
+  );
+});

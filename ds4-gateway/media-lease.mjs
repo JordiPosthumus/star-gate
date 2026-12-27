@@ -40,8 +40,25 @@ export function clampIdleTimeoutMs(minutes) {
 }
 
 // Last-recipe guard: never take a ring into Media Mode unless at least one
-// other healthy, un-drained worker remains serving LLM traffic.
-export function canEnterMediaMode(statusSnapshot, targetWorkerId) {
+// other healthy, un-drained worker remains serving LLM traffic — EXCEPT when
+// `dedicatedMedia` is true (a dedicated media host), where no LLM
+// ring is ever drained.
+export function canEnterMediaMode(statusSnapshot, targetWorkerId, {dedicatedMedia = false} = {}) {
+  if (dedicatedMedia) {
+    const workers = Array.isArray(statusSnapshot?.gateway?.workers) ? statusSnapshot.gateway.workers : [];
+    const healthyPeers = workers.filter(w =>
+      w?.is_healthy === true &&
+      w?.drained !== true &&
+      !w?.quarantine
+    );
+    return {
+      ok: true,
+      reason: null,
+      dedicated: true,
+      peers: healthyPeers.length ? healthyPeers.map(w => w.id) : ['dedicated-media-host'],
+      target: {id: targetWorkerId, load: 0, queued: 0, drained: false, dedicated: true},
+    };
+  }
   const workers = statusSnapshot?.gateway?.workers;
   if (!Array.isArray(workers) || !workers.length) {
     return {ok: false, reason: 'Gateway worker status is unavailable; refusing to switch ring.'};
@@ -62,13 +79,17 @@ export function canEnterMediaMode(statusSnapshot, targetWorkerId) {
   return {
     ok: true,
     reason: null,
+    dedicated: false,
     peers: healthyPeers.map(w => w.id),
-    target: {id: target.id, load: Number(target.load) || 0, queued: Number(target.queued) || 0, drained: target.drained === true},
+    target: {id: target.id, load: Number(target.load) || 0, queued: Number(target.queued) || 0, drained: target.drained === true, dedicated: false},
   };
 }
 
 // Measure current LLM queue pressure on all non-target rings.
-export function peerLlmQueueDepth(statusSnapshot, targetWorkerId) {
+// Returns 0 when `dedicatedMedia` is true so LLM queue spikes never preempt
+// a dedicated media host.
+export function peerLlmQueueDepth(statusSnapshot, targetWorkerId, {dedicatedMedia = false} = {}) {
+  if (dedicatedMedia) return 0;
   const workers = statusSnapshot?.gateway?.workers;
   if (!Array.isArray(workers)) return 0;
   let queued = 0;

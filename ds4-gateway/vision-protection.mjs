@@ -15,7 +15,9 @@ export const JPEG_GUIDANCE='DSG: DS4 could not use this JPEG file. Please resend
 export const GIF_GUIDANCE='DSG: GIF files are not supported by this gateway. Please send selected frames from the GIF as PNGs. Nothing was generated from the GIF, and your session remains active. (This is a message from the DSG gateway.)';
 export const IMAGE_LIMIT_GUIDANCE="DSG: This request contains more than DS4's limit of 16 images across the submitted conversation, INCLUDING older turns. One contact-sheet PNG counts as ONE image regardless of tiles. Reading one new image does not remove the old ones. Use your harness's visual-context selection if available, or compact the submitted visual history, then resend the relevant images and continue the original task. No visual assessment was performed by this guidance response; this is a request-repair instruction, not a final answer to the task. (This is a message from the DSG gateway.)";
 export const GIF_RECOVERY_NOTICE=count=>`DSG compatibility recovery for the agent: DS4 rejected this turn because it contained ${count} GIF file${count===1?'':'s'}, which DS4 does not support. ${count===1?'That GIF was':'Those GIFs were'} withheld from this recovery call only and ${count===1?'remains':'remain'} in the client session. Decide and take the next valid action now: use available tools to extract selected frames from the GIF as PNGs, continue without the GIF if it is irrelevant, or ask the user for suitable frames. Do not claim to have inspected withheld GIF content.`;
-export const IMAGE_LIMIT_RECOVERY_NOTICE=(count,maxImages=16)=>`DSG compatibility recovery for the agent: DS4 rejected this turn because the submitted conversation contained ${count} images; DS4 accepts at most ${maxImages} across the FULL submitted conversation, including older turns. One contact-sheet PNG counts as ONE image regardless of tiles. All visual blocks were withheld from this recovery call only and remain in the client session; this is not permanent visual blindness and no files were deleted. Decide and take the next valid action now: use your harness's visual-context selection if available, or compact the submitted visual history, then resend the relevant screenshots/PNG frames and continue the original task. Reading fewer NEW images alone does not fix old images still being resent. Do not claim to have inspected withheld visual content. Do not substitute a limitations report for the requested visual QA; ask the user only when the necessary choice or input is genuinely unavailable. This is a gateway request-repair instruction, not the task's answer.`;
+export const IMAGE_LIMIT_RECOVERY_NOTICE=(count,maxImages=16)=>maxImages===0
+  ?`DSG compatibility recovery for the agent: DS4 rejected this turn because the submitted conversation (${count} image${count===1?'':'s'} across all turns, including older turns) exceeded the server's per-request decoded media byte budget (VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES). All visual blocks were withheld from this recovery call only and remain in the client session; this is not permanent visual blindness and no files were deleted. Decide and take the next valid action now: use your harness's visual-context selection if available, compact the submitted visual history, or downscale oversized screenshots before resending the relevant frames and continuing the original task. Reading fewer NEW images alone does not fix old images still being resent. Do not claim to have inspected withheld visual content. Do not substitute a limitations report for the requested visual QA; ask the user only when the necessary choice or input is genuinely unavailable. This is a gateway request-repair instruction, not the task's answer.`
+  :`DSG compatibility recovery for the agent: DS4 rejected this turn because the submitted conversation contained ${count} images; DS4 accepts at most ${maxImages} across the FULL submitted conversation, including older turns. One contact-sheet PNG counts as ONE image regardless of tiles. All visual blocks were withheld from this recovery call only and remain in the client session; this is not permanent visual blindness and no files were deleted. Decide and take the next valid action now: use your harness's visual-context selection if available, or compact the submitted visual history, then resend the relevant screenshots/PNG frames and continue the original task. Reading fewer NEW images alone does not fix old images still being resent. Do not claim to have inspected withheld visual content. Do not substitute a limitations report for the requested visual QA; ask the user only when the necessary choice or input is genuinely unavailable. This is a gateway request-repair instruction, not the task's answer.`;
 
 function boundedInteger(value,fallback,min,max,name){
   const n=value??fallback;
@@ -95,7 +97,7 @@ function recoveryPlaceholder(){return {type:'text',text:'[Visual content withhel
 function appendRecoveryMessage(payload,text){payload.messages.push({role:'user',content:[{type:'text',text}]});}
 
 export function recoverOpenAIImageLimit(payload,route,maxImages=16){
-  if(route!=='/v1/chat/completions'||!Number.isSafeInteger(maxImages)||maxImages<1)throw new Error('image_limit_repair_unsupported');
+  if(route!=='/v1/chat/completions'||!Number.isSafeInteger(maxImages)||maxImages<0)throw new Error('image_limit_repair_unsupported');
   const messages=Array.isArray(payload?.messages)?payload.messages:null;
   if(!messages)throw new Error('request_json_invalid');
   const total=typedImageCount(payload,route);
@@ -160,6 +162,10 @@ export function visionRejectionKind(status,body){
   try{
     const parsed=JSON.parse(body.toString('utf8')),error=parsed?.error??parsed,message=error?.message,type=error?.type;
     if(message==='too many images; at most 16 are allowed'&&type==='invalid_request_error')return 'image_limit';
+    if((type==='BadRequestError'||type==='invalid_request_error')&&typeof message==='string'){
+      if(/^At most \d+ image\(s\) may be provided in one (?:prompt|request)\.?$/i.test(message))return 'image_limit';
+      if(/^Request decoded media exceeds VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES=\d+\s*\(\d+ bytes\)\.?$/.test(message))return 'media_decode_limit';
+    }
     if(message==='invalid or unsupported JPEG image')return 'jpeg';
     // DS4 currently reports a typed GIF image_url as a generic JSON error even
     // though the surrounding OpenAI request is valid. This classification is
@@ -213,12 +219,12 @@ export class VisionProtection{
     const images=typedImageCount(payload,route);if(images<=16)throw new Error('image_limit_not_proven');
     return {images,stream:payload.stream===true};
   }
-  recoverImageLimit(body,route){
+  recoverImageLimit(body,route,maxImages=16){
     if(!this.enabled)throw new Error('protection_disabled');
     if(!Buffer.isBuffer(body)||body.length===0||body.length>this.maxRequest)throw new Error('request_capture_unavailable');
     let payload;try{payload=JSON.parse(body.toString('utf8'));}catch{throw new Error('request_json_invalid');}
     if(!payload||typeof payload!=='object'||Array.isArray(payload))throw new Error('request_json_invalid');
-    const repaired=recoverOpenAIImageLimit(payload,route,16);
+    const repaired=recoverOpenAIImageLimit(payload,route,maxImages);
     const normalized=Buffer.from(JSON.stringify(repaired.payload));
     if(normalized.length>this.maxNormalized)throw new Error('normalized_request_too_large');
     return {...repaired,body:normalized};

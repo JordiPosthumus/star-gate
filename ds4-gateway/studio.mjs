@@ -39,10 +39,15 @@ const exec = promisify(execFile);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.STUDIO_PORT ?? 30020);
 const DASHBOARD_URL = process.env.DSG_DASHBOARD_URL ?? 'http://127.0.0.1:30010';
-const WORKER = process.env.DSG_WORKER ?? 'ds41f-ring2';
-const SPARK = process.env.SPARK_HOST ?? 'Spark';
+const WORKER = process.env.DSG_WORKER ?? 'ds41f-ring';
+const SPARK = process.env.SPARK_HOST ?? 'media-host-1';
+const H3_HOSTS = (process.env.SPARK_H3_HOSTS ?? `${SPARK},media-host-2`).split(',').map(s => s.trim()).filter(Boolean);
+const MUSIC_HOST = process.env.SPARK_MUSIC_HOST ?? 'music-host';
 const H3_PORT = Number(process.env.H3_PORT ?? 8188);
-const SESSION_SCRIPT = process.env.DSG_MEDIA_SESSION_SCRIPT ?? path.join(ROOT, 'plans', 'ring-media-session.sh');
+const ACE_PORT = Number(process.env.ACE_PORT ?? 8002);
+const DEDICATED_MEDIA = ['1', 'true', 'yes'].includes(String(process.env.DSG_DEDICATED_MEDIA ?? '').toLowerCase());
+const STANDBY_TARGET_LABEL = DEDICATED_MEDIA ? 'standby media service' : 'spark-ds41f';
+const SESSION_SCRIPT = process.env.DSG_MEDIA_SESSION_SCRIPT ?? path.join(ROOT, 'plans', DEDICATED_MEDIA ? 'dedicated-media-session.sh' : 'ring-media-session.sh');
 const RUNTIME_DIR = path.join(ROOT, 'runtime');
 const STATE = path.join(RUNTIME_DIR, 'studio-jobs.json');
 const OUT = path.join(RUNTIME_DIR, 'studio-clips');
@@ -104,6 +109,36 @@ POST /generate body:
   "idle_timeout_min": 20           // lease idle timeout in minutes
 }
 
+## 3b. Generate Music (Classic ACE-Step 1.5 XL SFT + 5Hz-lm-4B — runs in parallel with Video!)
+GET    /music/health               Check ACE-Step 1.5 XL SFT readiness & queue stats on configured music host
+POST   /music/generate             Start a song or multi-seed batch (202); auto-acquires media ring lease & keeps warm!
+POST   /ace-step/release_task      Direct native ACE-Step 1.5 REST submit passthrough to music host (:8002)
+POST   /ace-step/query_result      Direct native ACE-Step 1.5 REST status passthrough to music host (:8002)
+GET    /ace-step/audio?path=...    Direct native ACE-Step 1.5 audio download passthrough from music host (:8002)
+
+POST /music/generate body (ACE-Step 1.5 XL-SFT locked recipe friendly):
+{
+  "caption": "88 BPM C minor pizzicato strings and upright bass comedic gangster fable...",
+  "lyrics": "[Verse 1]\n...",
+  "bpm": 88,                       // explicit locked BPM (recommended!)
+  "keyscale": "C minor",           // explicit locked key/scale
+  "timesignature": "4",            // explicit time signature ("4", "3", etc.)
+  "duration": 186,                 // target duration in seconds (10..360)
+  "seed": 42,                      // integer seed (or pass "seeds": [101, 202] / "batch_size": 2)
+  "steps": 80,                     // default 80 (XL-SFT quality standard)
+  "cfg": 3.0,                      // guidance_scale (default 3.0)
+  "shift": 1.0,                    // timestep shift (default 1.0)
+  "infer_method": "ode",           // ode | sde
+  "thinking": false,               // default false (locked recipe; set true only if 4B CoT desired)
+  "use_cot_caption": false,        // default false (preserves exact caption)
+  "vocal_language": "en",
+  "instrumental": false,
+  "audio_format": "flac",          // flac | wav | mp3
+  "owner": "acefarm",
+  "keep_warm": true,
+  "idle_timeout_min": 20
+}
+
 ## 4. Assemble Multi-Shot Movie
 POST   /stitch                     Concatenate shots with BT.709 color & -14 LUFS loudnorm
 {
@@ -121,6 +156,7 @@ fs.mkdirSync(ASSETS_DIR, {recursive: true});
 
 const jobs = loadJobs();
 let activeJob = null;
+let activeMusicJob = null;
 let lease = null; // null = ring is in LLM mode; object = entering | media | reclaiming
 let transitionPromise = null;
 let detail = '';
@@ -184,14 +220,23 @@ function syncLeaseMarker() {
 function sessionSnapshot(now = Date.now(), peerQueued = 0) {
   const mode = lease?.state ?? 'llm';
   const evalResult = lease?.state === 'media'
-    ? evaluateReclaim(lease, {now, mediaBusy: Boolean(activeJob), peerQueued})
+    ? evaluateReclaim(lease, {now, mediaBusy: Boolean(activeJob || activeMusicJob), peerQueued})
     : {reclaim: false, reason: null, idle_remaining_ms: null, max_remaining_ms: null, pressure_remaining_ms: null};
   return {
     ring_id: WORKER,
+    dedicated: DEDICATED_MEDIA,
+    standby_service: STANDBY_TARGET_LABEL,
     mode,
     warm: mode === 'media',
-    busy: Boolean(activeJob) || mode === 'entering' || mode === 'reclaiming',
-    active_job_id: activeJob?.id ?? null,
+    busy: Boolean(activeJob || activeMusicJob) || mode === 'entering' || mode === 'reclaiming',
+    video_busy: Boolean(activeJob),
+    music_busy: Boolean(activeMusicJob),
+    active_job_id: activeJob?.id ?? activeMusicJob?.id ?? null,
+    active_music_job_id: activeMusicJob?.id ?? null,
+    rack: [
+      ...H3_HOSTS.map((h, i) => ({slot: i + 1, host: h, engine: 'h3', port: H3_PORT, kind: 'video'})),
+      {slot: H3_HOSTS.length + 1, host: MUSIC_HOST, engine: 'ace-step-v15-xl-sft', port: ACE_PORT, kind: 'music'},
+    ],
     detail,
     lease: lease ? {
       owner: lease.owner,
@@ -244,15 +289,17 @@ function acquireSession({owner = 'studio', reason = 'media session', idleTimeout
 
   transitionPromise = (async () => {
     try {
-      log(`checking peer ring health before leasing ${WORKER}`);
+      log(DEDICATED_MEDIA ? `preparing dedicated media host ${WORKER} (${SPARK})` : `checking peer ring health before leasing ${WORKER}`);
       const status = await fetchGatewayStatus();
-      const guard = canEnterMediaMode(status, WORKER);
+      const guard = canEnterMediaMode(status, WORKER, {dedicatedMedia: DEDICATED_MEDIA});
       if (!guard.ok) throw new Error(guard.reason);
 
-      log(`draining ${WORKER} and switching to Media Mode (peer LLM: ${guard.peers.join(', ')})`);
+      log(DEDICATED_MEDIA
+        ? `switching dedicated ${WORKER} (${SPARK}) from ${STANDBY_TARGET_LABEL} to H3 Video Mode`
+        : `draining ${WORKER} and switching to Media Mode (peer LLM: ${guard.peers.join(', ')})`);
       await exec(SESSION_SCRIPT, ['start'], {
         timeout: 15 * 60 * 1000,
-        env: {...process.env, DSG_WORKER: WORKER, SPARK_HOST: SPARK, H3_PORT: String(H3_PORT), DSG_LEASE_MARKER: LEASE_FILE},
+        env: {...process.env, DSG_WORKER: WORKER, SPARK_HOST: SPARK, H3_PORT: String(H3_PORT), DSG_LEASE_MARKER: LEASE_FILE, DSG_DEDICATED_MEDIA: DEDICATED_MEDIA ? '1' : '0'},
       });
       nextLease.state = 'media';
       nextLease.ready_at = Date.now();
@@ -287,7 +334,7 @@ function releaseSession({reason = 'manual_release', force = false} = {}) {
   if (lease.state === 'reclaiming' && transitionPromise) {
     return {alreadyLlm: false, promise: transitionPromise};
   }
-  if (activeJob && !force) {
+  if ((activeJob || activeMusicJob) && !force) {
     throw Object.assign(new Error('A media job is currently running; wait for it to finish or pass force: true.'), {status: 409});
   }
   if (lease.state === 'entering' && !force) {
@@ -300,10 +347,10 @@ function releaseSession({reason = 'manual_release', force = false} = {}) {
 
   transitionPromise = (async () => {
     try {
-      log(`reclaiming ${WORKER} back to spark-ds41f (${reason})`);
+      log(`reclaiming ${WORKER} back to ${STANDBY_TARGET_LABEL} (${reason})`);
       await exec(SESSION_SCRIPT, ['stop'], {
         timeout: 20 * 60 * 1000,
-        env: {...process.env, DSG_WORKER: WORKER, SPARK_HOST: SPARK, H3_PORT: String(H3_PORT), DSG_LEASE_MARKER: LEASE_FILE},
+        env: {...process.env, DSG_WORKER: WORKER, SPARK_HOST: SPARK, H3_PORT: String(H3_PORT), DSG_LEASE_MARKER: LEASE_FILE, DSG_DEDICATED_MEDIA: DEDICATED_MEDIA ? '1' : '0'},
       });
       lastReclaim = {
         at: new Date().toISOString(),
@@ -314,8 +361,8 @@ function releaseSession({reason = 'manual_release', force = false} = {}) {
       };
       lease = null;
       syncLeaseMarker();
-      log(`${WORKER} restored and readmitted to LLM pool (${reason})`);
-      notifyMac(`${WORKER} reclaimed back to spark-ds41f (${reason})`);
+      log(DEDICATED_MEDIA ? `${WORKER} returned to ${STANDBY_TARGET_LABEL} (${reason})` : `${WORKER} restored and readmitted to LLM pool (${reason})`);
+      notifyMac(`${WORKER} reclaimed back to ${STANDBY_TARGET_LABEL} (${reason})`);
       return {restored: true, reason};
     } catch (error) {
       lastReclaim = {
@@ -346,13 +393,13 @@ setInterval(async () => {
   if (!lease || lease.state !== 'media' || transitionPromise) return;
   const now = Date.now();
   const status = await fetchGatewayStatus();
-  const peerQueued = peerLlmQueueDepth(status, WORKER);
+  const peerQueued = peerLlmQueueDepth(status, WORKER, {dedicatedMedia: DEDICATED_MEDIA});
   if (peerQueued > 0) {
     if (!Number.isFinite(lease.peer_queued_since)) lease.peer_queued_since = now;
   } else {
     lease.peer_queued_since = null;
   }
-  const decision = evaluateReclaim(lease, {now, mediaBusy: Boolean(activeJob), peerQueued});
+  const decision = evaluateReclaim(lease, {now, mediaBusy: Boolean(activeJob || activeMusicJob), peerQueued});
   if (decision.reclaim) {
     log(`auto-reclaiming ${WORKER}: ${decision.reason}`);
     try {
@@ -698,6 +745,178 @@ async function runGenerationJob(job) {
   }
 }
 
+
+const sshHost = async (host, command, timeout = 120000) =>
+  (await exec('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', host, command], {timeout, maxBuffer: 16 * 1024 * 1024})).stdout;
+
+async function isAceReady() {
+  try {
+    const out = await sshHost(MUSIC_HOST, `curl -fsS --max-time 4 http://127.0.0.1:${ACE_PORT}/health`, 12000);
+    const parsed = JSON.parse(out);
+    return parsed?.data?.status === 'ok' && parsed?.data?.models_initialized === true;
+  } catch {
+    return false;
+  }
+}
+
+async function aceRequestJson(route, payload = undefined, timeoutMs = 45000) {
+  if (payload === undefined) {
+    const out = await sshHost(MUSIC_HOST, `curl -fsS --max-time 15 "http://127.0.0.1:${ACE_PORT}${route}"`, timeoutMs);
+    return JSON.parse(out);
+  }
+  const raw = await new Promise((resolve, reject) => {
+    const child = spawn('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', MUSIC_HOST, `curl -sS --max-time 60 -X POST -H "content-type: application/json" -d @- "http://127.0.0.1:${ACE_PORT}${route}"`]);
+    let out = '', err = '';
+    child.stdout.on('data', chunk => { out += chunk; });
+    child.stderr.on('data', chunk => { err += chunk; });
+    child.on('error', reject);
+    child.on('close', code => code === 0 ? resolve(out) : reject(new Error(err || `ssh exited ${code}`)));
+    child.stdin.end(JSON.stringify(payload));
+  });
+  return JSON.parse(raw);
+}
+
+async function downloadAceAudio(remoteFileField, destination) {
+  let queryPath = `/v1/audio?${new URLSearchParams({path: remoteFileField}).toString()}`;
+  if (typeof remoteFileField === 'string' && remoteFileField.startsWith('/v1/audio?')) {
+    queryPath = remoteFileField;
+  }
+  const remoteCmd = `curl -fsS --max-time 180 "http://127.0.0.1:${ACE_PORT}${queryPath}"`;
+  const {stdout} = await exec('ssh', ['-o', 'BatchMode=yes', MUSIC_HOST, remoteCmd], {timeout: 210000, maxBuffer: 192 * 1024 * 1024, encoding: 'buffer'});
+  if (!stdout.length) throw new Error(`Empty audio download from ACE-Step for ${remoteFileField}`);
+  fs.writeFileSync(destination, stdout);
+  return stdout.length;
+}
+
+async function runMusicGenerationJob(job) {
+  const startedAt = Date.now();
+  try {
+    if (!lease || lease.state !== 'media') {
+      job.state = 'switching';
+      saveJobs();
+      const {promise} = acquireSession({
+        owner: job.owner || 'acefarm',
+        reason: 'music generate (ace-step-v15-xl-sft)',
+        idleTimeoutMin: job.idle_timeout_min,
+      });
+      await promise;
+    } else {
+      lease.last_activity_at = Date.now();
+      syncLeaseMarker();
+    }
+
+    job.state = 'generating';
+    log(`submitting ACE-Step 1.5 XL SFT on ${MUSIC_HOST} (${job.duration}s · ${job.steps} steps · cfg ${job.cfg})`);
+    saveJobs();
+
+    const acePayload = {
+      task_type: 'text2music',
+      prompt: job.caption,
+      lyrics: job.lyrics,
+      audio_duration: job.duration,
+      inference_steps: job.steps,
+      guidance_scale: job.cfg,
+      shift: job.shift,
+      infer_method: job.infer_method,
+      thinking: job.thinking,
+      use_cot_caption: job.use_cot_caption,
+      use_cot_language: false,
+      use_cot_metas: job.thinking,
+      vocal_language: job.vocal_language,
+      instrumental: job.instrumental,
+      audio_format: job.audio_format,
+      batch_size: job.batch_size,
+      use_random_seed: job.seed === null && (!Array.isArray(job.seeds) || !job.seeds.length),
+    };
+    if (Array.isArray(job.seeds) && job.seeds.length) {
+      acePayload.seed = job.seeds.join(',');
+      acePayload.batch_size = job.seeds.length;
+    } else if (job.seed !== null) {
+      acePayload.seed = job.seed;
+    }
+    if (job.bpm !== null) acePayload.bpm = job.bpm;
+    if (job.keyscale) acePayload.key_scale = job.keyscale;
+    if (job.timesignature) acePayload.time_signature = String(job.timesignature);
+
+    const submitResp = await aceRequestJson('/release_task', acePayload);
+    const taskId = submitResp?.data?.task_id;
+    if (!taskId) {
+      throw new Error(`ACE-Step rejected submission: ${JSON.stringify(submitResp).slice(0, 300)}`);
+    }
+    job.native_task_id = taskId;
+    saveJobs();
+
+    const deadline = Date.now() + 45 * 60 * 1000;
+    let finalItems = null;
+    while (Date.now() < deadline) {
+      await sleep(3000);
+      if (lease) lease.last_activity_at = Date.now();
+      const qResp = await aceRequestJson('/query_result', {task_id_list: [taskId]});
+      const row = Array.isArray(qResp?.data) ? qResp.data.find(r => r.task_id === taskId) : null;
+      if (!row || row.status === 0) continue;
+      let parsedRes = row.result;
+      if (typeof parsedRes === 'string') {
+        try { parsedRes = JSON.parse(parsedRes); } catch {}
+      }
+      if (row.status === 2 && Array.isArray(parsedRes) && parsedRes.some(it => it?.status === 0)) {
+        continue;
+      }
+      if (row.status !== 1) {
+        throw new Error(`ACE-Step generation failed (status=${row.status}): ${JSON.stringify(parsedRes).slice(0, 320)}`);
+      }
+      finalItems = Array.isArray(parsedRes) ? parsedRes : [];
+      break;
+    }
+    if (!finalItems) throw new Error('ACE-Step generation timed out after 45 minutes');
+
+    job.state = 'saving';
+    saveJobs();
+    let idx = 0;
+    for (const item of finalItems) {
+      if (typeof item?.file !== 'string' || !item.file) continue;
+      idx += 1;
+      const ext = path.extname(item.file.split('?')[0]) || `.${job.audio_format}`;
+      const seedTag = Array.isArray(job.seeds) && job.seeds[idx - 1] !== undefined
+        ? `seed${job.seeds[idx - 1]}`
+        : (job.seed !== null ? `seed${job.seed}` : `take${idx}`);
+      const localName = `${job.id.slice(0, 8)}-${seedTag}${ext}`;
+      const destination = path.join(OUT, localName);
+      const bytes = await downloadAceAudio(item.file, destination);
+      const probed = await probeMedia(destination);
+      job.files.push({
+        name: localName,
+        url: `/api/studio/clips/${encodeURIComponent(localName)}`,
+        path: destination,
+        bytes,
+        duration_s: probed?.duration_s ?? null,
+        seed: item?.seed_value ?? (Array.isArray(job.seeds) ? job.seeds[idx - 1] : job.seed),
+      });
+    }
+    if (!job.files.length) throw new Error('ACE-Step completed without returning downloadable audio files');
+    job.duration_s = job.files[0].duration_s ?? job.duration;
+    job.render_s = Math.round((Date.now() - startedAt) / 1000);
+    job.state = 'done';
+    job.finished_at = new Date().toISOString();
+    if (lease) {
+      lease.jobs_completed += 1;
+      lease.last_activity_at = Date.now();
+      syncLeaseMarker();
+    }
+    log(`music ready (${job.files.length} file(s) in ${job.render_s}s on ${MUSIC_HOST})`);
+  } catch (error) {
+    job.error = error.message;
+    job.state = 'failed';
+    job.finished_at = new Date().toISOString();
+    log(`music job failed: ${error.message}`);
+  } finally {
+    activeMusicJob = null;
+    saveJobs();
+    if (job.keep_warm === false && !activeJob && lease?.state === 'media') {
+      releaseSession({reason: 'single_music_job_complete'}).promise.catch(() => {});
+    }
+  }
+}
+
 const json = (res, code, value) => {
   const body = JSON.stringify(value);
   res.writeHead(code, {'content-type': 'application/json', 'cache-control': 'no-store'});
@@ -727,6 +946,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url === '/api/config') {
       return json(res, 200, {
         ring_id: WORKER,
+        dedicated: DEDICATED_MEDIA,
+        standby_service: STANDBY_TARGET_LABEL,
         presets: PRESETS,
         default_preset: 'draft',
         encoder: ENCODER,
@@ -736,11 +957,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url === '/api/session') {
       const status = await fetchGatewayStatus();
-      const peerQueued = peerLlmQueueDepth(status, WORKER);
+      const peerQueued = peerLlmQueueDepth(status, WORKER, {dedicatedMedia: DEDICATED_MEDIA});
       return json(res, 200, {
         ...sessionSnapshot(Date.now(), peerQueued),
         peer_llm_queued: peerQueued,
-        can_enter: lease ? {ok: true} : canEnterMediaMode(status, WORKER),
+        can_enter: lease ? {ok: true, dedicated: DEDICATED_MEDIA} : canEnterMediaMode(status, WORKER, {dedicatedMedia: DEDICATED_MEDIA}),
       });
     }
     if (req.method === 'POST' && url === '/api/session/acquire') {
@@ -748,7 +969,7 @@ const server = http.createServer(async (req, res) => {
       const input = raw.length ? JSON.parse(raw.toString('utf8')) : {};
       if (!lease) {
         const status = await fetchGatewayStatus();
-        const guard = canEnterMediaMode(status, WORKER);
+        const guard = canEnterMediaMode(status, WORKER, {dedicatedMedia: DEDICATED_MEDIA});
         if (!guard.ok) return json(res, 409, {error: guard.reason});
       }
       const {alreadyReady, promise} = acquireSession({
@@ -899,7 +1120,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (!lease) {
         const status = await fetchGatewayStatus();
-        const guard = canEnterMediaMode(status, WORKER);
+        const guard = canEnterMediaMode(status, WORKER, {dedicatedMedia: DEDICATED_MEDIA});
         if (!guard.ok) return json(res, 409, {error: guard.reason});
       }
       const job = {
@@ -931,6 +1152,104 @@ const server = http.createServer(async (req, res) => {
       void runGenerationJob(job);
       return json(res, 202, job);
     }
+    if (req.method === 'GET' && url === '/api/music/health') {
+      const ready = lease?.state === 'media' ? await isAceReady() : false;
+      let stats = null;
+      if (ready) {
+        try { stats = (await aceRequestJson('/v1/stats'))?.data ?? null; } catch {}
+      }
+      return json(res, 200, {
+        ring_id: WORKER,
+        music_host: MUSIC_HOST,
+        port: ACE_PORT,
+        engine: 'acestep-v15-xl-sft',
+        lm_model: 'acestep-5Hz-lm-4B',
+        mode: lease?.state ?? 'llm',
+        ready,
+        music_busy: Boolean(activeMusicJob),
+        stats,
+      });
+    }
+    if (req.method === 'POST' && url === '/api/music/generate') {
+      if (activeMusicJob) return json(res, 409, {error: `Music job ${activeMusicJob.id} is already running on ${MUSIC_HOST}`});
+      if (lease?.state === 'reclaiming') return json(res, 409, {error: 'Ring is currently returning to LLM mode'});
+      const input = JSON.parse((await readBody(req, 65536)).toString('utf8'));
+      const caption = String(input.caption ?? input.prompt ?? '').trim();
+      if (!caption || caption.length > 2000) return json(res, 400, {error: 'Provide caption (or prompt) of 1–2000 characters'});
+      const lyrics = typeof input.lyrics === 'string' ? input.lyrics : '';
+      if (!lease) {
+        const status = await fetchGatewayStatus();
+        const guard = canEnterMediaMode(status, WORKER, {dedicatedMedia: DEDICATED_MEDIA});
+        if (!guard.ok) return json(res, 409, {error: guard.reason});
+      }
+      const seeds = Array.isArray(input.seeds)
+        ? input.seeds.map(Number).filter(n => Number.isSafeInteger(n) && n >= 0).slice(0, 8)
+        : null;
+      const job = {
+        id: randomUUID(),
+        kind: 'music',
+        engine: 'acestep-v15-xl-sft',
+        caption,
+        prompt: caption,
+        lyrics,
+        bpm: Number.isFinite(Number(input.bpm)) && Number(input.bpm) > 0 ? Math.round(Number(input.bpm)) : null,
+        keyscale: typeof (input.keyscale ?? input.key_scale ?? input.key) === 'string' ? String(input.keyscale ?? input.key_scale ?? input.key).trim().slice(0, 32) : null,
+        timesignature: input.timesignature ?? input.time_signature ?? null,
+        duration: Math.min(360, Math.max(10, Number(input.duration ?? input.audio_duration) || 180)),
+        steps: Number.isSafeInteger(input.steps ?? input.inference_steps) ? Math.min(150, Math.max(8, Number(input.steps ?? input.inference_steps))) : 80,
+        cfg: Number.isFinite(Number(input.cfg ?? input.guidance_scale)) ? Number(input.cfg ?? input.guidance_scale) : 3.0,
+        shift: Number.isFinite(Number(input.shift)) ? Number(input.shift) : 1.0,
+        infer_method: input.infer_method === 'sde' ? 'sde' : 'ode',
+        thinking: input.thinking === true,
+        use_cot_caption: input.use_cot_caption === true,
+        vocal_language: typeof input.vocal_language === 'string' ? input.vocal_language.slice(0, 12) : 'en',
+        instrumental: input.instrumental === true,
+        audio_format: ['flac', 'wav', 'mp3'].includes(input.audio_format) ? input.audio_format : 'flac',
+        seed: Number.isSafeInteger(input.seed) && input.seed >= 0 ? input.seed : null,
+        seeds,
+        batch_size: seeds?.length ? seeds.length : Math.min(8, Math.max(1, Number(input.batch_size) || 1)),
+        owner: typeof input.owner === 'string' && input.owner.trim() ? input.owner.trim().slice(0, 64) : (lease?.owner ?? 'acefarm'),
+        keep_warm: input.keep_warm !== false,
+        idle_timeout_min: input.idle_timeout_min,
+        state: lease?.state === 'media' ? 'generating' : 'switching',
+        files: [],
+        created_at: new Date().toISOString(),
+      };
+      jobs.unshift(job);
+      activeMusicJob = job;
+      saveJobs();
+      void runMusicGenerationJob(job);
+      return json(res, 202, job);
+    }
+    if (req.method === 'POST' && (url === '/api/ace-step/release_task' || url === '/api/ace-step/query_result')) {
+      const payload = JSON.parse((await readBody(req, 128 * 1024)).toString('utf8'));
+      if (!lease || lease.state !== 'media') {
+        if (url === '/api/ace-step/query_result') return json(res, 409, {error: 'Ring 1 is not currently in Media Mode; acquire lease first via POST /api/studio/session/acquire'});
+        const status = await fetchGatewayStatus();
+        const guard = canEnterMediaMode(status, WORKER, {dedicatedMedia: DEDICATED_MEDIA});
+        if (!guard.ok) return json(res, 409, {error: guard.reason});
+        await acquireSession({owner: 'acefarm', reason: 'ace-step direct release_task'}).promise;
+      } else {
+        lease.last_activity_at = Date.now();
+        syncLeaseMarker();
+      }
+      const route = url.slice('/api/ace-step'.length);
+      const out = await aceRequestJson(route, payload);
+      return json(res, 200, out);
+    }
+    if (req.method === 'GET' && url === '/api/ace-step/audio') {
+      if (!lease || lease.state !== 'media') return json(res, 409, {error: 'Ring 1 is not in Media Mode'});
+      const fullUrl = new URL(req.url ?? '/api/ace-step/audio', 'http://127.0.0.1');
+      const audioPath = fullUrl.searchParams.get('path');
+      if (!audioPath) return json(res, 400, {error: 'Missing ?path= query parameter'});
+      lease.last_activity_at = Date.now();
+      syncLeaseMarker();
+      const queryPath = `/v1/audio?${new URLSearchParams({path: audioPath}).toString()}`;
+      const {stdout} = await exec('ssh', ['-o', 'BatchMode=yes', MUSIC_HOST, `curl -fsS --max-time 180 "http://127.0.0.1:${ACE_PORT}${queryPath}"`], {timeout: 210000, maxBuffer: 192 * 1024 * 1024, encoding: 'buffer'});
+      const ct = audioPath.endsWith('.wav') ? 'audio/wav' : audioPath.endsWith('.mp3') ? 'audio/mpeg' : 'audio/flac';
+      res.writeHead(200, {'content-type': ct, 'content-length': stdout.length, 'cache-control': 'no-store'});
+      return res.end(stdout);
+    }
     if (req.method === 'POST' && url === '/api/stitch') {
       const input = JSON.parse((await readBody(req, 65536)).toString('utf8'));
       const movieJob = await stitchClips({
@@ -951,7 +1270,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '127.0.0.1', async () => {
-  console.log(`Star Gate Media Studio on http://127.0.0.1:${PORT} (ring=${WORKER}, head=${SPARK})`);
+  console.log(`Star Gate Media Studio on http://127.0.0.1:${PORT} (ring=${WORKER}, head=${SPARK}, dedicated=${DEDICATED_MEDIA})`);
   const savedLease = readLeaseMarker(LEASE_FILE);
   const staleJob = jobs.find(job => !['done', 'failed'].includes(job.state));
   if (staleJob) {
@@ -972,7 +1291,7 @@ server.listen(PORT, '127.0.0.1', async () => {
       syncLeaseMarker();
       log(`re-attached to warm Media Mode lease on ${WORKER} (owner: ${lease.owner})`);
     } else {
-      log(`stale lease marker found on startup (comfyUp=${comfyUp}); reclaiming ${WORKER} back to spark-ds41f`);
+      log(`stale lease marker found on startup (comfyUp=${comfyUp}); reclaiming ${WORKER} back to ${STANDBY_TARGET_LABEL}`);
       lease = createLease({ringId: WORKER, owner: savedLease.owner ?? 'recovery', reason: 'startup recovery'});
       lease.state = 'media';
       releaseSession({reason: 'startup_recovery', force: true}).promise.catch(() => {});
