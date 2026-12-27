@@ -237,6 +237,29 @@ async function anyComfyReady() {
   return checks.some(Boolean);
 }
 
+async function isProfileReady(profile = currentProfile()) {
+  if (profile === 'music-3x') {
+    const checks = await Promise.all(ALL_RING_HOSTS.map(h => isAceReady(h)));
+    return checks.every(Boolean);
+  }
+  const [videoReady, musicReady] = await Promise.all([anyComfyReady(), isAceReady(MUSIC_HOST)]);
+  return videoReady && musicReady;
+}
+
+function formatExecError(error) {
+  const base = String(error?.message ?? error ?? 'command failed').trim();
+  const tailOf = buf => {
+    if (!buf) return '';
+    const text = Buffer.isBuffer(buf) ? buf.toString('utf8') : String(buf);
+    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    return lines.slice(-6).join(' | ').slice(-600);
+  };
+  const outTail = tailOf(error?.stdout);
+  const errTail = tailOf(error?.stderr);
+  const extras = [errTail && `stderr: ${errTail}`, outTail && `stdout: ${outTail}`].filter(Boolean).join(' · ');
+  return extras ? `${base} (${extras})` : base;
+}
+
 function syncLeaseMarker() {
   if (lease && ['entering', 'media', 'reclaiming'].includes(lease.state)) {
     writeLeaseMarker(LEASE_FILE, lease);
@@ -404,9 +427,20 @@ function acquireSession({owner = 'studio', reason = 'media session', idleTimeout
       notifyMac(`${WORKER} is in Media Mode [${requestedProfile}] (${nextLease.owner})`);
       return nextLease;
     } catch (error) {
-      log(`failed to enter Media Mode: ${error.message}`);
-      const mediaUp = requestedProfile === 'music-3x' ? await isAceReady(MUSIC_HOST) : await anyComfyReady();
+      const richMessage = formatExecError(error);
+      log(`failed to enter Media Mode: ${richMessage}`);
+      const mediaUp = await isProfileReady(requestedProfile);
       if (!mediaUp) {
+        log(`Media Mode [${requestedProfile}] incomplete after startup error; rolling ${WORKER} back to ${STANDBY_TARGET_LABEL}`);
+        try {
+          await exec(SESSION_SCRIPT, ['stop'], {
+            timeout: 20 * 60 * 1000,
+            env: {...process.env, DSG_WORKER: WORKER, SPARK_HOST: SPARK, H3_PORT: String(H3_PORT), DSG_LEASE_MARKER: LEASE_FILE, DSG_DEDICATED_MEDIA: DEDICATED_MEDIA ? '1' : '0'},
+          });
+          log(`${WORKER} rolled back cleanly to ${STANDBY_TARGET_LABEL} after startup failure`);
+        } catch (stopErr) {
+          log(`WARN: rollback after failed Media Mode startup encountered error: ${formatExecError(stopErr)}`);
+        }
         lease = null;
         syncLeaseMarker();
       } else {
@@ -414,7 +448,7 @@ function acquireSession({owner = 'studio', reason = 'media session', idleTimeout
         nextLease.ready_at = Date.now();
         syncLeaseMarker();
       }
-      throw error;
+      throw Object.assign(new Error(richMessage), {status: error?.status});
     } finally {
       transitionPromise = null;
     }
@@ -459,20 +493,21 @@ function releaseSession({reason = 'manual_release', force = false} = {}) {
       notifyMac(`${WORKER} reclaimed back to ${STANDBY_TARGET_LABEL} (${reason})`);
       return {restored: true, reason};
     } catch (error) {
+      const richMessage = formatExecError(error);
       lastReclaim = {
         at: new Date().toISOString(),
         reason,
         owner: prevLease.owner,
         jobs_completed: prevLease.jobs_completed,
         ok: false,
-        error: error.message,
+        error: richMessage,
       };
-      log(`RESTORE FAILED on ${WORKER}: ${error.message}`);
-      notifyMac(`Restore failed on ${WORKER}: ${error.message}`);
+      log(`RESTORE FAILED on ${WORKER}: ${richMessage}`);
+      notifyMac(`Restore failed on ${WORKER}: ${richMessage}`);
       // Keep lease marker cleared only if restored; leave state visible so operator sees failure.
       lease = null;
       syncLeaseMarker();
-      throw error;
+      throw Object.assign(new Error(richMessage), {status: error?.status});
     } finally {
       transitionPromise = null;
     }
@@ -1574,7 +1609,7 @@ server.listen(PORT, '127.0.0.1', async () => {
   }
   if (savedLease) {
     const recoveredProfile = savedLease.profile === 'music-3x' ? 'music-3x' : 'default';
-    const mediaUp = recoveredProfile === 'music-3x' ? await isAceReady(MUSIC_HOST) : await anyComfyReady();
+    const mediaUp = await isProfileReady(recoveredProfile);
     if (mediaUp && savedLease.state === 'media') {
       lease = {
         ...createLease({ringId: WORKER, owner: savedLease.owner ?? 'recovered', reason: savedLease.reason ?? 'recovered lease'}),

@@ -20,7 +20,7 @@ def create(engine, image, name, models, data, port=None):
     if engine == 'ace-step':
         for folder in ['cache', 'gradio_outputs']:
             (data / folder).mkdir()
-        args += ['-v', f'{models}:/models/ace-step']
+        args += ['-v', f'{models}:/models/ace-step', '-e', 'ACESTEP_LM_BACKEND=pt']
     else:
         args += ['-v', f'{models}:/opt/ComfyUI/models:ro', '-e', 'HOME=/data', '-e', 'HF_HOME=/data/hf-cache']
         for folder in ['input', 'output', 'temp', 'user']:

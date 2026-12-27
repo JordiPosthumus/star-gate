@@ -16,6 +16,7 @@ RUN python /opt/stargate/apply-metadata-patch.py \
 WORKDIR /opt/ace-step
 ENV ACESTEP_NO_INIT=false ACESTEP_CONFIG_PATH=acestep-v15-xl-sft \
     ACESTEP_INIT_LLM=true ACESTEP_LM_MODEL_PATH=acestep-5Hz-lm-4B \
+    ACESTEP_LM_BACKEND=pt \
     ACESTEP_API_WORKERS=1 ACESTEP_CHECKPOINTS_DIR=/models/ace-step \
     HOME=/data HF_HOME=/data/huggingface ACESTEP_TMPDIR=/data/tmp
 COPY manifest.json build-receipt.json /opt/stargate/
