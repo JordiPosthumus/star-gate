@@ -169,6 +169,31 @@ impl DashboardServerState {
             })
             .collect();
 
+        let events: Vec<Value> = self
+            .engine
+            .ledger
+            .recent_rows(32)
+            .into_iter()
+            .rev()
+            .map(|row| {
+                json!({
+                    "event": "request_finished",
+                    "time": row.at_ms,
+                    "request_id": row.request_id,
+                    "node": row.ring_id,
+                    "session": row.session_short,
+                    "outcome": row.outcome,
+                    "elapsed_ms": row.service_ms,
+                    "ttft_ms": row.ttft_ms,
+                    "usage": {
+                        "prompt_tokens": row.prompt_tokens,
+                        "cached_tokens": row.cached_tokens,
+                        "completion_tokens": row.completion_tokens,
+                    }
+                })
+            })
+            .collect();
+
         json!({
             "service": "dwarf-star-gate-dashboard",
             "engine": "stargate-rs",
@@ -190,7 +215,7 @@ impl DashboardServerState {
             "normalized_speed": normalized_speed,
             "archived_workers": [],
             "devices": devices,
-            "events": [],
+            "events": events,
         })
     }
 
@@ -266,6 +291,23 @@ impl DashboardServerState {
             .state_file
             .parent()
             .unwrap_or_else(|| Path::new("./runtime"));
+
+        let watchdog_script = runtime_dir.join("bin").join("ring-watchdog.sh");
+        let canary_paused = runtime_dir.join("ring-watchdog-canary-pause").exists();
+        let watchdog_protection = if canary_paused {
+            "canary_paused"
+        } else if watchdog_script.exists() {
+            "armed"
+        } else {
+            "disarmed"
+        };
+        let watchdog_obj = json!({
+            "protection": watchdog_protection,
+            "mode_aware": true,
+            "launchd_label": "local.dwarf-star-gate.ring-watchdog",
+            "last_probe_at": now_ms,
+            "note": "Mode-aware watchdog skips drained, media-leased, and non-default persona rings.",
+        });
 
         for item in meta_rings {
             let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
@@ -405,6 +447,14 @@ impl DashboardServerState {
                 })
                 .unwrap_or_default();
 
+            let mut worker_obj = w_val.cloned().unwrap_or_else(|| json!({"present": false}));
+            if w_val.is_some() {
+                if let Some(m) = worker_obj.as_object_mut() {
+                    m.insert("present".into(), json!(true));
+                }
+            }
+            let prefill_profile = self.engine.ledger.prefill_profile_for_ring(id, now_ms);
+
             rings_out.push(json!({
                 "id": id,
                 "label": item.get("label").and_then(|v| v.as_str()).unwrap_or(id),
@@ -416,8 +466,9 @@ impl DashboardServerState {
                 "mode": mode_str,
                 "media": item.get("media").cloned().unwrap_or_else(|| json!({"configured": false})),
                 "context_policy": item.get("context_policy"),
-                "worker": w_val.cloned().unwrap_or_else(|| json!({"present": false})),
+                "worker": worker_obj,
                 "health": health_obj,
+                "watchdog": watchdog_obj,
                 "production": serving,
                 "telemetry": {
                     "window": "1h",
@@ -458,7 +509,7 @@ impl DashboardServerState {
                     "observed_at": vllm_m.as_ref().map(|m| chrono::DateTime::from_timestamp_millis(m.at).unwrap_or_default().to_rfc3339()),
                     "error": null,
                 },
-                "prefill_profile": null,
+                "prefill_profile": prefill_profile,
                 "cache": {
                     "completed": hw_work.completed,
                     "tokens": hw_work.tokens,
@@ -491,9 +542,10 @@ impl DashboardServerState {
 
         json!({
             "available": true,
-            "read_only": true,
+            "read_only": false,
             "generated_at": now_ms,
             "recipe": recipe_header,
+            "watchdog": watchdog_obj,
             "rings": rings_out,
             "counts": {
                 "total": meta_rings.len(),

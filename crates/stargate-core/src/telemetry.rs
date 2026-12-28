@@ -770,14 +770,42 @@ impl SlotHistoryTracker {
 
     pub fn snapshot(&self, now_ms: i64) -> Value {
         let map = self.by_ring.lock();
-        let mut workers = serde_json::Map::new();
-        for (id, q) in map.iter() {
-            workers.insert(
-                id.clone(),
-                json!({
-                    "samples": q.iter().collect::<Vec<_>>(),
-                }),
-            );
+        let mut ring_ids: Vec<&String> = map.keys().collect();
+        ring_ids.sort();
+        let mut workers = Vec::with_capacity(ring_ids.len());
+        for id in ring_ids {
+            let q = &map[id];
+            let mut by_slot: std::collections::BTreeMap<usize, Vec<Value>> =
+                std::collections::BTreeMap::new();
+            let mut last_state: HashMap<usize, (&'static str, Option<&'static str>)> =
+                HashMap::new();
+            for sample in q.iter() {
+                for sl in &sample.slots {
+                    let prev = last_state.get(&sl.slot).copied();
+                    if prev != Some((sl.state, sl.phase)) {
+                        last_state.insert(sl.slot, (sl.state, sl.phase));
+                        by_slot.entry(sl.slot).or_default().push(json!({
+                            "at": sample.at,
+                            "state": sl.state,
+                            "phase": sl.phase,
+                        }));
+                    }
+                }
+            }
+            let slots: Vec<Value> = by_slot
+                .into_iter()
+                .map(|(slot_idx, samples)| {
+                    json!({
+                        "slot": slot_idx,
+                        "samples": samples,
+                    })
+                })
+                .collect();
+            workers.push(json!({
+                "id": id,
+                "stale": false,
+                "slots": slots,
+            }));
         }
         json!({
             "schema": 1,
@@ -819,20 +847,58 @@ pub struct RingHourWork {
 
 pub struct RequestLedger {
     rows: Mutex<VecDeque<CompletedTurnRow>>,
+    backing_file: Option<std::path::PathBuf>,
 }
 
 impl Default for RequestLedger {
     fn default() -> Self {
         Self {
             rows: Mutex::new(VecDeque::with_capacity(2048)),
+            backing_file: None,
         }
     }
 }
 
 impl RequestLedger {
+    pub fn with_backing_file(path: std::path::PathBuf) -> Self {
+        let mut rows = VecDeque::with_capacity(2048);
+        let cutoff = Utc::now().timestamp_millis() - 6 * 3600 * 1000;
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            for line in content.lines() {
+                if let Ok(row) = serde_json::from_str::<CompletedTurnRow>(line) {
+                    if row.at_ms >= cutoff {
+                        rows.push_back(row);
+                    }
+                }
+            }
+            while rows.len() > 4096 {
+                rows.pop_front();
+            }
+        }
+        Self {
+            rows: Mutex::new(rows),
+            backing_file: Some(path),
+        }
+    }
+
     pub fn record(&self, row: CompletedTurnRow) {
         let mut q = self.rows.lock();
         let cutoff = row.at_ms - 6 * 3600 * 1000;
+        if let Some(ref p) = self.backing_file {
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(line) = serde_json::to_string(&row) {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(p)
+                {
+                    let _ = writeln!(f, "{line}");
+                }
+            }
+        }
         q.push_back(row);
         while q.front().map(|r| r.at_ms < cutoff).unwrap_or(false) || q.len() > 4096 {
             q.pop_front();
@@ -914,10 +980,111 @@ impl RequestLedger {
             "window_ms": 3_600_000,
             "samples": total_samples,
             "buckets": [
-                summarize("1x", "1 in flight", b1),
-                summarize("2-3x", "2-3 in flight", b23),
-                summarize("4+x", "4+ in flight", b4),
+                summarize("solo", "1 in flight", b1),
+                summarize("mild", "2-3 in flight", b23),
+                summarize("busy", "4+ in flight", b4),
             ]
+        })
+    }
+
+    pub fn prefill_profile_for_ring(&self, ring_id: &str, now_ms: i64) -> Value {
+        let window_ms: i64 = 6 * 3_600_000;
+        let cutoff = now_ms - window_ms;
+        let q = self.rows.lock();
+        let specs: &[(&str, usize, usize)] = &[
+            ("< 8k", 0, 8_000),
+            ("8-32k", 8_000, 32_000),
+            ("32-64k", 32_000, 64_000),
+            ("64-128k", 64_000, 128_000),
+            ("128-256k", 128_000, 256_000),
+            ("256k+", 256_000, usize::MAX),
+        ];
+
+        let mut all_prompt = 0u64;
+        let mut all_cached = 0u64;
+        let mut all_ttfts = Vec::new();
+        let mut buckets_out = Vec::new();
+
+        let matching: Vec<&CompletedTurnRow> = q
+            .iter()
+            .filter(|r| r.ring_id == ring_id && r.at_ms >= cutoff && r.outcome == "complete")
+            .collect();
+
+        for &(label, lo, hi) in specs {
+            let mut n = 0usize;
+            let mut prompt_sum = 0u64;
+            let mut cached_sum = 0u64;
+            let mut computed_tok_sum = 0.0f64;
+            let mut ttft_sec_sum = 0.0f64;
+            let mut ttfts = Vec::new();
+
+            for r in &matching {
+                let Some(pt) = r.prompt_tokens else { continue };
+                if pt < lo || pt >= hi {
+                    continue;
+                }
+                n += 1;
+                prompt_sum += pt as u64;
+                all_prompt += pt as u64;
+                let cached = r.cached_tokens.unwrap_or(0).min(pt);
+                cached_sum += cached as u64;
+                all_cached += cached as u64;
+                if let Some(ttft_ms) = r.ttft_ms.filter(|t| t.is_finite() && *t > 1.0) {
+                    ttfts.push(ttft_ms);
+                    all_ttfts.push(ttft_ms);
+                    computed_tok_sum += (pt.saturating_sub(cached)) as f64;
+                    ttft_sec_sum += ttft_ms / 1000.0;
+                }
+            }
+            if n == 0 {
+                continue;
+            }
+            ttfts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let median_ttft = if ttfts.is_empty() {
+                None
+            } else {
+                Some(ttfts[ttfts.len() / 2])
+            };
+            let cache_pct = if prompt_sum > 0 {
+                Some(100.0 * (cached_sum as f64) / (prompt_sum as f64))
+            } else {
+                None
+            };
+            let computed_tps = if ttft_sec_sum > 0.0 && computed_tok_sum > 0.0 {
+                Some(computed_tok_sum / ttft_sec_sum)
+            } else {
+                None
+            };
+            buckets_out.push(json!({
+                "label": label,
+                "n": n,
+                "computed_tps": computed_tps,
+                "cache_pct": cache_pct,
+                "median_ttft_ms": median_ttft,
+            }));
+        }
+
+        if buckets_out.is_empty() {
+            return Value::Null;
+        }
+        all_ttfts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let overall_ttft = if all_ttfts.is_empty() {
+            None
+        } else {
+            Some(all_ttfts[all_ttfts.len() / 2])
+        };
+        let overall_cache_pct = if all_prompt > 0 {
+            Some(100.0 * (all_cached as f64) / (all_prompt as f64))
+        } else {
+            None
+        };
+        json!({
+            "window_ms": window_ms,
+            "requests": matching.len(),
+            "cache_pct": overall_cache_pct,
+            "median_ttft_ms": overall_ttft,
+            "partial_history": false,
+            "buckets": buckets_out,
         })
     }
 }
@@ -959,5 +1126,44 @@ vllm:request_prefill_time_seconds_sum{engine="0"} 10.0
         assert_eq!(tp.temperatures[0].celsius, 58.0);
         assert_eq!(tp.temperatures[1].celsius, 64.2);
         assert_eq!(tp.temperatures[1].critical_celsius, Some(104.8));
+    }
+
+    #[test]
+    fn slot_history_and_normalized_buckets_match_ui_schema() {
+        let tracker = SlotHistoryTracker::default();
+        tracker.observe(
+            "ds41f-ring2",
+            vec![
+                SlotSnapshot {
+                    slot: 0,
+                    state: "active",
+                    phase: Some("decode"),
+                },
+                SlotSnapshot {
+                    slot: 1,
+                    state: "idle",
+                    phase: None,
+                },
+            ],
+            1000,
+        );
+        let snap = tracker.snapshot(2000);
+        let workers = snap["workers"].as_array().expect("workers must be array");
+        assert_eq!(workers.len(), 1);
+        assert_eq!(workers[0]["id"], "ds41f-ring2");
+        let slots = workers[0]["slots"].as_array().expect("slots must be array");
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0]["slot"], 0);
+        assert_eq!(slots[0]["samples"][0]["phase"], "decode");
+
+        let ledger = RequestLedger::default();
+        let norm = ledger.normalized_decode_for_ring("ds41f-ring2", 2000);
+        let ids: Vec<&str> = norm["buckets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["solo", "mild", "busy"]);
     }
 }

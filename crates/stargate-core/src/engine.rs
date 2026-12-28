@@ -273,6 +273,12 @@ impl CoreEngine {
             .build()?;
 
         let hardware = HardwareTelemetryCollector::new(&cfg.hardware_workers);
+        let ledger = match cfg.state_file.parent() {
+            Some(runtime_dir) => Arc::new(RequestLedger::with_backing_file(
+                runtime_dir.join("dashboard").join("request-ledger.jsonl"),
+            )),
+            None => Arc::new(RequestLedger::default()),
+        };
 
         Ok(Arc::new(Self {
             cfg,
@@ -292,7 +298,7 @@ impl CoreEngine {
             placement_cursor: AtomicU64::new(0),
             draining: AtomicBool::new(false),
             shutdown: Arc::new(AtomicBool::new(false)),
-            ledger: Arc::new(RequestLedger::default()),
+            ledger,
             slot_history: Arc::new(SlotHistoryTracker::default()),
             hardware,
             transplant_state: Mutex::new(TransplantRuntimeState::default()),
@@ -842,6 +848,7 @@ impl CoreEngine {
             let probe_err = *r.probe_error.lock();
             workers_json.push(json!({
                 "id": r.def.id,
+                "present": true,
                 "url": r.def.url,
                 "ssh": r.def.ssh,
                 "remote_port": r.def.remote_port,
@@ -1012,6 +1019,9 @@ impl CoreEngine {
                     "state": "running",
                     "waiting_ms": 0,
                     "running_ms": j.dispatched_instant.elapsed().as_millis() as u64,
+                    "kv_admission": {
+                        "prompt_tokens_estimate": j.prompt_tokens,
+                    },
                 }));
             }
         }
