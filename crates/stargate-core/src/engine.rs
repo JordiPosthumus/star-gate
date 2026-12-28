@@ -556,6 +556,21 @@ impl CoreEngine {
                 Ok(Ok(resp)) if resp.status().is_success() => {
                     if let Ok(text) = resp.text().await {
                         if let Some(snap) = parse_vllm_prometheus(&text, now_ms, prev.as_ref()) {
+                            if let Some(live_pool) = snap.kv_cache_size_tokens.filter(|&n| n > 0) {
+                                let mut kv = ring.kv_gate.lock();
+                                kv.pool_tokens = Some(live_pool);
+                                if live_pool < 2_500_000 {
+                                    // Tighter 1M-class hybrid KV pool (e.g. NemoChonkFlash TP=3 at 1.11M tok):
+                                    // size reserve for 1M solo + burst safety instead of 15x65k DeepSeek MLA peers.
+                                    kv.output_reserve_tokens = Some(
+                                        kv.output_reserve_tokens.unwrap_or(32_768).min(32_768),
+                                    );
+                                    kv.peer_slots = Some(1);
+                                } else if let Some(orig_peers) = ring.def.kv_gate.peer_slots {
+                                    kv.peer_slots = Some(orig_peers);
+                                    kv.output_reserve_tokens = ring.def.kv_gate.output_reserve_tokens;
+                                }
+                            }
                             *ring.vllm_metrics.lock() = Some(snap);
                         }
                     }
@@ -592,7 +607,14 @@ impl CoreEngine {
             .rings
             .iter()
             .map(|r| {
-                let hw = self.ledger.hour_work_for_ring(&r.def.id, now_ms);
+                let mp = r
+                    .mode
+                    .lock()
+                    .configured_persona()
+                    .map(|p| p.model_pool.clone());
+                let hw = self
+                    .ledger
+                    .hour_work_for_ring(&r.def.id, mp.as_deref(), now_ms);
                 let kv_cfg = r.kv_gate.lock().clone();
                 let (kv_usage, _) = r.fresh_kv_usage(now_ms);
                 let kv_headroom = kv_admission_headroom(&kv_cfg, kv_usage, Some(0), None, true)
@@ -824,7 +846,9 @@ impl CoreEngine {
                 "metrics": vllm_snap,
             }));
 
-            let hw = self.ledger.hour_work_for_ring(&r.def.id, now_ms);
+            let hw = self
+                .ledger
+                .hour_work_for_ring(&r.def.id, model_pool.as_deref(), now_ms);
             transplant_rings_json.push(json!({
                 "id": r.def.id,
                 "present": true,
@@ -845,6 +869,27 @@ impl CoreEngine {
                 }
             }));
 
+            let assigned_sessions = match &persona {
+                Some(p) if !p.joins_default_pool => self
+                    .session_prompts
+                    .lock()
+                    .values()
+                    .filter(|e| e.ring_id == r.def.id && e.model_pool == p.model_pool)
+                    .count(),
+                _ => self.store.count_sessions_for(&r.def.id),
+            };
+            let mut alias_map = serde_json::Map::new();
+            if let Some(ref p) = persona {
+                if p.joins_default_pool {
+                    alias_map.insert("PoolModel".into(), json!(p.upstream_default_model));
+                } else {
+                    alias_map.insert(
+                        p.short_badge.clone(),
+                        json!(format!("{} (isolated pool)", p.display_name)),
+                    );
+                }
+            }
+
             let probe_err = *r.probe_error.lock();
             workers_json.push(json!({
                 "id": r.def.id,
@@ -861,6 +906,7 @@ impl CoreEngine {
                 "persona_id": persona_id,
                 "model_pool": model_pool,
                 "served_model": served_model,
+                "model_aliases": alias_map,
                 "context_length": ctx_len,
                 "load": load,
                 "queued": queued,
@@ -893,7 +939,7 @@ impl CoreEngine {
                 "active_seconds": oldest_active_secs,
                 "completed": r.completed.load(Ordering::Relaxed),
                 "failed": r.failed.load(Ordering::Relaxed),
-                "assigned_sessions": self.store.count_sessions_for(&r.def.id),
+                "assigned_sessions": assigned_sessions,
                 "holds": [],
                 "maintenance_locks": [],
                 "requested_thinking": active_thinking,
@@ -1964,7 +2010,7 @@ async fn handle_inference(
                 usage.cached_tokens,
                 usage.completion_tokens,
                 service_ms,
-                Some(service_ms),
+                None,
                 start_concurrency,
                 "complete",
             );

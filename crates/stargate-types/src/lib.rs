@@ -314,6 +314,8 @@ impl RecipePersona {
             "nemochonk-tp3".to_string(),
             "nemo-chonk".to_string(),
             "NemoChonk".to_string(),
+            "mistral-5-flash".to_string(),
+            "mistralai/NemoChonk-Flash-422B-A24B-Preview".to_string(),
         ];
         if !aliases.iter().any(|a| a.eq_ignore_ascii_case(&upstream)) {
             aliases.push(upstream.clone());
@@ -322,7 +324,7 @@ impl RecipePersona {
             persona_id: "nemochonk-tp3".into(),
             model_pool: "nemochonk-flash".into(),
             joins_default_pool: false,
-            display_name: "NemoChonkFlash · TP3 Recipe Fork".into(),
+            display_name: "NemoChonkFlash · Mistral 5 Flash 422B-A24B".into(),
             short_badge: "NemoChonkFlash".into(),
             upstream_default_model: upstream,
             model_aliases: aliases,
@@ -330,16 +332,17 @@ impl RecipePersona {
                 "nemochonkflash".into(),
                 "nemochonk".into(),
                 "nemo-chonk".into(),
+                "mistral-5-flash".into(),
                 "nemotron".into(),
                 "chonk".into(),
             ],
             thinking_dialect: ThinkingDialect::NemoChonk,
             soft_decode_slots: topology.default_soft_decode_slots(),
             max_concurrent_requests: topology.default_max_concurrent_requests(),
-            context_length: 262_144,
+            context_length: 1_048_576,
             min_required_context: 32_768,
-            recipe_checkout: None,
-            recipe_profile: None,
+            recipe_checkout: Some("spark-nemochonk".into()),
+            recipe_profile: Some("tp3-triangle".into()),
         }
     }
 

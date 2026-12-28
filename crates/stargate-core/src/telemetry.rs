@@ -44,10 +44,23 @@ pub struct VllmMetricsSnapshot {
     pub decode_tps: Option<f64>,
     pub prefill_tps: Option<f64>,
     pub kv_cache_usage: Option<f64>,
+    pub kv_cache_size_tokens: Option<usize>,
+    pub kv_cache_memory_bytes: Option<u64>,
+    pub spec_tok_per_step: Option<f64>,
+    pub spec_accept_pct: Option<f64>,
+    pub spec_draft_width: Option<f64>,
     pub decoding_requests: Option<i64>,
     #[serde(skip)]
     pub decoding_baseline: Option<(i64, i64)>,
     pub error: Option<String>,
+}
+
+fn extract_prom_label<'a>(labels: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("{key}=\"");
+    let idx = labels.find(&needle)?;
+    let rest = &labels[idx + needle.len()..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
 }
 
 pub fn parse_vllm_prometheus(
@@ -58,6 +71,8 @@ pub fn parse_vllm_prometheus(
     let mut values: HashMap<String, f64> = HashMap::new();
     let mut model_ids: Vec<String> = Vec::new();
     let mut local_compute_prompt: Option<f64> = None;
+    let mut kv_cache_size_tokens: Option<usize> = None;
+    let mut kv_cache_memory_bytes: Option<u64> = None;
 
     for raw_line in text.lines() {
         let line = raw_line.trim();
@@ -89,6 +104,21 @@ pub fn parse_vllm_prometheus(
                 if let Ok(v) = v_str.parse::<f64>() {
                     if v.is_finite() && v >= 0.0 {
                         local_compute_prompt = Some(local_compute_prompt.unwrap_or(0.0) + v);
+                    }
+                }
+            } else if name == "vllm:cache_config_info" {
+                if let Some(tok_s) = extract_prom_label(labels, "kv_cache_size_tokens") {
+                    if let Ok(n) = tok_s.parse::<usize>() {
+                        if n > 0 {
+                            kv_cache_size_tokens = Some(n);
+                        }
+                    }
+                }
+                if let Some(mem_s) = extract_prom_label(labels, "kv_cache_memory_bytes") {
+                    if let Ok(b) = mem_s.parse::<u64>() {
+                        if b > 0 {
+                            kv_cache_memory_bytes = Some(b);
+                        }
                     }
                 }
             }
@@ -243,6 +273,29 @@ pub fn parse_vllm_prometheus(
             "request_prefill_time_seconds_sum",
         ),
         kv_cache_usage: kv_usage,
+        kv_cache_size_tokens,
+        kv_cache_memory_bytes,
+        spec_tok_per_step: match (
+            get("spec_decode_num_drafts_total"),
+            get("spec_decode_num_accepted_tokens_total"),
+        ) {
+            (Some(d), Some(a)) if d > 0.0 => Some(1.0 + (a / d)),
+            _ => None,
+        },
+        spec_accept_pct: match (
+            get("spec_decode_num_draft_tokens_total"),
+            get("spec_decode_num_accepted_tokens_total"),
+        ) {
+            (Some(dt), Some(a)) if dt > 0.0 => Some(100.0 * (a / dt)),
+            _ => None,
+        },
+        spec_draft_width: match (
+            get("spec_decode_num_drafts_total"),
+            get("spec_decode_num_draft_tokens_total"),
+        ) {
+            (Some(d), Some(dt)) if d > 0.0 => Some(dt / d),
+            _ => None,
+        },
         decoding_requests: decoding,
         decoding_baseline: next_baseline,
         error: None,
@@ -910,14 +963,24 @@ impl RequestLedger {
         q.iter().rev().take(limit).cloned().collect()
     }
 
-    pub fn hour_work_for_ring(&self, ring_id: &str, now_ms: i64) -> RingHourWork {
+    pub fn hour_work_for_ring(
+        &self,
+        ring_id: &str,
+        model_pool: Option<&str>,
+        now_ms: i64,
+    ) -> RingHourWork {
         let cutoff = now_ms - 3600 * 1000;
         let q = self.rows.lock();
         let mut w = RingHourWork {
             cache_health: "unknown",
             ..RingHourWork::default()
         };
-        for r in q.iter().filter(|r| r.ring_id == ring_id && r.at_ms >= cutoff && r.outcome == "complete") {
+        for r in q.iter().filter(|r| {
+            r.ring_id == ring_id
+                && r.at_ms >= cutoff
+                && r.outcome == "complete"
+                && model_pool.map(|mp| r.model_pool == mp).unwrap_or(true)
+        }) {
             w.completed += 1;
             if let (Some(pt), Some(ct)) = (r.prompt_tokens, r.completion_tokens) {
                 w.known_work += 1;
@@ -938,16 +1001,32 @@ impl RequestLedger {
         w
     }
 
-    pub fn normalized_decode_for_ring(&self, ring_id: &str, now_ms: i64) -> Value {
+    pub fn normalized_decode_for_ring(
+        &self,
+        ring_id: &str,
+        model_pool: Option<&str>,
+        now_ms: i64,
+    ) -> Value {
         let cutoff = now_ms - 3600 * 1000;
         let q = self.rows.lock();
         let mut b1 = Vec::new();
         let mut b23 = Vec::new();
         let mut b4 = Vec::new();
-        for r in q.iter().filter(|r| r.ring_id == ring_id && r.at_ms >= cutoff && r.outcome == "complete") {
+        for r in q.iter().filter(|r| {
+            r.ring_id == ring_id
+                && r.at_ms >= cutoff
+                && r.outcome == "complete"
+                && model_pool.map(|mp| r.model_pool == mp).unwrap_or(true)
+        }) {
             let Some(ct) = r.completion_tokens.filter(|&c| c >= 16) else {
                 continue;
             };
+            // Skip non-streaming turns where ttft_ms was erroneously recorded equal to service_ms
+            if let Some(ttft) = r.ttft_ms {
+                if (r.service_ms - ttft) < 25.0 {
+                    continue;
+                }
+            }
             let decode_ms = (r.service_ms - r.ttft_ms.unwrap_or(0.0)).max(50.0);
             let tps = (ct as f64) / (decode_ms / 1000.0);
             if !(1.0..=500.0).contains(&tps) {
@@ -987,7 +1066,12 @@ impl RequestLedger {
         })
     }
 
-    pub fn prefill_profile_for_ring(&self, ring_id: &str, now_ms: i64) -> Value {
+    pub fn prefill_profile_for_ring(
+        &self,
+        ring_id: &str,
+        model_pool: Option<&str>,
+        now_ms: i64,
+    ) -> Value {
         let window_ms: i64 = 6 * 3_600_000;
         let cutoff = now_ms - window_ms;
         let q = self.rows.lock();
@@ -1007,7 +1091,12 @@ impl RequestLedger {
 
         let matching: Vec<&CompletedTurnRow> = q
             .iter()
-            .filter(|r| r.ring_id == ring_id && r.at_ms >= cutoff && r.outcome == "complete")
+            .filter(|r| {
+                r.ring_id == ring_id
+                    && r.at_ms >= cutoff
+                    && r.outcome == "complete"
+                    && model_pool.map(|mp| r.model_pool == mp).unwrap_or(true)
+            })
             .collect();
 
         for &(label, lo, hi) in specs {
@@ -1029,7 +1118,9 @@ impl RequestLedger {
                 let cached = r.cached_tokens.unwrap_or(0).min(pt);
                 cached_sum += cached as u64;
                 all_cached += cached as u64;
-                if let Some(ttft_ms) = r.ttft_ms.filter(|t| t.is_finite() && *t > 1.0) {
+                if let Some(ttft_ms) = r.ttft_ms.filter(|t| {
+                    t.is_finite() && *t > 1.0 && (r.service_ms - *t) >= 15.0
+                }) {
                     ttfts.push(ttft_ms);
                     all_ttfts.push(ttft_ms);
                     computed_tok_sum += (pt.saturating_sub(cached)) as f64;
@@ -1157,7 +1248,7 @@ vllm:request_prefill_time_seconds_sum{engine="0"} 10.0
         assert_eq!(slots[0]["samples"][0]["phase"], "decode");
 
         let ledger = RequestLedger::default();
-        let norm = ledger.normalized_decode_for_ring("ds41f-ring2", 2000);
+        let norm = ledger.normalized_decode_for_ring("ds41f-ring2", None, 2000);
         let ids: Vec<&str> = norm["buckets"]
             .as_array()
             .unwrap()

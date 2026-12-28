@@ -12,7 +12,9 @@ function render(next){
     if(typeof job.request_id!=='string')continue;
     const row=document.createElement('tr');row.dataset.request=job.request_id;
     const preview=typeof job.request_preview?.text==='string'?job.request_preview.text:null;
-    const label=(job.priority_policy==='genie'?'Gate Genie':job.title)||(preview?`Request: ${preview}`:`Request not yet identified · ${job.request_id.slice(0,8)}`);
+    const poolTag=typeof job.model_pool==='string'&&job.model_pool!=='deepseek-v4.1-flash'?`[${job.model_pool}] `:'';
+    const baseLabel=(job.priority_policy==='genie'?'Gate Genie':job.title)||(preview?`Request: ${preview}`:`Request not yet identified · ${job.request_id.slice(0,8)}`);
+    const label=`${poolTag}${baseLabel}`;
     for(const value of [label,job.state==='running'?'Running':job.state==='queued'?'Queued':'Blocked',job.priority_policy==='genie'?'Genie · next slot':priorities.find(([value])=>value===job.priority)?.[1]??'Normal',job.machine||'Unassigned',job.state==='running'?`Waited ${elapsed(job.waiting_ms)}\nRunning ${elapsed(job.running_ms)}`:`Waiting ${elapsed(job.waiting_ms)}`,job.request_reason==='Request is already running'?'':job.request_reason||'']){
       const cell=document.createElement('td');cell.textContent=value;row.append(cell);
     }

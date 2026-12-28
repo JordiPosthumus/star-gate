@@ -149,7 +149,16 @@ impl DashboardServerState {
             .engine
             .rings
             .iter()
-            .map(|r| self.engine.ledger.normalized_decode_for_ring(&r.def.id, now_ms))
+            .map(|r| {
+                let mp = r
+                    .mode
+                    .lock()
+                    .configured_persona()
+                    .map(|p| p.model_pool.clone());
+                self.engine
+                    .ledger
+                    .normalized_decode_for_ring(&r.def.id, mp.as_deref(), now_ms)
+            })
             .collect();
 
         let devices: Vec<Value> = self
@@ -275,7 +284,16 @@ impl DashboardServerState {
 
         let mut total_hour_tokens = 0u64;
         for r in &self.engine.rings {
-            total_hour_tokens += self.engine.ledger.hour_work_for_ring(&r.def.id, now_ms).tokens;
+            let mp = r
+                .mode
+                .lock()
+                .configured_persona()
+                .map(|p| p.model_pool.clone());
+            total_hour_tokens += self
+                .engine
+                .ledger
+                .hour_work_for_ring(&r.def.id, mp.as_deref(), now_ms)
+                .tokens;
         }
 
         let mut rings_out = Vec::new();
@@ -325,19 +343,18 @@ impl DashboardServerState {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
 
-            let media_lease_exists = runtime_dir
-                .join(format!("ring-media-lease-{id}.json"))
-                .exists();
+            let media_lease_active =
+                is_active_media_lease(&runtime_dir.join(format!("ring-media-lease-{id}.json")), is_healthy);
 
             let persona = rt_ring.and_then(|r| r.mode.lock().configured_persona().cloned());
+            let persona_pool = persona.as_ref().map(|p| p.model_pool.as_str());
             let base_shape = item
                 .get("shape")
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
 
-            // Dynamic per-ring shape badge: surfaces `"tp3-triangle · NemoChonk"` or `"tp3-triangle · Media Studio"`
-            // right on the Rings Console card header without touching `ui.js`!
-            let display_shape = if media_lease_exists {
+            // Dynamic per-ring shape badge: surfaces `"tp3-triangle · NemoChonkFlash"` or `"tp3-triangle · Media Studio"`
+            let display_shape = if media_lease_active {
                 format!("{base_shape} · Media Studio")
             } else if let Some(ref p) = persona {
                 if heterogeneous || !p.joins_default_pool {
@@ -349,7 +366,7 @@ impl DashboardServerState {
                 base_shape.to_string()
             };
 
-            let mode_str = if media_lease_exists {
+            let mode_str = if media_lease_active {
                 media_cnt += 1;
                 "media"
             } else if is_drained {
@@ -360,7 +377,7 @@ impl DashboardServerState {
                 "recipe"
             };
 
-            let serving = is_healthy && !is_drained && !media_lease_exists;
+            let serving = is_healthy && !is_drained && !media_lease_active;
             if is_healthy {
                 healthy_cnt += 1;
             }
@@ -368,7 +385,7 @@ impl DashboardServerState {
                 prod_cnt += 1;
             }
 
-            let health_obj = if media_lease_exists {
+            let health_obj = if media_lease_active {
                 json!({"state": "paused", "label": "Media Mode", "reason": "Leased to Star Gate Media Studio."})
             } else if is_drained {
                 json!({"state": "paused", "label": "Paused", "reason": "Gateway routing is paused."})
@@ -378,7 +395,10 @@ impl DashboardServerState {
                 json!({"state": "degraded", "label": "Unavailable", "reason": "Endpoint readiness is unavailable."})
             };
 
-            let hw_work = self.engine.ledger.hour_work_for_ring(id, now_ms);
+            let hw_work = self
+                .engine
+                .ledger
+                .hour_work_for_ring(id, persona_pool, now_ms);
             let work_share = if total_hour_tokens > 0 && hw_work.completed > 0 {
                 Some((hw_work.tokens as f64) / (total_hour_tokens as f64))
             } else {
@@ -453,15 +473,75 @@ impl DashboardServerState {
                     m.insert("present".into(), json!(true));
                 }
             }
-            let prefill_profile = self.engine.ledger.prefill_profile_for_ring(id, now_ms);
+            let prefill_profile = self
+                .engine
+                .ledger
+                .prefill_profile_for_ring(id, persona_pool, now_ms);
+
+            let observed_models = rt_ring
+                .map(|r| r.observed_models.lock().clone())
+                .unwrap_or_default();
+            let upstream_root = observed_models
+                .first()
+                .and_then(|m| m.get("root"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let snapshot_rev = upstream_root
+                .rsplit("/snapshots/")
+                .next()
+                .filter(|s| *s != upstream_root && s.len() >= 10)
+                .map(|s| &s[..10]);
+            let live_ctx = w_val
+                .and_then(|w| w.get("context_length"))
+                .and_then(|v| v.as_u64())
+                .or_else(|| persona.as_ref().map(|p| p.context_length as u64));
+
+            let ring_recipe_obj = match &persona {
+                Some(p) if !p.joins_default_pool => {
+                    let repo_hint = if p.persona_id.contains("nemochonk") {
+                        "spark-nemochonk"
+                    } else {
+                        p.recipe_checkout.as_deref().unwrap_or(&p.persona_id)
+                    };
+                    json!({
+                        "checkout": repo_hint,
+                        "profile": format!("{base_shape} · lossless BF12+CSR + MXFP4"),
+                        "revision": snapshot_rev.map(|r| format!("0.1.0 ({r})")).unwrap_or_else(|| "0.1.0".into()),
+                        "image": format!("{repo_hint}:0.1.0"),
+                        "image_role": "live",
+                        "image_cap": if p.persona_id.contains("nemochonk") { "30L Pixtral ViT (data-parallel)" } else { "multimodal" },
+                    })
+                }
+                _ => item.get("recipe").cloned().unwrap_or_else(|| json!({})),
+            };
+
+            let persona_obj = persona.as_ref().map(|p| {
+                let route_label = if p.joins_default_pool {
+                    format!("PoolModel / {}", p.upstream_default_model)
+                } else {
+                    p.upstream_default_model.clone()
+                };
+                json!({
+                    "id": p.persona_id,
+                    "badge": p.short_badge,
+                    "display_name": p.display_name,
+                    "served_as": route_label,
+                    "model_pool": p.model_pool,
+                    "joins_default_pool": p.joins_default_pool,
+                    "context_length": live_ctx,
+                    "snapshot": snapshot_rev,
+                })
+            });
 
             rings_out.push(json!({
                 "id": id,
                 "label": item.get("label").and_then(|v| v.as_str()).unwrap_or(id),
                 "shape": display_shape,
+                "base_shape": base_shape,
                 "head": item.get("head"),
+                "persona": persona_obj,
                 "nodes": nodes_out,
-                "recipe": item.get("recipe").cloned().unwrap_or_else(|| json!({})),
+                "recipe": ring_recipe_obj,
                 "nominal": item.get("nominal").cloned().unwrap_or_else(|| json!({})),
                 "mode": mode_str,
                 "media": item.get("media").cloned().unwrap_or_else(|| json!({"configured": false})),
@@ -493,6 +573,8 @@ impl DashboardServerState {
                     "engine_running": vllm_m.as_ref().and_then(|m| m.running),
                     "engine_waiting": vllm_m.as_ref().and_then(|m| m.waiting),
                     "kv_cache_usage": w_val.and_then(|w| w.get("admission")).and_then(|a| a.get("kv_cache_usage")),
+                    "kv_pool_tokens": vllm_m.as_ref().and_then(|m| m.kv_cache_size_tokens).or_else(|| w_val.and_then(|w| w.get("admission")).and_then(|a| a.get("kv_gate")).and_then(|k| k.get("pool_tokens")).and_then(|v| v.as_u64()).map(|n| n as usize)),
+                    "kv_memory_bytes": vllm_m.as_ref().and_then(|m| m.kv_cache_memory_bytes),
                     "headroom_tokens": w_val.and_then(|w| w.get("admission")).and_then(|a| a.get("headroom_tokens")),
                     "long_chat_in_flight": w_val.and_then(|w| w.get("admission")).and_then(|a| a.get("long_chat")).and_then(|l| l.get("in_flight")),
                     "long_chat_slots": w_val.and_then(|w| w.get("admission")).and_then(|a| a.get("long_chat")).and_then(|l| l.get("slots")),
@@ -502,6 +584,9 @@ impl DashboardServerState {
                     "prefill_tps": vllm_m.as_ref().and_then(|m| m.prefill_tps),
                     "decode_live_tps": vllm_m.as_ref().and_then(|m| m.live_decode_tps),
                     "prefill_live_tps": vllm_m.as_ref().and_then(|m| m.live_prefill_tps),
+                    "spec_tok_per_step": vllm_m.as_ref().and_then(|m| m.spec_tok_per_step),
+                    "spec_accept_pct": vllm_m.as_ref().and_then(|m| m.spec_accept_pct),
+                    "spec_draft_width": vllm_m.as_ref().and_then(|m| m.spec_draft_width),
                     "decode_scope": if vllm_m.as_ref().and_then(|m| m.decode_tps).is_some() { "session average" } else { "unknown" },
                     "prefill_scope": if vllm_m.as_ref().and_then(|m| m.prefill_tps).is_some() { "session average" } else { "unknown" },
                     "phase": vllm_m.as_ref().map(|m| m.phase.clone()),
@@ -537,6 +622,24 @@ impl DashboardServerState {
                         active_badges.join(" + ")
                     )),
                 );
+                let mut pool_summaries = Vec::new();
+                for r_card in &rings_out {
+                    let lbl = r_card.get("label").and_then(|v| v.as_str()).unwrap_or("Ring");
+                    let bshape = r_card.get("base_shape").and_then(|v| v.as_str()).unwrap_or("");
+                    if let Some(p) = r_card.get("persona").and_then(|v| v.as_object()) {
+                        let badge = p.get("badge").and_then(|v| v.as_str()).unwrap_or("LLM");
+                        let served = p.get("served_as").and_then(|v| v.as_str()).unwrap_or("");
+                        let iso = if p.get("joins_default_pool").and_then(|v| v.as_bool()) == Some(false) {
+                            " · isolated"
+                        } else {
+                            ""
+                        };
+                        pool_summaries.push(format!("{lbl} ({bshape}): {badge} [{served}{iso}]"));
+                    }
+                }
+                obj.insert("served_model".into(), Value::Null);
+                obj.insert("model".into(), json!(pool_summaries.join("  ·  ")));
+                obj.insert("topology".into(), Value::Null);
             }
         }
 
@@ -562,6 +665,37 @@ impl DashboardServerState {
             "notes": [],
         })
     }
+}
+
+fn is_active_media_lease(lease_path: &Path, is_llm_healthy: bool) -> bool {
+    // If vLLM `/v1/models` is actively answering on the ring's LLM port, it is serving an LLM, not ComfyUI/ACE-Step!
+    if is_llm_healthy {
+        return false;
+    }
+    let Ok(raw) = std::fs::read_to_string(lease_path) else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let state = val
+        .get("state")
+        .or_else(|| val.get("mode"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(state.as_str(), "llm" | "released" | "idle" | "recipe") {
+        return false;
+    }
+    let owner = val
+        .get("owner")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if owner.contains("nemochonk") || owner.contains("ds41f") {
+        return false;
+    }
+    true
 }
 
 fn security_headers() -> [(&'static str, &'static str); 4] {

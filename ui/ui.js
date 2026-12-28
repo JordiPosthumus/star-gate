@@ -1511,6 +1511,11 @@ function ringRateMarkup(kind,label,rates,profile,series=null,now=null,activeStre
     :`Newly computed prompt tokens divided by summed per-request prefill seconds ${scope}. Completed requests only; cached prompt tokens are in neither the numerator nor a separate term.${cacheNote}${history?.partial_history?' History is partial.':''}`;
   const liveTag=hasLive?`<span class="ring-rate-live" title="Current live engine interval rate.">LIVE</span>`:'';
   const sessTag=kind==='decode'&&hasLive&&activeStreams>0?`<span class="ring-rate-sess" title="Live aggregate decode divided across ${activeStreams} active stream${activeStreams===1?'':'s'}.">~${fmt(live/activeStreams)}/sess</span>`:'';
+  const specMult=kind==='decode'&&Number.isFinite(rates?.spec_tok_per_step)&&rates.spec_tok_per_step>1.02?rates.spec_tok_per_step:null;
+  const specAcc=Number.isFinite(rates?.spec_accept_pct)?Math.round(rates.spec_accept_pct):null;
+  const specWidth=Number.isFinite(rates?.spec_draft_width)?rates.spec_draft_width:null;
+  const specKind=specWidth!==null&&specWidth<=2.15?'MTP':'spec';
+  const specTag=specMult!==null?`<span class="ring-rate-spec" title="Speculative verification: ${specMult.toFixed(2)} tokens/step${specAcc!==null?` · ${specAcc}% draft acceptance`:''}${specWidth!==null?` (draft width ${specWidth.toFixed(1)})`:''}.">${specMult.toFixed(2)}× ${specKind}</span>`:'';
   const ttftTag=kind==='prefill'&&Number.isFinite(profile?.median_ttft_ms)?`<span class="ring-rate-ttft" title="Median time to first token (${fmtWhole(profile.requests??0)} req).">TTFT ${fmt(profile.median_ttft_ms/1000)}s</span>`:'';
   const normInline=kind==='decode'?ringNormalisedInlineMarkup(normalised,activeCount):'';
   const soloVal=Number.isFinite(history?.solo_tps)?`solo ${kind==='prefill'?fmtWhole(Math.round(history.solo_tps)):fmt(history.solo_tps)}`:'';
@@ -1520,7 +1525,7 @@ function ringRateMarkup(kind,label,rates,profile,series=null,now=null,activeStre
   const hasSeries=Array.isArray(series)&&Number.isFinite(now)&&series.some(point=>point?.kind===kind&&Number.isFinite(point.tps)&&Number.isFinite(point.time)&&now-point.time<900000);
   const spark=hasSeries?`<span class="ring-rate-spark" title="Last 15 minutes of ${kind} rate samples (20s rolling average).">${chart(series,kind,now)}</span>`:'';
   const shownHeadline=Number.isFinite(headline)?(hasLive&&kind==='prefill'?`${fmtWhole(Math.round(headline))} <span>t/s</span>`:`${fmt(headline)} <span>t/s</span>`):'—';
-  return `<div class="ring-rate ${kind}${liveTag?' is-live':''}" title="${esc(title)}"><span class="ring-rate-top"><span class="label">${label}</span><span class="ring-rate-badges">${sessTag}${ttftTag}${liveTag}</span></span><strong>${shownHeadline}</strong><small class="ring-rate-basis">${esc(basis)}</small>${sub2}${spark}</div>`;
+  return `<div class="ring-rate ${kind}${liveTag?' is-live':''}" title="${esc(title)}"><span class="ring-rate-top"><span class="label">${label}</span><span class="ring-rate-badges">${sessTag}${specTag}${ttftTag}${liveTag}</span></span><strong>${shownHeadline}</strong><small class="ring-rate-basis">${esc(basis)}</small>${sub2}${spark}</div>`;
 }
 function ringCacheKvMarkup(telemetry){
   const t=telemetry??{};
@@ -1532,13 +1537,14 @@ function ringCacheKvMarkup(telemetry){
   const hitPct=Number.isFinite(t.cache_hit)?Math.round(t.cache_hit*100):(cached+prefill>0?Math.round(100*cached/(cached+prefill)):null);
   const kvPct=Number.isFinite(t.kv_cache_usage)?Math.max(0,Math.min(100,Math.round(t.kv_cache_usage*100))):null;
   const headroom=Number.isFinite(t.headroom_tokens)?shortTok(t.headroom_tokens):null;
+  const kvPool=Number.isFinite(t.kv_pool_tokens)&&t.kv_pool_tokens>0?shortTok(t.kv_pool_tokens):null;
   const sessions=Number.isFinite(t.assigned_sessions)?fmtWhole(t.assigned_sessions):'—';
   const decW=total>0&&decode>0?Math.max(1.5,100*decode/total):0;
   const prefW=total>0&&prefill>0?Math.max(1.5,100*prefill/total):0;
   const cacheW=total>0&&cached>0?Math.max(0,100-decW-prefW):0;
-  const kvBadge=kvPct!==null?`<span class="ring-rate-kv" title="Live KV cache pool usage${headroom?` (${headroom} free)`:''}.">KV ${kvPct}%</span>`:'';
+  const kvBadge=kvPct!==null?`<span class="ring-rate-kv" title="Live KV cache pool usage${headroom?` (${headroom} free${kvPool?` of ${kvPool}`:''})`:''}.">KV ${kvPct}%</span>`:'';
   const splitLine=total>0?`${shortTok(cached)} hit · ${shortTok(prefill)} pref · ${shortTok(decode)} out`:'awaiting 1h token rows';
-  const kvLine=[headroom?`${headroom} free`:'',`${sessions} sess`,Number.isFinite(t.work_share)?`${Math.round(t.work_share*100)}% share`:''].filter(Boolean).join(' · ');
+  const kvLine=[headroom?`${headroom}${kvPool?`/${kvPool}`:''} free`:'',`${sessions} sess`,Number.isFinite(t.work_share)?`${Math.round(t.work_share*100)}% share`:''].filter(Boolean).join(' · ');
   const bar=total>0?svgMeterMarkup('ring-work-bar',[{cls:'cached',width:cacheW},{cls:'prefill',width:prefW},{cls:'decode',width:decW}]):'';
   const title=`1h cache & token balance (${fmtWhole(t.completed??0)} turns): ${compactTokens(cached)} cached prompt tokens skipped, ${compactTokens(prefill)} newly prefilled, ${compactTokens(decode)} generated decode tokens.`;
   return `<div class="ring-rate cache" title="${esc(title)}"><span class="ring-rate-top"><span class="label">CACHE &amp; KV</span><span class="ring-rate-badges">${kvBadge}</span></span><strong>${hitPct!==null?`${hitPct}% <span>hit</span>`:'—'}</strong><small class="ring-rate-basis">${esc(splitLine)}</small><small class="ring-rate-sub">${esc(kvLine)}</small>${bar}</div>`;
@@ -1617,6 +1623,10 @@ function ringNodePillMarkup(node){
   const hotForBar=zone??gpu;
   const fillPct=Number.isFinite(hotForBar)?Math.max(8,Math.min(100,Math.round(100*(hotForBar-30)/Math.max(1,critical-30)))):8;
   const diskGiB=Number.isFinite(node.disk_free_bytes)?node.disk_free_bytes/(1024**3):null;
+  const memUsedGiB=Number.isFinite(node.memory_used_bytes)?node.memory_used_bytes/(1024**3):null;
+  const memTotGiB=Number.isFinite(node.memory_total_bytes)?node.memory_total_bytes/(1024**3):null;
+  const memNote=memUsedGiB!==null&&memTotGiB!==null?` · ${memUsedGiB.toFixed(1)}/${memTotGiB.toFixed(1)} GiB unified RAM (${Math.max(0,memTotGiB-memUsedGiB).toFixed(1)} GiB free)`:'';
+  const memBadge=memUsedGiB!==null?`<span title="Unified memory used">${Math.round(memUsedGiB)}G ram</span>`:'';
   const state=(node.thermal_warning||node.disk_warning)?'warn':node.hardware_state??'unknown';
   const primaryText=Number.isFinite(primary)?`${fmtWhole(primary)}°C`:'—';
   const zoneText=zone!==null&&gpu!==null?`${fmtWhole(zone)}°z`:'';
@@ -1626,11 +1636,11 @@ function ringNodePillMarkup(node){
     Number.isFinite(node.accelerator_activity_pct)?`<span>${fmtWhole(node.accelerator_activity_pct)}%</span>`:'',
     Number.isFinite(node.clock_mhz)?`<span>${fmtWhole(node.clock_mhz)}MHz</span>`:'',
     Number.isFinite(node.power_watts)?`<span>${fmtWhole(node.power_watts)}W</span>`:'',
-    diskBadge,
+    memBadge||diskBadge,
   ].filter(Boolean).join('');
   const roleTag=node.role==='head'?'<em class="ring-spark-role" title="Ring head node">H</em>':'';
   const body=`<span class="ring-spark-top"><span class="ring-spark-name"><b>${esc(node.name??'node')}</b>${roleTag}</span><span class="ring-spark-temps"><span class="ring-spark-gpu">${esc(primaryText)}</span>${zoneText?`<span class="ring-spark-zone">${esc(zoneText)}</span>`:''}</span></span>${svgMeterMarkup('ring-spark-bar',[{cls:'fill',width:fillPct}])}${facts?`<span class="ring-spark-facts">${facts}</span>`:''}`;
-  const title=`${node.thermal_note||`${node.name??'Node'} · ${state}`}${diskNote}${node.hardware?' · Click for 1h/6h/24h temperature history.':''}`;
+  const title=`${node.thermal_note||`${node.name??'Node'} · ${state}`}${memNote}${diskNote}${node.hardware?' · Click for 1h/6h/24h temperature history.':''}`;
   const inner=node.hardware
     ?`<button type="button" class="ring-spark-btn" data-machine-history="${esc(node.hardware)}" data-machine-label="${esc(node.name??node.hardware)}" title="${esc(title)}">${body}</button>`
     :`<div class="ring-spark-inner" title="${esc(title)}">${body}</div>`;
@@ -1643,7 +1653,18 @@ function ringsCockpitMarkup(s,rings,slotHistory,normalisedById,_devicesById,_now
   let prefillWeightedTokens=0,prefillWeightedSecs=0,decStreamTotal=0;
   let prompt1h=0,cached1h=0,prefill1h=0,decode1h=0,completed1h=0,kvHeadroomTotal=0;
   const ringSlotSpecs=[],ringCapLabels=[],ringRateLabels=[];
-  const shortLabel=(ring,i)=>(ring.label??ring.id).replace(/^Ring\s+/i,'R')||`R${i+1}`;
+  const personaIds=new Set(rings.map(r=>r.persona?.id).filter(Boolean));
+  const multiModel=personaIds.size>1||rings.some(r=>r.persona?.joins_default_pool===false);
+  const shortModel=ring=>{
+    const b=ring?.persona?.badge??'';
+    if(!multiModel||!b)return '';
+    return b.replace(/\s+Ultra$/i,'').replace(/Flash$/i,'');
+  };
+  const shortLabel=(ring,i)=>{
+    const base=(ring.label??ring.id).replace(/^Ring\s+/i,'R')||`R${i+1}`;
+    const m=shortModel(ring);
+    return m?`${base} ${m}`:base;
+  };
   for(let idx=0;idx<rings.length;idx++){
     const ring=rings[idx],w=ring.worker??{},t=ring.telemetry??{},r=ring.rates??{};
     const serving=ring.production===true,tag=shortLabel(ring,idx);
@@ -1716,16 +1737,19 @@ function ringsCockpitMarkup(s,rings,slotHistory,normalisedById,_devicesById,_now
   const throughputCell=`<div class="cockpit-cell throughput${isLive?' is-live':''}"><span class="cockpit-eyebrow">Aggregate Speed${isLive?' · LIVE':''}</span><strong>${aggHero}</strong><small>${esc(speedSub)}</small></div>`;
 
   const livePerSession=liveDecodeRings>0&&decStreamTotal>0?liveDecodeSum/decStreamTotal:null;
-  const soloCompare=rings.map(ring=>{
+  const soloPairs=rings.map((ring,idx)=>{
     const norm=normalisedById.get(ring.id)??normalisedById.get(ring.worker?.id);
     const b=(norm?.buckets??[]).find(x=>x.id==='solo');
-    return Number.isFinite(b?.median_tps)?Math.round(b.median_tps):Number.isFinite(ring.rates?.decode_history?.solo_tps)?Math.round(ring.rates.decode_history.solo_tps):null;
-  }).filter(v=>v!==null).sort((a,b)=>b-a);
+    const v=Number.isFinite(b?.median_tps)?Math.round(b.median_tps):Number.isFinite(ring.rates?.decode_history?.solo_tps)?Math.round(ring.rates.decode_history.solo_tps):null;
+    return v!==null?{v,tag:shortModel(ring)||shortLabel(ring,idx)}:null;
+  }).filter(Boolean).sort((a,b)=>b.v-a.v);
+  const soloNums=soloPairs.map(p=>p.v);
+  const soloLabeled=multiModel?soloPairs.map(p=>`${p.tag} ${p.v}`).join(' · '):soloNums.join('/');
   const sessHero=livePerSession!==null?`~${fmt(livePerSession)}<span>t/s</span>`
-    :soloCompare.length?`${soloCompare.join(' / ')}<span>t/s</span>`:'—';
+    :soloNums.length?`${soloNums.join(' / ')}<span>t/s</span>`:'—';
   const sessSub=livePerSession!==null
-    ?`${fmtWhole(decStreamTotal)} streams${soloCompare.length?` · 1× ${soloCompare.join('/')} t/s`:''}`
-    :'1× solo p50 (1h)';
+    ?`${fmtWhole(decStreamTotal)} stream${decStreamTotal===1?'':'s'}${soloNums.length?` · 1× ${soloLabeled} t/s`:''}`
+    :multiModel&&soloPairs.length?`1× p50: ${soloLabeled}`:'1× solo p50 (1h)';
   const sessionCell=`<div class="cockpit-cell session-speed${livePerSession!==null?' is-live':''}"><span class="cockpit-eyebrow">Session Speed</span><strong>${sessHero}</strong><small>${esc(sessSub)}</small></div>`;
 
   const hitPct=prompt1h>0?100*cached1h/prompt1h:null;
@@ -1770,8 +1794,18 @@ function ringCardMarkup(ring,slotHistory,now,normalised,device=null,liveJobs=nul
   const phaseInfo=ringPhaseInfo(ring,slotHistory);
   const series=device?.endpoint_metrics?.series??device?.series??null;
   const decStreams=ringActiveDecodeStreams(ring,phaseInfo.slots);
-  return `<article class="ring-card" data-ring-id="${esc(ring.id)}" data-state="${esc(state)}" data-mode="${esc(mode)}" data-live-phase="${esc(phaseInfo.phaseKey)}">
-<div class="ring-card-head"><div class="ring-title-row"><h3>${esc(ring.label??ring.id)}</h3><span class="ring-meta">${esc(ring.shape??'unknown shape')} · ${fmtWhole(ring.nodes?.length??0)} nodes · head ${esc(ring.head??'unknown')}</span></div><div class="ring-badges">${phaseInfo.pillHtml}${ring.worker?.drained===true?'<span class="ring-drained">drained</span>':''}${thermalCount?`<span class="ring-thermal" title="ACPI/CPU thermal warning; the gateway health badge is separate.">${fmtWhole(thermalCount)} hot</span>`:''}<span class="ring-state" data-state="${esc(state)}">${esc(ringStateLabel(state))}</span></div></div>
+  const persona=ring.persona??null;
+  const isolated=persona?.joins_default_pool===false;
+  const ctxText=Number.isFinite(persona?.context_length)&&persona.context_length>0?`${compactTokens(persona.context_length)} ctx`:'';
+  const specSummary=Number.isFinite(rates?.spec_tok_per_step)&&rates.spec_tok_per_step>1.02
+    ?`${rates.spec_tok_per_step.toFixed(2)}× ${Number.isFinite(rates?.spec_draft_width)&&rates.spec_draft_width<=2.15?'MTP':'spec'}${Number.isFinite(rates?.spec_accept_pct)?` (${Math.round(rates.spec_accept_pct)}% acc)`:''}`
+    :'';
+  const personaPill=persona?.badge?`<span class="ring-persona-pill" data-pool="${isolated?'isolated':'default'}" title="${esc(persona.display_name??persona.badge)} · routed via ${esc(persona.served_as??persona.badge)}">${esc(persona.badge)}</span>`:'';
+  const personaStrip=persona?`<div class="ring-persona-strip" data-pool="${isolated?'isolated':'default'}"><span class="ring-persona-model">${esc(persona.display_name??persona.badge)}</span><span class="ring-persona-route">route <code>${esc(persona.served_as??worker.served_model??'PoolModel')}</code>${isolated?' · isolated pool':''}${ctxText?` · ${esc(ctxText)}`:''}${specSummary?` · ${esc(specSummary)}`:''}</span></div>`:'';
+  const metaShape=esc(ring.base_shape??ring.shape??'unknown shape');
+  return `<article class="ring-card" data-ring-id="${esc(ring.id)}" data-state="${esc(state)}" data-mode="${esc(mode)}" data-live-phase="${esc(phaseInfo.phaseKey)}"${isolated?' data-isolated-pool="true"':''}>
+<div class="ring-card-head"><div class="ring-title-row"><h3>${esc(ring.label??ring.id)}</h3>${personaPill}<span class="ring-meta">${metaShape} · ${fmtWhole(ring.nodes?.length??0)} nodes · head ${esc(ring.head??'unknown')}</span></div><div class="ring-badges">${phaseInfo.pillHtml}${ring.worker?.drained===true?'<span class="ring-drained">drained</span>':''}${thermalCount?`<span class="ring-thermal" title="ACPI/CPU thermal warning; the gateway health badge is separate.">${fmtWhole(thermalCount)} hot</span>`:''}<span class="ring-state" data-state="${esc(state)}">${esc(ringStateLabel(state))}</span></div></div>
+${personaStrip}
 <div class="ring-rates">${ringRateMarkup('decode','DECODE',rates,ring.prefill_profile,series,now,decStreams,normalised,activeCountNum,telemetry)}${ringRateMarkup('prefill','PREFILL',rates,ring.prefill_profile,series,now,0,null,0,telemetry)}${ringCacheKvMarkup(telemetry)}</div>
 ${ringSlotBands(ring,slotHistory,now)}
 ${ringSessionsTickerMarkup(ring,liveJobs,events,phaseInfo.slots)}
