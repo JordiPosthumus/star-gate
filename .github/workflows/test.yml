@@ -1,4 +1,4 @@
-name: Gateway tests
+name: StarGate Rust & Privacy CI
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -12,17 +12,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22.22.2'
-      - run: npm run check
       - run: npm run privacy-check
       - run: npm run privacy:test
-      - run: python3 -m unittest discover -s ds4-gateway -p media_input_placement_test.py -v
-      - run: python3 -m unittest discover -s ds4-gateway -p test_spark_setup_remote.py -v
-      - run: python3 -m unittest discover -s ds4-gateway -p 'recovery_pair*_test.py' -v
-      - run: npm test
-      - run: npm run continuity:test
-      - run: npm run data:test
-      - run: npm run recovery:test
-      - run: npm run recipe:test
+      - run: npm run studio:test
+      - run: cargo test --workspace
+      - run: cargo build --release --workspace

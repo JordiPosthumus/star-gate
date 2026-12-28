@@ -1,0 +1,50 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/stargate-types",
+  "crates/stargate-door",
+  "crates/stargate-router",
+  "crates/stargate-studio",
+  "crates/stargate-core",
+]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+authors = ["Jordi Posthumus"]
+
+[workspace.dependencies]
+anyhow = "1.0"
+arc-swap = "1.9"
+axum = "0.8"
+bytes = "1.12"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+dashmap = "6.2"
+futures = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1.11", features = ["full"] }
+hyper-util = { version = "0.1", features = ["full"] }
+indexmap = { version = "2.14", features = ["serde"] }
+parking_lot = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tempfile = "3.27"
+thiserror = "2.0"
+tokio = { version = "1.53", features = ["full"] }
+tokio-stream = "0.1"
+tokio-util = { version = "0.7", features = ["io", "codec", "rt"] }
+toml = "0.8"
+tower = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+uuid = { version = "1.24", features = ["v4", "serde"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

@@ -1,12 +1,11 @@
 <p align="center">
-  <img src="ds4-gateway/ui/logo.svg" alt="Star Gate" width="160">
+  <img src="ui/logo.svg" alt="Star Gate" width="160">
 </p>
 
-<h1 align="center">Star Gate</h1>
+<h1 align="center">Star Gate (<code>stargate-rs</code> · v2.0)</h1>
 
 <p align="center">
-  <strong>Continuity door, recipe-aware router, and Rings console for <a href="https://github.com/christopherowen/spark-ds41f">Christopher Owen's <code>spark-ds41f</code></a>.</strong><br>
-  Zero-dependency Node.js companion for running DeepSeek-V4.1-Flash across DGX Spark TP3/TP4 rings.
+  <strong>Zero-dylib Rust continuity door, multi-persona GB10 physics router, leased Media Studio, and Rings console for <a href="https://github.com/christopherowen/spark-ds41f">Christopher Owen's <code>spark-ds41f</code></a>.</strong>
 </p>
 
 <p align="center">
@@ -19,134 +18,90 @@
 ---
 
 [Christopher Owen's **`spark-ds41f`**](https://github.com/christopherowen/spark-ds41f)
-is the backend that powers everything here — the custom vLLM and kernel builds,
-TP3/TP4 DGX Spark ring topologies, KV/context tuning, site profiles, and
-promotion benchmarks. **Star Gate** does none of that engine work; it sits in
-front of one or more `spark-ds41f` rings to give your coding agents one stable
-endpoint, recipe-aware multi-ring placement, zero-drop gateway restarts, and a
-live Rings console.
+owns the backend inference engine — the custom vLLM and kernel builds, TP3/TP4
+DGX Spark ring topologies, KV/context tuning, site profiles, and promotion
+benchmarks. **Star Gate** sits in front of one or more `spark-ds41f` rings (or
+heterogeneous recipe forks) as two self-contained Rust binaries (`stargate-door`
+and `stargate-core`) to provide a single zero-drop client endpoint, silicon-aware
+placement, multi-persona pool isolation, elastic media leasing, and a live Rings
+console.
 
 ```text
-clients ──▶ Continuity Door (:30000) ──▶ Gateway Core (:30001) ──▶ spark-ds41f rings
-                                           │
-                                           ├─ private Unix socket ── workers.sh / agents.sh
-                                           ├─ Rings console (:30010, loopback)
-                                           └─ Media Studio (:30020, optional leased H3 mode)
+clients ──▶ stargate-door (:30000) ──▶ stargate-core (:30001) ──▶ DGX Spark TP4 / TP3 rings
+                 │                          │
+                 ├─ continuity-door.sock    ├─ control.sock ── workers.sh / agents.sh
+                 └─ /testing/v1/* canary    ├─ Rings console (:30010, --enable-dashboard)
+                                            └─ Media Studio (:30020, leased H3 + ACE-Step)
 ```
 
-## What Star Gate adds to `spark-ds41f`
+## Why Star Gate Exists
 
-- **Fast-decode `c < 2` protection** — routes new sessions and overflow onto an
-  idle ring before stacking a second concurrent turn onto a busy ring, keeping
-  interactive coding turns on the fast part of the decode curve.
-- **Two-tier prompt-prefix soft affinity** — routes keyless requests and
-  brand-new sessions sharing a workspace/system+tools prefix onto the warmest
-  ring without overriding busy-ring protection.
-- **vLLM KV gate & warm LongChat fast path** — reads vLLM `/metrics` KV
-  occupancy directly, caps concurrent cold heavy prompts (`≥ 64K`), lets warm
-  short-delta follow-up turns (`≤ 6,144` new tokens) bypass heavy slots, and
-  re-homes compacted sessions onto quieter rings.
-- **Continuity Door & conversation transplants** — holds incoming client calls
-  across planned gateway core restarts (zero drops, no ring restart), and
-  optionally rebalances long-lived sticky sessions with cache/latency payback
-  verification.
-- **Live Rings console** — models each TP3 triangle or TP4 ring as one unit:
-  1-second live decode/prefill pulse, zoomable 2m/15m slot timelines,
-  prompt-length prefill profiles, real DGX Spark ACPI thermal margins, GPU clock
-  ceilings, and per-node root disk headroom.
-- **Leased Ring Media Mode (`npm run studio`, experimental)** — borrows one
-  ring for warm multi-shot MiniMax H3 video generation (T2V, I2V/last-frame
-  chaining, REF2V, `ffmpeg` stitcher) while peer rings keep serving LLM traffic,
-  then automatically reclaims the ring back to `spark-ds41f` on release, idle
-  timeout, or sustained LLM queue pressure.
+1. **Across-the-Fleet Continuity (`stargate-door` · `:30000`)**
+   - Byte-transparent HTTP/1.1 proxy that never parses or alters inference JSON or SSE chunks.
+   - Certifies every error response with `x-dsg-dispatch-state: not_dispatched | unknown | dispatched` — zero silent replay of ambiguous failures.
+   - Holds mutating calls and `GET /v1/models` cleanly across core hot-swaps (`POST /hold` → `POST /release` fenced by `if_hold_id` + live `/health` probe).
+   - Self-contained native binary (`~10 MB` RSS) with zero Homebrew or Node dynamic library dependencies.
 
-## Ownership boundary
+2. **GB10 MoE & Prefix-Cache Physics Router (`stargate-router`)**
+   - **Band-0 Fast-Decode Protection:** Protects TP4 (`soft_decode_slots = 4`, `16` cap) and TP3 (`soft_decode_slots = 2`, `8` cap) from crossing the MoE decode cliff unnecessarily while favoring primary TP4 capacity within a `+0.15` normalized load margin.
+   - **Two-Tier Pool-Scoped Prefix Affinity:** Conversation (`sys + dev + user[0]`) and shared `sys + tools` SHA-256 fingerprints (`30m` TTL, `1,024` LRU) scoped by `(model_pool, sha256)`.
+   - **Exact KV & LongChat Gates:** Charges a flat `1,600` tokens per image part (never counting base64 bytes as tokens), refuses impossible prompts pre-queue (`400 kv_cannot_fit`), caps concurrent cold `>= 64K` prompts, lets `warm_short_delta <= 6,144` follow-up turns bypass heavy admission, and re-homes compacted conversations (`< 0.85x`).
+   - **Fast Post-Media Session Transplants:** Pool-isolated sticky-session rebalancing with a `45s` `imbalance_cooldown_ms` (`180s` steady-state `work_share`) so a ring returning from Media Mode or fork testing absorbs active sessions rapidly.
 
-| Repository | Owns |
-| --- | --- |
-| [`christopherowen/spark-ds41f`](https://github.com/christopherowen/spark-ds41f) | Model image, vLLM & kernel builds, TP3/TP4 topology, context/KV sizing, startup/stop procedures, site profiles, promotion benchmarks. |
-| **Star Gate** | Stable client endpoint (`:30000`), durable conversation affinity, recipe-aware placement, KV & LongChat admission, Continuity Door, Rings console, scoped agent drains, leased media mode. |
+3. **First-Class Multi-Persona Compute Rings (`PoolModel` + `NemoChonkFlash` + Media Mode)**
+   - Treats each ring via a compile-time `RingMode` state machine (`ServingLlm`, `Transitioning`, `MediaActive`, `Quarantined`).
+   - **Auto-Persona Detection from Live `/v1/models`:**
+     - Rings serving `deepseek-v4.1-flash*` join the default `PoolModel` pool (`ds41f-ultra`).
+     - A TP3 ring booted on a **`NemoChonk`** recipe fork automatically binds to the isolated `nemochonk-tp3` persona (`joins_default_pool = false`) and publishes **`NemoChonkFlash`**:
+       - `PoolModel` traffic never leaks or transplants onto the `NemoChonkFlash` ring.
+       - Requests carrying `"model": "NemoChonkFlash"` (OpenAI `/v1/chat/completions`, `/v1/responses`, `/v1/completions`, or native Anthropic `/v1/messages`) or `x-dsg-model: NemoChonkFlash` route strictly to that ring.
+       - The Rings console badges heterogeneous rings side-by-side (`tp3-triangle · NemoChonkFlash` alongside `tp4-ring · TinyERC5 Ultra`).
 
-Star Gate reads the recipe as a contract and never silently edits your image,
-kernel, context, or service state. See [docs/spark-ds41f.md](docs/spark-ds41f.md).
+4. **Leased Ring Media Studio (`studio/` & `stargate-studio` · `:30020`)**
+   - Leases a secondary ring for warm `MiniMax H3` multi-shot video and `ACE-Step 1.5 XL` music generation (`sampler_mode = "heun"`, sequential `batch_size = 1` seed sweeps, `music-3x` profile, HTTP `206` `Range` clip streaming) while guaranteeing at least one peer ring remains healthy on the LLM recipe.
 
-## Quick start
+## Workspace Layout
 
-Requires **Node.js 22.22.2+** (standard library only — nothing to `npm install`)
-and one or more running [`spark-ds41f`](https://github.com/christopherowen/spark-ds41f)
-rings reachable over host-key-verified SSH.
+- `crates/stargate-types` — `Evidence<T>`, `DispatchState`, `ContinuityReceipt`, `RecipePersona`, `RingMode`, wire header constants.
+- `crates/stargate-door` — `stargate-door` binary (`:30000` + `continuity-door.sock`).
+- `crates/stargate-router` — Multi-pool placement, prefix caches, KV/LongChat gates, request rewriter, dual OpenAI/Anthropic SSE observer, pool-isolated `SessionTransplant`.
+- `crates/stargate-studio` — Ring media lease policy, peer-ring guard, ACE-Step/H3 helpers, and `:30020` HTTP router.
+- `crates/stargate-core` — `stargate-core` binary (`:30001` core + `control.sock` + `:30010` Rings console + SSH tunnel, vLLM `/metrics`, and `DSG_HW_V3` hardware supervisors).
+- `ui/` — Static Rings console frontend served in-memory on `127.0.0.1:30010` with loopback, same-origin, CSP, and CSRF guards.
+- `studio/` — Leased Ring Media Studio SSH execution runner (`MiniMax H3` + `ACE-Step 1.5 XL`).
+
+## Build & Quick Start
 
 ```sh
-git clone https://github.com/JordiPosthumus/star-gate.git ~/DSG
-cd ~/DSG
-npm run setup -- --controls                        # writes git-ignored, mode-0600 config.local.json
-cp examples/rings.example.json runtime/rings.json  # fill in your ring heads, SSH aliases & nominals
-npm run doctor                                     # read-only checks (no inference, no SSH)
+cargo test --workspace
+cargo build --release
 
-# Start the three core processes (or ./start-dsg.sh on macOS):
-npm start        # gateway core (:30001)
-npm run door     # Continuity Door (:30000, client-facing)
-npm run ui       # Rings console (http://127.0.0.1:30010)
+cp examples/config.json config.local.json
+cp examples/rings.example.json runtime/rings.json
+
+# Terminal 1: Core + Rings Console (:30001 + :30010 + runtime/control.sock)
+./target/release/stargate-core --config ./config.local.json --enable-dashboard
+
+# Terminal 2: Continuity Door (:30000 + runtime/continuity-door.sock)
+./target/release/stargate-door --bind 0.0.0.0:30000 --core 127.0.0.1:30001
 ```
 
-Open `http://127.0.0.1:30010`, expand **Manage servers** under **Servers**, add
-each ring endpoint, run the compatibility check, and enable routing.
-
-Want to explore the dashboard without a live fleet?
+Operator ring controls over the private Unix socket (`./workers.sh`):
 
 ```sh
-npm run ui:demo  # synthetic dashboard on http://127.0.0.1:30011
+./workers.sh status
+./workers.sh drain ds41f-ring
+./workers.sh resume ds41f-ring
+./workers.sh persona ds41f-ring nemochonk-tp3
 ```
 
-<details>
-<summary>Synthetic dashboard screenshots</summary>
+## Security & Privacy
 
-![Star Gate overview](docs/images/dashboard-overview.png)
-![Routing evidence](docs/images/dashboard-analytics.png)
-![Activity and continuity](docs/images/dashboard-activity.png)
-![Server management](docs/images/worker-management.png)
-
-</details>
-
-## Boundaries & security
-
-- **Single-operator home-cluster tool.** One trusted operator, one shared API
-  key, loopback by default. Never expose the dashboard (`:30010`) or private
-  Unix control socket (`runtime/control.sock`) to a public network.
-- **No silent replay.** Byte-exact HTTP/SSE forwarding; ambiguous upstream
-  failures are reported honestly rather than retried behind your back.
-- **Private files stay out of Git.** `config.local.json` and `runtime/` are
-  git-ignored; install the staged-file privacy hook with `npm run hooks:install`.
-- **Fixture tests, not benchmarks.** `npm test` drives local HTTP fixtures with
-  no GPU or network. Follow `spark-ds41f` for promotion benchmarks.
+- `config.local.json` and `runtime/` remain git-ignored (`0600`).
+- Install the staged-file privacy hook before committing: `npm run hooks:install` and verify anytime with `npm run privacy-check`.
 - See [SECURITY.md](SECURITY.md) and [docs/publication-policy.md](docs/publication-policy.md).
 
-## Documentation
+## Credits & License
 
-- **Start here:** [Star Gate & `spark-ds41f`](docs/spark-ds41f.md) · [System overview](docs/simplified-system.md) · [Installation & runtime](docs/installation.md) · [Ring console](docs/ring-console.md)
-- **Routing & admission:** [KV admission](docs/kv-admission.md) · [LongChat fast path](docs/long-chat.md) · [Conversation transplants](docs/conversation-transplants.md) · [Queued handover](docs/queued-handover.md) · [Continuity Door](docs/continuity-door.md)
-- **Operations & telemetry:** [Hardware telemetry & clocks](docs/hardware-telemetry.md) · [Ring watchdog policy](docs/ring-watchdog-policy.md) · [Ring modes](docs/ring-modes.md) · [Token ledger](docs/token-ledger.md) · [Agent API](docs/agent-api.md)
-- **Contributors & agents:** [AGENTS.md](AGENTS.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [Roadmap](docs/roadmap.md) · [Archive](docs/archive/README.md)
-
-## Development
-
-```sh
-npm run check            # JS & shell syntax
-npm test                 # main Node fixture suite
-npm run continuity:test  # Continuity Door & client behavior
-npm run data:test        # telemetry & ledger math
-npm run recovery:test    # Node + Python recovery adapters
-npm run privacy-check    # tracked + working-copy privacy guard
-```
-
-## Credits & license
-
-- **[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f)** is by
-  **[Christopher Owen](https://github.com/christopherowen)** (Apache License 2.0).
-  Star Gate is an independent companion built to pair with his recipe; this
-  credit does not imply his endorsement.
-- **Star Gate** is created by [Jordi Posthumus](https://github.com/JordiPosthumus)
-  under the [MIT License](LICENSE). It grew out of an earlier gateway for
-  [DwarfStar (`antirez/ds4`)](https://github.com/antirez/ds4) by
-  [Salvatore “antirez” Sanfilippo](https://github.com/antirez) and relies on the
-  upstream vLLM and DeepSeek ecosystems. See [CREDITS.md](CREDITS.md).
+- **[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f)** is by **[Christopher Owen](https://github.com/christopherowen)** (Apache License 2.0). Star Gate is an independent companion built to pair with his recipe; this credit does not imply his endorsement.
+- **Star Gate** is created by [Jordi Posthumus](https://github.com/JordiPosthumus) under the [MIT License](LICENSE). See [CREDITS.md](CREDITS.md).

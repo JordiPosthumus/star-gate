@@ -3,24 +3,31 @@
 Notable, user-facing changes. This is a small project without long-term support
 releases; configuration field names may still change between revisions.
 
-## Unreleased — publication cleanup
+## 2.0.0 — 2026-12-28 (`stargate-rs`)
 
-- Rewrote the README around the current gateway-only build, with explicit
-  limitations and a docs map.
-- Added `AGENTS.md` for coding agents (commands, invariants, privacy rules).
-- Removed internal work logs, dated study reports, incident notes, kanban files
-  and the stale Genie setup page from the public tree.
-- Added measurement guards to routing v2: implausible or probe-sized samples are
-  rejected and counted, a lane far above its same-model peers is priced at their
-  median until it re-earns its own number, and engine-reported decode/prefill
-  rates take precedence over stopwatch estimates.
-- Fixed CI to stop calling a test script that no longer exists.
+- **Rust Re-Architecture (`stargate-door` + `stargate-core`):** Replaced the
+  multi-process Node.js gateway, Continuity Door, and dashboard servers with a
+  five-crate, zero-dylib Rust workspace (`stargate-types`, `stargate-door`,
+  `stargate-router`, `stargate-studio`, `stargate-core`) linking only OS system
+  libraries.
+- **First-Class Multi-Persona Rings (`PoolModel` + `NemoChonkFlash` + Media Mode):**
+  Added compile-time `RingMode` state isolation and live `/v1/models` persona
+  detection so heterogeneous rings (such as a TP4 `spark-ds41f` ring alongside a
+  TP3 `NemoChonkFlash` recipe fork or leased Media Studio rack) run concurrently
+  with strict pool isolation across placement, prefix affinity, KV/LongChat
+  admission, and session transplants.
+- **Fast Post-Media Imbalance Transplants:** Added a `45s`
+  `imbalance_cooldown_ms` fast cooldown for concurrency imbalance and cold
+  post-media ring repopulation while retaining `180s` steady-state work-share
+  hysteresis.
+- **Repository Cleanup:** Moved the static Rings console bundle to `ui/`,
+  isolated the leased Media Studio SSH runner in `studio/`, and retired ~400
+  legacy Node/Python recovery, Genie, and experimental adapter modules.
 
 ## 2026-10-17
 
 - Documented the engine cache-telemetry contract: an engine that caches without
-  reporting `prompt_tokens_details` is read as cold, and `scripts/cache-telemetry.mjs`
-  detects the mismatch.
+  reporting `prompt_tokens_details` is read as cold.
 - Routing v2 lane measurement is available behind `routing_v2_enabled`.
 
 ## 2026-10-15
