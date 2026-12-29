@@ -48,6 +48,18 @@ explains why the internal folder name is still `ds4-gateway/`.
 Thank you, Salvatore, for building and sharing DS4 in the open and encouraging
 people to understand and adapt their local systems.
 
+## Community contributors
+
+- **[`@urbanarson`](https://github.com/urbanarson)** — Designed and contributed the
+  opt-in **Serve Dashboard on Local Network** architecture for headless gateway
+  hosts (persisted `0600` toggle with corrupt-state protection, `api_key` hard
+  gate, generalized DNS-rebinding `Host:` fence restricted strictly to physical
+  non-tunnel private IPv4 interfaces, scriptless API-key sign-in page, 12-hour
+  `HttpOnly; SameSite=Lax` opaque session cookie verified via constant-time
+  SHA-256 comparison, and immediate request-time revocation on disable), ported
+  into `stargate-rs` (`crates/stargate-core/src/dashboard_lan.rs`). Huge thank
+  you for building and sharing such thoughtful security engineering!
+
 ## What this repository contributes
 
 Star Gate is created and maintained by

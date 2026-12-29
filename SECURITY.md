@@ -18,13 +18,17 @@ development line; no long-term-support releases or response-time SLA are promise
   configured authentication, network and transport-security boundary.
 - Operator commands use a local private Unix socket. They must not be proxied
   into public worker-management endpoints.
-- The dashboard binds loopback and validates Host/Origin. It is read-only by
-  default. Explicit `ui_worker_management` enables register/enable/drain/remove
-  and pool-context controls through
-  the private Unix socket, requiring exact same-origin JSON requests and a
-  per-process CSRF token. Separately enrolled systemd-user recovery permits a
-  bounded exact-service restart; no arbitrary launch/settings controls exist. Do not
-  expose this operator UI through a public or LAN reverse proxy.
+- The dashboard binds loopback by default and validates Host/Origin. When the
+  opt-in **Serve Dashboard on Local Network** switch (`runtime/dashboard-lan.json`,
+  mode `0600`) is explicitly enabled on a gateway configured with an `api_key`,
+  the dashboard listener widens its `Host` allowlist strictly to active physical
+  private IPv4 interfaces (tunnel/virtual interfaces excluded), verifies socket
+  peer loopback identity before granting loopback trust, and requires non-loopback
+  browsers to authenticate once with the gateway `api_key` to obtain a 12-hour
+  `HttpOnly; SameSite=Lax` session cookie. Explicit `ui_worker_management` enables
+  drain/resume controls requiring exact same-origin JSON requests and a
+  per-process CSRF token. Do not expose this operator UI to untrusted networks or
+  through a public reverse proxy.
 - The management view includes local endpoints/SSH aliases, but diagnostic exports
   exclude them and the CSRF token. Any process with the operator's local authority
   can use the socket; the browser checks are not isolation from that account.

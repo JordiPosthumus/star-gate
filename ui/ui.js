@@ -1958,6 +1958,32 @@ async function toggleLanSharing(){
   }catch(error){$('lan-sharing-message').textContent=error.message;}
   finally{lanSharingBusy=false;await loadLanSharing();}
 }
+let dashboardLanToken=null,dashboardLanEnabled=false,dashboardLanBusy=false;
+function renderDashboardLan(value){
+  const panel=$('dashboard-lan-control'),toggle=$('dashboard-lan-toggle');if(!panel||!toggle)return;
+  panel.hidden=!value?.available;if(!value?.available)return;
+  dashboardLanToken=value.csrf_token;dashboardLanEnabled=Boolean(value.enabled);
+  toggle.disabled=dashboardLanBusy||(!value.has_api_key&&!dashboardLanEnabled);
+  toggle.setAttribute('aria-checked',String(dashboardLanEnabled));toggle.textContent=dashboardLanEnabled?'On':'Off';
+  $('dashboard-lan-details').hidden=!dashboardLanEnabled;
+  $('dashboard-lan-url').value=value.urls?.join(' · ')||value.urls?.[0]||'No private LAN IPv4 address detected';
+  if(!value.has_api_key&&!dashboardLanBusy)$('dashboard-lan-message').textContent='Configure an API key before serving the dashboard on the local network.';
+  else if(value.restart_required&&!dashboardLanBusy)$('dashboard-lan-message').textContent='Saved. Restart stargate-core so the dashboard listener binds 0.0.0.0.';
+}
+async function loadDashboardLan(){
+  if(dashboardLanBusy||document.hidden||$('view-settings').hidden)return;
+  try{const response=await fetch('/api/dashboard-lan',{signal:AbortSignal.timeout(5000)});if(!response.ok)throw new Error();renderDashboardLan(await response.json());}
+  catch{const toggle=$('dashboard-lan-toggle');if(toggle)toggle.disabled=true;}
+}
+async function toggleDashboardLan(){
+  if(dashboardLanBusy||!dashboardLanToken)return;dashboardLanBusy=true;$('dashboard-lan-toggle').disabled=true;$('dashboard-lan-message').textContent='';
+  try{
+    const response=await fetch('/api/dashboard-lan',{method:'POST',headers:{'content-type':'application/json','x-dsg-csrf':dashboardLanToken},body:JSON.stringify({enabled:!dashboardLanEnabled}),signal:AbortSignal.timeout(10000)});
+    const value=await response.json();if(!response.ok)throw new Error(value.error||'Dashboard LAN setting change failed');renderDashboardLan(value);
+    $('dashboard-lan-message').textContent=value.enabled?(value.restart_required?'Enabled. Restart stargate-core to listen on the local network.':'Serving dashboard on the local network.'):'Dashboard LAN access disabled immediately.';
+  }catch(error){$('dashboard-lan-message').textContent=error.message;}
+  finally{dashboardLanBusy=false;await loadDashboardLan();}
+}
 let testingToken=null,testingEnabled=false,testingBusy=false;
 function renderTesting(value){
   const toggle=$('testing-toggle'),line=$('testing-status');if(!toggle||!line)return;
@@ -2345,10 +2371,11 @@ function setupWorkspaceTabs(){
 }
 poll();
 $('lan-sharing-toggle')?.addEventListener('click',()=>void toggleLanSharing());
-for(const id of ['lan-sharing-url','lan-sharing-key','lan-sharing-ip','lan-sharing-pi-command'])$(id)?.addEventListener('click',event=>event.currentTarget.select());
-new MutationObserver(()=>{void loadLanSharing();void loadTesting();}).observe($('view-settings'),{attributes:true,attributeFilter:['hidden']});
-document.addEventListener('visibilitychange',()=>{void loadLanSharing();void loadTesting();});
-void loadLanSharing();setInterval(()=>{if(!document.hidden)void loadLanSharing();},5000);
+$('dashboard-lan-toggle')?.addEventListener('click',()=>void toggleDashboardLan());
+for(const id of ['lan-sharing-url','lan-sharing-key','lan-sharing-ip','lan-sharing-pi-command','dashboard-lan-url'])$(id)?.addEventListener('click',event=>event.currentTarget.select());
+new MutationObserver(()=>{void loadLanSharing();void loadDashboardLan();void loadTesting();}).observe($('view-settings'),{attributes:true,attributeFilter:['hidden']});
+document.addEventListener('visibilitychange',()=>{void loadLanSharing();void loadDashboardLan();void loadTesting();});
+void loadLanSharing();void loadDashboardLan();setInterval(()=>{if(!document.hidden){void loadLanSharing();void loadDashboardLan();}},5000);
 $('testing-toggle')?.addEventListener('click',()=>void toggleTesting());
 $('testing-url')?.addEventListener('click',event=>event.currentTarget.select());
 $('testing-copy')?.addEventListener('click',async()=>{

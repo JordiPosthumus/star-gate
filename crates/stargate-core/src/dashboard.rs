@@ -1,18 +1,24 @@
 //! `:30010` Rings Console Dashboard HTTP Server (`stargate-core`).
 //!
 //! Serves the existing `ds4-gateway/ui/*` static frontend with zero modifications while:
-//!   - Enforcing loopback `Host`, same-origin `Origin`, `Sec-Fetch-Site != "cross-site"`,
-//!     strict Content-Security-Policy, and per-boot `x-dsg-csrf` tokens on mutating `POST`s.
+//!   - Enforcing loopback `Host` by default (plus opt-in physical-LAN `Host` allowlisting +
+//!     `HttpOnly` API-key session cookies via `DashboardLanController`), same-origin `Origin`,
+//!     `Sec-Fetch-Site != "cross-site"`, strict Content-Security-Policy, and per-boot `x-dsg-csrf`
+//!     tokens on mutating `POST`s.
 //!   - Producing the complete `/api/status` snapshot directly from `CoreEngine` + live vLLM
 //!     `/metrics` + `DSG_HW_V3` hardware telemetry + `rings.json`, including dynamic multi-persona
 //!     display (`"tp3-triangle · NemoChonk"` alongside `"tp4-ring · TinyERC5 Ultra"`!).
 //!   - Proxying `/api/studio/*` seamlessly to `:30020` (or embedded `StudioEngine`).
 
+use crate::dashboard_lan::{
+    dashboard_login_page, parse_login_form_token, DashboardLanController, DASHBOARD_SESSION_COOKIE,
+    DASHBOARD_SESSION_TTL_MS,
+};
 use crate::engine::CoreEngine;
 use axum::{
     body::Body,
-    extract::State,
-    http::{header, HeaderMap, Method, StatusCode, Uri},
+    extract::{ConnectInfo, State},
+    http::{header, Extensions, HeaderMap, Method, StatusCode, Uri},
     response::Response,
     Router,
 };
@@ -21,12 +27,14 @@ use chrono::Utc;
 use serde_json::{json, Value};
 use stargate_types::RingMode;
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
 const CSP_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const CSP_LOGIN_POLICY: &str = "default-src 'none'; script-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 struct StaticAsset {
     bytes: Bytes,
@@ -37,11 +45,13 @@ pub struct DashboardServerState {
     pub engine: Arc<CoreEngine>,
     pub started_ms: i64,
     pub csrf_token: String,
+    pub lan: Arc<DashboardLanController>,
     assets: HashMap<String, StaticAsset>,
 }
 
 impl DashboardServerState {
     pub fn new(engine: Arc<CoreEngine>, ui_dir: &Path) -> Arc<Self> {
+        let lan = DashboardLanController::from_engine(&engine);
         let mut assets = HashMap::new();
         let mappings: &[(&str, &str, &'static str)] = &[
             ("/", "index.html", "text/html; charset=utf-8"),
@@ -105,6 +115,7 @@ impl DashboardServerState {
             engine,
             started_ms: Utc::now().timestamp_millis(),
             csrf_token: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
+            lan,
             assets,
         })
     }
@@ -707,17 +718,14 @@ fn security_headers() -> [(&'static str, &'static str); 4] {
     ]
 }
 
-fn is_valid_same_origin_loopback(headers: &HeaderMap) -> bool {
-    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
-    let host_ok = host.starts_with("127.0.0.1:")
+fn is_loopback_host_header(host: &str) -> bool {
+    host.starts_with("127.0.0.1:")
         || host.starts_with("localhost:")
         || host == "127.0.0.1"
-        || host == "localhost";
-    if !host_ok {
-        return false;
-    }
+        || host == "localhost"
+}
+
+fn has_valid_same_origin_headers(headers: &HeaderMap, host: &str) -> bool {
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         if origin != format!("http://{host}") {
             return false;
@@ -731,6 +739,58 @@ fn is_valid_same_origin_loopback(headers: &HeaderMap) -> bool {
         return false;
     }
     true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestScope {
+    Loopback,
+    Lan,
+    Forbidden,
+}
+
+fn classify_dashboard_request(
+    st: &DashboardServerState,
+    headers: &HeaderMap,
+    extensions: &Extensions,
+) -> RequestScope {
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return RequestScope::Forbidden;
+    };
+    if !has_valid_same_origin_headers(headers, host) {
+        return RequestScope::Forbidden;
+    }
+    let peer_is_loopback = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip().is_loopback());
+
+    if is_loopback_host_header(host) {
+        // If ConnectInfo is present (live TCP listener), require the actual socket peer to be loopback too
+        // so a remote LAN peer can never bypass API-key login by spoofing `Host: 127.0.0.1:30010`.
+        if peer_is_loopback.unwrap_or(true) {
+            return RequestScope::Loopback;
+        }
+        return RequestScope::Forbidden;
+    }
+
+    if !st.lan.is_serving() {
+        return RequestScope::Forbidden;
+    }
+    if st.lan.allowed_lan_hosts().iter().any(|allowed| allowed == host) {
+        return RequestScope::Lan;
+    }
+    RequestScope::Forbidden
+}
+
+fn with_login_sec_headers(status: StatusCode, content_type: &str, body: impl Into<Body>) -> Response {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header("cache-control", "no-store")
+        .header("x-content-type-options", "nosniff")
+        .header("referrer-policy", "no-referrer")
+        .header("content-security-policy", CSP_LOGIN_POLICY)
+        .body(body.into())
+        .unwrap()
 }
 
 fn check_csrf(headers: &HeaderMap, expected: &str) -> bool {
@@ -774,9 +834,11 @@ async fn handle_dashboard_request(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
-    if !is_valid_same_origin_loopback(&headers) {
+    let scope = classify_dashboard_request(&st, &headers, &extensions);
+    if scope == RequestScope::Forbidden {
         return with_sec_headers(
             StatusCode::FORBIDDEN,
             "text/plain; charset=utf-8",
@@ -785,6 +847,49 @@ async fn handle_dashboard_request(
     }
 
     let path = uri.path();
+
+    if scope == RequestScope::Lan {
+        if method == Method::POST && path == "/api/dashboard-login" {
+            let token = parse_login_form_token(&body);
+            if !st.lan.verify_api_key(&token) {
+                return with_login_sec_headers(
+                    StatusCode::UNAUTHORIZED,
+                    "text/html; charset=utf-8",
+                    dashboard_login_page(),
+                );
+            }
+            let session_tok = st.lan.sessions.issue();
+            let max_age_secs = DASHBOARD_SESSION_TTL_MS / 1000;
+            let cookie = format!(
+                "{DASHBOARD_SESSION_COOKIE}={session_tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age_secs}"
+            );
+            let mut res = with_login_sec_headers(
+                StatusCode::SEE_OTHER,
+                "text/plain; charset=utf-8",
+                "Signed in",
+            );
+            res.headers_mut()
+                .insert(header::LOCATION, "/".parse().unwrap());
+            res.headers_mut()
+                .insert(header::SET_COOKIE, cookie.parse().unwrap());
+            return res;
+        }
+
+        if !st.lan.validate_request_session(&headers) {
+            if method == Method::GET && (path == "/" || path == "/index.html") {
+                return with_login_sec_headers(
+                    StatusCode::UNAUTHORIZED,
+                    "text/html; charset=utf-8",
+                    dashboard_login_page(),
+                );
+            }
+            return with_sec_headers(
+                StatusCode::UNAUTHORIZED,
+                "application/json",
+                b"{\"error\":\"Dashboard sign-in required\"}".to_vec(),
+            );
+        }
+    }
 
     // Proxy `/api/studio` & `/api/studio/*` directly to `:30020` Media Studio!
     if path == "/api/studio" || path.starts_with("/api/studio/") {
@@ -985,6 +1090,13 @@ async fn handle_dashboard_request(
                     .unwrap(),
                 );
             }
+            "/api/dashboard-lan" => {
+                return with_sec_headers(
+                    StatusCode::OK,
+                    "application/json",
+                    serde_json::to_vec(&st.lan.status_json(&st.csrf_token)).unwrap(),
+                );
+            }
             "/api/testing" => {
                 return with_sec_headers(
                     StatusCode::OK,
@@ -1080,6 +1192,34 @@ async fn handle_dashboard_request(
                     "application/json",
                     serde_json::to_vec(&st.engine.gateway_status_json()).unwrap(),
                 );
+            }
+            "/api/dashboard-lan" => {
+                let Some(want_enabled) = inp.get("enabled").and_then(Value::as_bool) else {
+                    return with_sec_headers(
+                        StatusCode::BAD_REQUEST,
+                        "application/json",
+                        b"{\"error\":\"Boolean 'enabled' field is required\"}".to_vec(),
+                    );
+                };
+                if want_enabled && !st.lan.has_api_key() {
+                    return with_sec_headers(
+                        StatusCode::CONFLICT,
+                        "application/json",
+                        b"{\"error\":\"The gateway must have an API key before the dashboard can serve the local network\"}".to_vec(),
+                    );
+                }
+                return match st.lan.set_enabled(want_enabled, &st.csrf_token) {
+                    Ok(val) => with_sec_headers(
+                        StatusCode::OK,
+                        "application/json",
+                        serde_json::to_vec(&val).unwrap(),
+                    ),
+                    Err(e) => with_sec_headers(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "application/json",
+                        serde_json::to_vec(&json!({"error": e.to_string()})).unwrap(),
+                    ),
+                };
             }
             _ => {
                 return with_sec_headers(

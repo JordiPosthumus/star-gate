@@ -67,7 +67,7 @@ clients ──▶ stargate-door (:30000) ──▶ stargate-core (:30001) ──
 - `crates/stargate-router` — Multi-pool placement, prefix caches, KV/LongChat gates, request rewriter, dual OpenAI/Anthropic SSE observer, pool-isolated `SessionTransplant`.
 - `crates/stargate-studio` — Ring media lease policy, peer-ring guard, ACE-Step/H3 helpers, and `:30020` HTTP router.
 - `crates/stargate-core` — `stargate-core` binary (`:30001` core + `control.sock` + `:30010` Rings console + SSH tunnel, vLLM `/metrics`, and `DSG_HW_V3` hardware supervisors).
-- `ui/` — Static Rings console frontend served in-memory on `127.0.0.1:30010` with loopback, same-origin, CSP, and CSRF guards.
+- `ui/` — Static Rings console frontend served in-memory on `:30010` (loopback by default, with opt-in physical-LAN serving behind API-key sign-in, `HttpOnly` session cookies, same-origin, CSP, and CSRF guards).
 - `studio/` — Leased Ring Media Studio SSH execution runner (`MiniMax H3` + `ACE-Step 1.5 XL`).
 
 ## Build & Quick Start
@@ -104,4 +104,5 @@ Operator ring controls over the private Unix socket (`./workers.sh`):
 ## Credits & License
 
 - **[`spark-ds41f`](https://github.com/christopherowen/spark-ds41f)** is by **[Christopher Owen](https://github.com/christopherowen)** (Apache License 2.0). Star Gate is an independent companion built to pair with his recipe; this credit does not imply his endorsement.
+- Big thanks to **[`@urbanarson`](https://github.com/urbanarson)** for designing and contributing the opt-in **Serve Dashboard on Local Network** architecture ported into `stargate-core`.
 - **Star Gate** is created by [Jordi Posthumus](https://github.com/JordiPosthumus) under the [MIT License](LICENSE). See [CREDITS.md](CREDITS.md).

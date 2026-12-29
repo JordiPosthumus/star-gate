@@ -139,17 +139,22 @@ async fn main() -> Result<()> {
 
     // 2. Optional `:30010` Dashboard server
     if args.enable_dashboard {
-        let dash_addr = args.dashboard_bind.unwrap_or_else(|| {
-            format!("127.0.0.1:{}", engine.cfg.dashboard_port)
-                .parse()
-                .unwrap()
-        });
         let dash_state = DashboardServerState::new(engine.clone(), &ui_dir);
+        let dash_addr = args
+            .dashboard_bind
+            .unwrap_or_else(|| dash_state.lan.startup_bind_addr());
         let dash_listener = TcpListener::bind(dash_addr).await?;
         let bound_dash = dash_listener.local_addr()?;
+        dash_state
+            .lan
+            .set_bound_wildcard(bound_dash.ip().is_unspecified());
         let dash_app = dashboard_router(dash_state);
         tokio::spawn(async move {
-            let _ = axum::serve(dash_listener, dash_app).await;
+            let _ = axum::serve(
+                dash_listener,
+                dash_app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
         info!(
             event = "dashboard_started",
